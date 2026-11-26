@@ -79,6 +79,15 @@ if(isset($_GET['vw'])==1){
     vertical-align: middle !important;
     background-color: #d1fae5 !important;
 }
+/* Old + Increment = New strip */
+.inc-sum-lbl { font-size: 12.5px !important; color: #64748b !important; line-height: 1.4 !important; }
+.inc-sum-val { font-size: 20px !important; font-weight: 700 !important; line-height: 1.3 !important; }
+.inc-sum-new { font-size: 26px !important; font-weight: 800 !important; color: #15803d !important; line-height: 1.3 !important; }
+.inc-sum-op { font-size: 26px !important; font-weight: 700 !important; color: #94a3b8 !important; }
+#incBreakupTable td, #incBreakupTable th { font-size: 14px !important; }
+/* % / ₹ toggle: clear selected state */
+.inc-mode-group .btn { background: #fff !important; color: #15803d !important; border-color: #15803d !important; }
+.inc-mode-group .btn-check:checked + .btn { background: #15803d !important; color: #fff !important; border-color: #15803d !important; }
 </style>
 
 <div class="container mt-3 mb-5" id="employeeincrementcontainer">
@@ -122,188 +131,110 @@ if(isset($_GET['vw'])==1){
 
     <!-- Increment Workflow Div (Hidden until employee selected) -->
     <div id="incrementSectionDiv" class="d-none">
-        <div class="row g-4">
-            <!-- Card 2: Old Salary Details -->
-            <div class="col-md-6">
-                <div class="card shadow-sm border-0 h-100">
-                    <div class="card-header bg-white py-3 border-bottom">
-                        <h5 class="fw-bold text-secondary mb-0"><i class="fa fa-history me-2"></i> Current / Old Salary Details</h5>
-                    </div>
-                    <div class="card-body p-4">
-                        <div class="p-3 bg-light rounded border mb-3 text-center">
-                            <span class="text-muted small d-block">Current Monthly Gross Salary</span>
-                            <h3 class="fw-bold text-dark mb-0" id="oldGrossText">₹ 0.00</h3>
-                            <span class="text-muted small d-block mt-1" id="oldCTCText">Annual CTC: ₹ 0.00</span>
-                        </div>
-
-                        <div class="table-responsive">
-                            <table class="table table-sm table-bordered mb-0 align-middle">
-                                <thead class="table-light">
-                                    <tr>
-                                        <th>Component</th>
-                                        <th class="text-end">Monthly Amount (₹)</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    <tr>
-                                        <td class="fw-semibold">Basic Salary</td>
-                                        <td class="text-end fw-bold text-dark" id="oldBasicVal">₹ 0.00</td>
-                                    </tr>
-                                    <tr>
-                                        <td class="fw-semibold">HRA</td>
-                                        <td class="text-end fw-bold text-dark" id="oldHRAVal">₹ 0.00</td>
-                                    </tr>
-                                    <tr>
-                                        <td class="fw-semibold">Conveyance Allowance</td>
-                                        <td class="text-end fw-bold text-dark" id="oldConveyanceVal">₹ 0.00</td>
-                                    </tr>
-                                    <tr>
-                                        <td class="fw-semibold">Special Allowance</td>
-                                        <td class="text-end fw-bold text-dark" id="oldSpecialVal">₹ 0.00</td>
-                                    </tr>
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                </div>
+        <!-- One card: increment inputs, Old + Increment = New, editable new breakup, save -->
+        <div class="card shadow-sm border-success">
+            <div class="card-header bg-success text-white py-2">
+                <h5 class="fw-bold mb-0 text-white" style="font-size:16px !important;"><i class="fa fa-line-chart me-2"></i> Salary Increment</h5>
             </div>
-
-            <!-- Card 3: Apply Salary Increment -->
-            <div class="col-md-6">
-                <div class="card shadow-sm border-0 h-100">
-                    <div class="card-header bg-primary text-white py-3">
-                        <h5 class="fw-bold mb-0 text-white"><i class="fa fa-percent me-2"></i> Apply Salary Increment</h5>
-                    </div>
-                    <div class="card-body p-4">
-                        <div class="mb-3">
-                            <label class="form-label fw-semibold text-dark">Increment Calculation Mode</label>
-                            <div class="d-flex gap-4 p-2 bg-light rounded border">
-                                <div class="form-check">
-                                    <input class="form-check-input" type="radio" name="incrementType" id="incTypePercent" value="Percentage" checked>
-                                    <label class="form-check-label fw-bold text-dark" for="incTypePercent">
-                                        Percentage (%)
-                                    </label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="radio" name="incrementType" id="incTypeAmount" value="Amount">
-                                    <label class="form-check-label fw-bold text-dark" for="incTypeAmount">
-                                        Fixed Amount (₹)
-                                    </label>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="row g-3">
-                            <div class="col-md-6">
-                                <label for="incrementValueInput" class="form-label fw-semibold text-dark">
-                                    Increment Value <span id="incValueLabel">(%)</span> <span class="text-danger">*</span>
-                                </label>
-                                <input type="number" step="0.01" class="form-control fw-bold border-primary shadow-sm" id="incrementValueInput" placeholder="Enter % or Amount" value="0" />
-                            </div>
-                            <div class="col-md-6">
-                                <label for="affectedFromDate" class="form-label fw-semibold text-dark">
-                                    Affected / Effective From <span class="text-danger">*</span>
-                                </label>
-                                <input type="date" class="form-control fw-semibold" id="affectedFromDate" value="<?php echo date('Y-m-d'); ?>" />
-                            </div>
-                            <div class="col-md-12">
-                                <label for="incrementRemarks" class="form-label fw-semibold text-dark">Remarks / Reason</label>
-                                <input type="text" class="form-control" id="incrementRemarks" placeholder="e.g. Annual Appraisal 2026, Performance Review..." />
-                            </div>
+            <div class="card-body p-3">
+                <!-- 1. Inputs in one row -->
+                <div class="row g-3 align-items-end">
+                    <div class="col-lg-3 col-md-6">
+                        <label class="form-label fw-semibold text-dark mb-1">Increment by</label>
+                        <div class="btn-group w-100 inc-mode-group" role="group">
+                            <input type="radio" class="btn-check" name="incrementType" id="incTypePercent" value="Percentage" checked>
+                            <label class="btn btn-outline-success fw-bold" for="incTypePercent">Percentage %</label>
+                            <input type="radio" class="btn-check" name="incrementType" id="incTypeAmount" value="Amount">
+                            <label class="btn btn-outline-success fw-bold" for="incTypeAmount">Amount ₹</label>
                         </div>
                     </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Card 4: New Salary Preview & Comparison -->
-        <div class="card shadow-sm border-success mt-4">
-            <div class="card-header bg-success text-white py-3">
-                <h5 class="fw-bold mb-0 text-white"><i class="fa fa-calculator me-2"></i> New Incremented Salary Breakdown & Comparison</h5>
-            </div>
-            <div class="card-body p-4">
-                <div class="row g-3 mb-4">
-                    <div class="col-md-4">
-                        <div class="p-3 bg-light rounded text-center border">
-                            <span class="text-muted small d-block">Old Gross Salary</span>
-                            <h4 class="fw-bold text-secondary mb-0" id="previewOldGross">₹ 0.00</h4>
-                        </div>
+                    <div class="col-lg-2 col-md-6">
+                        <label for="incrementValueInput" class="form-label fw-semibold text-dark mb-1">Increment <span id="incValueLabel">(%)</span> <span class="text-danger">*</span></label>
+                        <input type="number" step="0.01" min="0" class="form-control fw-bold border-success" id="incrementValueInput" placeholder="e.g. 5" value="" />
                     </div>
-                    <div class="col-md-4">
-                        <div class="p-3 bg-primary bg-opacity-10 rounded text-center border border-primary">
-                            <span class="text-primary small d-block fw-bold">Increment Addition</span>
-                            <h4 class="fw-bold text-primary mb-0" id="previewIncAddition">+ ₹ 0.00</h4>
-                            <span class="badge bg-primary mt-1" id="previewIncTag">0%</span>
-                        </div>
+                    <div class="col-lg-3 col-md-6">
+                        <label for="affectedFromDate" class="form-label fw-semibold text-dark mb-1">Effective From <span class="text-danger">*</span></label>
+                        <input type="date" class="form-control fw-semibold" id="affectedFromDate" value="" />
                     </div>
-                    <div class="col-md-4">
-                        <div class="p-3 bg-success bg-opacity-10 rounded text-center border border-success">
-                            <span class="text-success small d-block fw-bold">New Monthly Gross Salary</span>
-                            <h3 class="fw-bold text-success mb-0" id="previewNewGross">₹ 0.00</h3>
-                            <span class="text-success small fw-bold mt-1 d-block" id="previewNewCTC">Annual CTC: ₹ 0.00</span>
-                        </div>
+                    <div class="col-lg-4 col-md-6">
+                        <label for="incrementRemarks" class="form-label fw-semibold text-dark mb-1">Remarks</label>
+                        <input type="text" class="form-control" id="incrementRemarks" placeholder="e.g. Annual appraisal 2026" />
+                    </div>
+                    <div class="col-12 mt-1">
+                        <small class="text-muted" id="incCurStartHint"></small>
                     </div>
                 </div>
 
+                <!-- 2. Old + Increment = New -->
+                <div class="d-flex flex-wrap align-items-center justify-content-center gap-3 p-3 mt-3 rounded border bg-light text-center">
+                    <div><div class="inc-sum-lbl">Old Gross</div><div class="inc-sum-val text-secondary" id="previewOldGross">₹ 0.00</div></div>
+                    <div class="inc-sum-op">+</div>
+                    <div><div class="inc-sum-lbl">Increment (<span id="previewIncTag">0%</span>)</div><div class="inc-sum-val text-primary" id="previewIncAddition">₹ 0.00</div></div>
+                    <div class="inc-sum-op">=</div>
+                    <div><div class="inc-sum-lbl">New Monthly Gross</div><div class="inc-sum-new" id="previewNewGross">₹ 0.00</div></div>
+                    <div class="vr d-none d-md-block mx-2"></div>
+                    <div><div class="inc-sum-lbl">New Annual CTC</div><div class="inc-sum-val text-dark" id="previewNewCTC">₹ 0.00</div></div>
+                </div>
+
+                <!-- 3. New breakup (editable) -->
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-3 mb-1">
+                    <div class="small text-muted">Type the <b>New Monthly</b> (or <b>New Annual</b>) amount for each component. Nothing changes by itself — the total must equal the New Monthly Gross before you can save.</div>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="incResetBreakupBtn"><i class="fa fa-undo me-1"></i> Reset to old amounts</button>
+                </div>
                 <div class="table-responsive">
-                    <table class="table table-bordered align-middle text-center mb-0">
+                    <table class="table table-sm table-bordered align-middle mb-0" id="incBreakupTable" style="min-width: 760px;">
                         <thead class="table-light">
                             <tr>
-                                <th class="text-start">Salary Component</th>
-                                <th class="text-end">Old Monthly (₹)</th>
-                                <th class="text-end">Increment (+₹)</th>
-                                <th class="text-end">New Monthly (₹)</th>
-                                <th class="text-end">New Annual (₹)</th>
+                                <th>Component</th>
+                                <th class="text-end">Old Monthly</th>
+                                <th style="width: 130px;">% (view only)</th>
+                                <th class="text-end" style="width: 140px;">New Monthly</th>
+                                <th class="text-end" style="width: 150px;">New Annual</th>
+                                <th class="text-end">Change</th>
                             </tr>
                         </thead>
                         <tbody>
-                            <tr>
-                                <td class="text-start fw-bold">Basic Salary</td>
-                                <td class="text-end text-muted" id="compOldBasic">₹ 0.00</td>
-                                <td class="text-end text-primary font-weight-bold" id="compIncBasic">+ ₹ 0.00</td>
-                                <td class="text-end fw-bold text-success" id="compNewBasic">₹ 0.00</td>
-                                <td class="text-end text-dark" id="compNewAnnualBasic">₹ 0.00</td>
-                            </tr>
-                            <tr>
-                                <td class="text-start fw-bold">HRA (House Rent Allowance)</td>
-                                <td class="text-end text-muted" id="compOldHRA">₹ 0.00</td>
-                                <td class="text-end text-primary font-weight-bold" id="compIncHRA">+ ₹ 0.00</td>
-                                <td class="text-end fw-bold text-success" id="compNewHRA">₹ 0.00</td>
-                                <td class="text-end text-dark" id="compNewAnnualHRA">₹ 0.00</td>
-                            </tr>
-                            <tr>
-                                <td class="text-start fw-bold">Conveyance Allowance</td>
-                                <td class="text-end text-muted" id="compOldConveyance">₹ 0.00</td>
-                                <td class="text-end text-primary font-weight-bold" id="compIncConveyance">+ ₹ 0.00</td>
-                                <td class="text-end fw-bold text-success" id="compNewConveyance">₹ 0.00</td>
-                                <td class="text-end text-dark" id="compNewAnnualConveyance">₹ 0.00</td>
-                            </tr>
-                            <tr>
-                                <td class="text-start fw-bold">Special Allowance</td>
-                                <td class="text-end text-muted" id="compOldSpecial">₹ 0.00</td>
-                                <td class="text-end text-primary font-weight-bold" id="compIncSpecial">+ ₹ 0.00</td>
-                                <td class="text-end fw-bold text-success" id="compNewSpecial">₹ 0.00</td>
-                                <td class="text-end text-dark" id="compNewAnnualSpecial">₹ 0.00</td>
-                            </tr>
+                            <?php
+                            // key, label, % base, kind (pct = keeps its %, fixed = keeps its amount, balance = Special)
+                            $incRowsDef = [
+                                ['basic', 'Basic Salary', 'Gross', 'pct'],
+                                ['hra', 'HRA', 'Basic', 'pct'],
+                                ['conveyance', 'Conveyance', 'Gross', 'fixed'],
+                                ['special', 'Special Allowance', 'Gross', 'balance'],
+                            ];
+                            foreach ($incRowsDef as $r) {
+                                list($k, $label, $baseLbl, $kind) = $r;
+                                // every component is typed by hand (New Monthly or New Annual); % is shown for information only
+                                echo '<tr class="inc-row" data-comp="' . $k . '" data-kind="' . $kind . '">
+                                    <td class="fw-bold">' . $label . '</td>
+                                    <td class="text-end text-muted inc-old">₹ 0.00</td>
+                                    <td class="text-muted small"><span class="inc-pct-show">0.00</span>% of ' . $baseLbl . '</td>
+                                    <td><input type="number" step="0.01" min="0" class="form-control form-control-sm text-end fw-bold inc-mon" value="0.00"></td>
+                                    <td><input type="number" step="0.01" min="0" class="form-control form-control-sm text-end inc-ann" value="0.00"></td>
+                                    <td class="text-end text-primary fw-semibold inc-chg">₹ 0.00</td>
+                                </tr>';
+                            }
+                            ?>
                         </tbody>
-                        <tfoot class="inc-summary-total-row fw-bold" style="border-top: 2.5px solid #10b981 !important;">
-                            <tr class="inc-summary-total-row">
-                                <td class="text-start text-dark fw-bold" style="font-size: 16px !important; padding: 14px !important;">Total Monthly Gross:</td>
-                                <td class="text-end text-muted fw-bold" style="font-size: 16px !important; padding: 14px !important;" id="footOldGross">₹ 0.00</td>
-                                <td class="text-end text-primary fw-bold" style="font-size: 16px !important; padding: 14px !important;" id="footIncGross">+ ₹ 0.00</td>
-                                <td class="text-end text-success fw-bold" style="font-size: 17px !important; padding: 14px !important;" id="footNewGross">₹ 0.00</td>
-                                <td class="text-end text-dark fw-bold" style="font-size: 17px !important; padding: 14px !important;" id="footNewCTC">₹ 0.00</td>
+                        <tfoot>
+                            <tr class="table-success fw-bold">
+                                <td>Total Gross</td>
+                                <td class="text-end" id="footOldGross">₹ 0.00</td>
+                                <td></td>
+                                <td class="text-end text-success" id="footNewGross">₹ 0.00</td>
+                                <td class="text-end" id="footNewCTC">₹ 0.00</td>
+                                <td class="text-end text-primary" id="footIncGross">+ ₹ 0.00</td>
                             </tr>
                         </tfoot>
                     </table>
                 </div>
 
-                <div class="row mt-4">
-                    <div class="col-12 text-center">
-                        <button type="button" class="btn btn-success btn-lg px-5 py-2 shadow fw-bold" id="saveIncrementBtn">
-                            <i class="fa fa-check-circle me-2"></i> UPDATE & SAVE SALARY INCREMENT
-                        </button>
-                    </div>
+                <!-- 4. Check + save -->
+                <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+                    <div class="alert py-2 mb-0 fw-semibold flex-grow-1 d-none" id="incCheckMsg"></div>
+                    <button type="button" class="btn btn-success px-4 py-2 fw-bold shadow-sm ms-auto" id="saveIncrementBtn">
+                        <i class="fa fa-check-circle me-1"></i> Save Increment
+                    </button>
                 </div>
             </div>
         </div>
@@ -500,25 +431,16 @@ function loadEmployeeSalaryAndHistory(employeeid) {
         let conveyanceVal = 0;
         let specialVal = 0;
 
+        let currentStart = "";
         if (slData && slData.length > 0) {
-            slData.forEach(function(item) {
-                let mVal = parseFloat(item.EmployeeEarningValue) || 0;
-                switch (parseInt(item.ComponentId)) {
-                    case 1:
-                        basicVal = parseFloat(item.BasicSalary) || mVal;
-                        break;
-                    case 2:
-                        hraVal = parseFloat(item.HRA) || mVal;
-                        break;
-                    case 4:
-                        conveyanceVal = parseFloat(item.ConveyanceAllowance) || mVal;
-                        break;
-                    case 6:
-                        specialVal = parseFloat(item.SpecialAllowance) || mVal;
-                        break;
-                }
-            });
-            monthlyGross = basicVal + hraVal + conveyanceVal + specialVal;
+            // amounts come from the current salary row (a % stored in EmployeeEarningValue is never used as rupees)
+            let item = slData[0];
+            basicVal = parseFloat(item.BasicSalary) || 0;
+            hraVal = parseFloat(item.HRA) || 0;
+            conveyanceVal = parseFloat(item.ConveyanceAllowance) || 0;
+            specialVal = parseFloat(item.SpecialAllowance) || 0;
+            monthlyGross = Math.round((basicVal + hraVal + conveyanceVal + specialVal) * 100) / 100;
+            if (item.affectedfrom && item.affectedfrom !== "0000-00-00") currentStart = String(item.affectedfrom).slice(0, 10);
         }
 
         currentSalaryData = {
@@ -527,8 +449,19 @@ function loadEmployeeSalaryAndHistory(employeeid) {
             basic: basicVal,
             hra: hraVal,
             conveyance: conveyanceVal,
-            special: specialVal
+            special: specialVal,
+            start: currentStart
         };
+        $("#incCurStartHint").text(currentStart
+            ? "Current salary is from " + currentStart.split("-").reverse().join("-") + " — the effective date must be after this."
+            : "");
+        // default effective date: 1st of next month (and after the current salary start)
+        let d = new Date(); d = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+        const ymd = x => x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0");
+        while (currentStart && ymd(d) <= currentStart) d = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+        $("#affectedFromDate").val(ymd(d));
+        $("#incrementValueInput").val("");
+        incResetRows();
 
         $("#oldGrossText").text("₹ " + formatNum(currentSalaryData.gross));
         $("#oldCTCText").text("Annual CTC: ₹ " + formatNum(currentSalaryData.ctc));
@@ -605,105 +538,120 @@ $(document).on("input change", "#incrementValueInput", function() {
     recalculateIncrementPreview();
 });
 
+/* =====================================================================
+   New salary breakup after the increment - typed by hand
+   - Increment % / ₹ only sets the target: New Monthly Gross = Old Gross + Increment
+   - Each component's New Monthly / New Annual is typed by the admin (they stay in step:
+     Annual = Monthly x 12); nothing is changed automatically
+   - % column is information only (Basic % of Gross, HRA % of Basic, others % of Gross)
+   - Save only when the components add up exactly to the New Monthly Gross
+   ===================================================================== */
+const INC_COMPS = ["basic", "hra", "conveyance", "special"];
+let incModel = {}; // comp -> new monthly amount
+function incR2(n) { return Math.round((parseFloat(n) || 0) * 100) / 100; }
+function incNum(v) { var n = parseFloat(v); return isNaN(n) ? 0 : n; }
+function incRow(comp) { return $("#incBreakupTable tr.inc-row[data-comp='" + comp + "']"); }
+function incSet($inp, val) { if ($inp.length && $inp[0] !== document.activeElement) $inp.val((parseFloat(val) || 0).toFixed(2)); }
+
+// new amounts start equal to the old amounts
+function incResetRows() {
+    incModel = {
+        basic: incR2(currentSalaryData.basic),
+        hra: incR2(currentSalaryData.hra),
+        conveyance: incR2(currentSalaryData.conveyance),
+        special: incR2(currentSalaryData.special)
+    };
+    recalculateIncrementPreview();
+}
+
+function incNewGross() {
+    var incMode = $("input[name='incrementType']:checked").val();
+    var incVal = incNum($("#incrementValueInput").val());
+    var oldGross = currentSalaryData.gross;
+    var incAmount = incR2(incMode === "Percentage" ? oldGross * incVal / 100 : incVal);
+    return { incMode: incMode, incVal: incVal, incAmount: incAmount, newGross: incR2(oldGross + incAmount) };
+}
+
 function recalculateIncrementPreview() {
-    let incMode = $("input[name='incrementType']:checked").val();
-    let incVal = parseFloat($("#incrementValueInput").val()) || 0;
-    
-    let oldGross = currentSalaryData.gross;
-    let incAmount = 0;
-    if (incMode === "Percentage") {
-        incAmount = (oldGross * incVal) / 100;
-    } else {
-        incAmount = incVal;
-    }
-    
-    let newGross = oldGross + incAmount;
-    let newCTC = newGross * 12;
-
-    // Component Breakup Logic:
-    let newBasic = currentSalaryData.basic;
-    let newHRA = currentSalaryData.hra;
-    let newConveyance = currentSalaryData.conveyance;
-    let newSpecial = currentSalaryData.special;
-
-    if (incAmount === 0 || incVal === 0) {
-        // No increment entered: maintain exact existing component amounts
-        newBasic = currentSalaryData.basic;
-        newHRA = currentSalaryData.hra;
-        newConveyance = currentSalaryData.conveyance;
-        newSpecial = currentSalaryData.special;
-    } else if (oldGross > 0) {
-        // Increment entered: scale components proportionally based on Old Gross
-        let ratio = newGross / oldGross;
-        newBasic = Math.round(currentSalaryData.basic * ratio);
-        newHRA = Math.round(currentSalaryData.hra * ratio);
-        newConveyance = Math.round(currentSalaryData.conveyance * ratio);
-        newSpecial = Math.max(0, newGross - (newBasic + newHRA + newConveyance));
-    } else if (newGross > 0) {
-        // Fallback for zero base gross: Basic 50%, HRA 40% of Basic, Conveyance = 0, Special = Balance
-        newBasic = Math.round(newGross * 0.50);
-        newHRA = Math.round(newBasic * 0.40);
-        newConveyance = 0;
-        newSpecial = Math.max(0, newGross - (newBasic + newHRA + newConveyance));
-    }
-
-    let incBasic = newBasic - currentSalaryData.basic;
-    let incHRA = newHRA - currentSalaryData.hra;
-    let incConveyance = newConveyance - currentSalaryData.conveyance;
-    let incSpecial = newSpecial - currentSalaryData.special;
+    if (!("basic" in incModel)) return;
+    var g = incNewGross(), gross = g.newGross;
+    var old = { basic: currentSalaryData.basic, hra: currentSalaryData.hra, conveyance: currentSalaryData.conveyance, special: currentSalaryData.special };
+    var fmtChg = function (v) { return Math.abs(v) < 0.005 ? "₹ 0.00" : (v > 0 ? "+ ₹ " : "- ₹ ") + formatNum(Math.abs(v)); };
+    var total = 0;
+    INC_COMPS.forEach(function (comp) {
+        var amt = incModel[comp], $tr = incRow(comp);
+        total += amt;
+        var base = comp === "hra" ? incModel.basic : gross;
+        $tr.find(".inc-old").text("₹ " + formatNum(old[comp]));
+        incSet($tr.find(".inc-mon"), amt);
+        incSet($tr.find(".inc-ann"), amt * 12);
+        $tr.find(".inc-pct-show").text(base > 0 ? (amt / base * 100).toFixed(2) : "0.00");
+        $tr.find(".inc-chg").text(fmtChg(amt - old[comp]))
+            .toggleClass("text-danger", amt - old[comp] < -0.005).toggleClass("text-primary", amt - old[comp] >= -0.005);
+    });
+    total = incR2(total);
 
     calculatedNewSalary = {
-        gross: newGross,
-        ctc: newCTC,
-        basic: newBasic,
-        hra: newHRA,
-        conveyance: newConveyance,
-        special: newSpecial,
-        incAmount: incAmount,
-        incValue: incVal,
-        incMode: incMode
+        gross: gross,
+        ctc: gross * 12,
+        basic: incModel.basic,
+        hra: incModel.hra,
+        conveyance: incModel.conveyance,
+        special: incModel.special,
+        incAmount: g.incAmount,
+        incValue: g.incVal,
+        incMode: g.incMode
     };
 
-    // Helper for formatting increment column (+ ₹ X.XX or - ₹ X.XX)
-    function fmtIncCol(val) {
-        if (Math.abs(val) < 0.01) {
-            return "+ ₹ 0.00";
-        }
-        return (val >= 0 ? "+ ₹ " : "- ₹ ") + formatNum(Math.abs(val));
-    }
+    $("#previewOldGross").text("₹ " + formatNum(currentSalaryData.gross));
+    $("#previewIncAddition").text("₹ " + formatNum(g.incAmount));
+    $("#previewIncTag").text(g.incMode === "Percentage" ? (g.incVal || 0) + "%" : "₹");
+    $("#previewNewGross").text("₹ " + formatNum(gross));
+    $("#previewNewCTC").text("₹ " + formatNum(gross * 12));
+    $("#footOldGross").text("₹ " + formatNum(currentSalaryData.gross));
+    $("#footNewGross").text("₹ " + formatNum(total));
+    $("#footNewCTC").text("₹ " + formatNum(total * 12));
+    var totalChg = incR2(total - currentSalaryData.gross);
+    $("#footIncGross").text((totalChg < 0 ? "- ₹ " : "+ ₹ ") + formatNum(Math.abs(totalChg)));
+    // total row turns red until it matches the New Monthly Gross
+    $("#footNewGross").toggleClass("text-success", Math.abs(total - gross) <= 0.01).toggleClass("text-danger", Math.abs(total - gross) > 0.01);
 
-    // UI Updates
-    $("#previewOldGross").text("₹ " + formatNum(oldGross));
-    $("#previewIncAddition").text("+ ₹ " + formatNum(incAmount));
-    $("#previewIncTag").text(incMode === "Percentage" ? incVal + "%" : "Fixed ₹" + formatNum(incVal));
-    $("#previewNewGross").text("₹ " + formatNum(newGross));
-    $("#previewNewCTC").text("Annual CTC: ₹ " + formatNum(newCTC));
-
-    $("#compOldBasic").text("₹ " + formatNum(currentSalaryData.basic));
-    $("#compIncBasic").text(fmtIncCol(incBasic));
-    $("#compNewBasic").text("₹ " + formatNum(newBasic));
-    $("#compNewAnnualBasic").text("₹ " + formatNum(newBasic * 12));
-
-    $("#compOldHRA").text("₹ " + formatNum(currentSalaryData.hra));
-    $("#compIncHRA").text(fmtIncCol(incHRA));
-    $("#compNewHRA").text("₹ " + formatNum(newHRA));
-    $("#compNewAnnualHRA").text("₹ " + formatNum(newHRA * 12));
-
-    $("#compOldConveyance").text("₹ " + formatNum(currentSalaryData.conveyance));
-    $("#compIncConveyance").text(fmtIncCol(incConveyance));
-    $("#compNewConveyance").text("₹ " + formatNum(newConveyance));
-    $("#compNewAnnualConveyance").text("₹ " + formatNum(newConveyance * 12));
-
-    $("#compOldSpecial").text("₹ " + formatNum(currentSalaryData.special));
-    $("#compIncSpecial").text(fmtIncCol(incSpecial));
-    $("#compNewSpecial").text("₹ " + formatNum(newSpecial));
-    $("#compNewAnnualSpecial").text("₹ " + formatNum(newSpecial * 12));
-
-    $("#footOldGross").text("₹ " + formatNum(oldGross));
-    $("#footIncGross").text("+ ₹ " + formatNum(incAmount));
-    $("#footNewGross").text("₹ " + formatNum(newGross));
-    $("#footNewCTC").text("₹ " + formatNum(newCTC));
+    var st = incCheckState();
+    $("#incCheckMsg").removeClass("d-none alert-success alert-danger alert-warning")
+        .addClass(st.ok ? "alert-success" : (st.level || "alert-danger"))
+        .html(st.ok
+            ? '<i class="fa fa-check-circle me-1"></i> Components total ₹ ' + formatNum(total) + ' = New Monthly Gross ₹ ' + formatNum(gross) + ' — ready to save'
+            : '<i class="fa fa-exclamation-triangle me-1"></i> ' + $("<div>").text(st.msg).html());
 }
+
+// checks before saving: increment > 0, nothing below zero, components = New Monthly Gross
+function incCheckState() {
+    var s = calculatedNewSalary;
+    var total = incR2(s.basic + s.hra + s.conveyance + s.special);
+    var diff = incR2(s.gross - total);
+    var neg = [];
+    if (s.basic < 0) neg.push("Basic Salary");
+    if (s.hra < 0) neg.push("HRA");
+    if (s.conveyance < 0) neg.push("Conveyance");
+    if (s.special < 0) neg.push("Special Allowance");
+    if (!(s.incAmount > 0)) return { ok: false, level: "alert-warning", msg: "Enter the increment (% or ₹) first." };
+    if (neg.length) return { ok: false, msg: neg.join(", ") + " cannot be below zero." };
+    if (diff > 0.01) return { ok: false, level: "alert-warning", msg: "Components total ₹ " + formatNum(total) + " — ₹ " + formatNum(diff) + " still to add to reach the New Monthly Gross ₹ " + formatNum(s.gross) + "." };
+    if (diff < -0.01) return { ok: false, msg: "Components total ₹ " + formatNum(total) + " is ₹ " + formatNum(-diff) + " more than the New Monthly Gross ₹ " + formatNum(s.gross) + ". Reduce a component." };
+    return { ok: true, msg: "" };
+}
+
+/* ---- events: only the box you type in changes (Monthly <-> Annual of the same row) ---- */
+$(document).on("input change", "#incBreakupTable .inc-mon", function () {
+    incModel[$(this).closest("tr").data("comp")] = incR2(incNum($(this).val()));
+    recalculateIncrementPreview();
+});
+$(document).on("input change", "#incBreakupTable .inc-ann", function () {
+    incModel[$(this).closest("tr").data("comp")] = incR2(incNum($(this).val()) / 12);
+    recalculateIncrementPreview();
+});
+$(document).on("blur", "#incBreakupTable input", function () { setTimeout(recalculateIncrementPreview, 0); });
+$(document).on("click", "#incResetBreakupBtn", function () { incResetRows(); });
 
 // Save Increment Button Click
 $(document).on("click", "#saveIncrementBtn", function() {
@@ -720,6 +668,17 @@ $(document).on("click", "#saveIncrementBtn", function() {
     if (!affectedDate) {
         alertmessage('warning', 'Please select the Affected / Effective From date.');
         $('#affectedFromDate').focus();
+        return;
+    }
+    if (currentSalaryData.start && affectedDate <= currentSalaryData.start) {
+        alertmessage('error', 'Effective date must be after the current salary start date (' + currentSalaryData.start.split("-").reverse().join("-") + ').');
+        $('#affectedFromDate').focus();
+        return;
+    }
+    recalculateIncrementPreview();
+    let incState = incCheckState();
+    if (!incState.ok) {
+        alertmessage('error', incState.msg);
         return;
     }
 
@@ -764,7 +723,7 @@ $(document).on("click", "#saveIncrementBtn", function() {
             if (res.status === "success" || res.status === "Success") {
                 SweetAlertmessageFadein('success', res.message);
                 loadEmployeeSalaryAndHistory(selectedEmployeeData.EmployeeID);
-                $("#incrementValueInput").val(0);
+                $("#incrementValueInput").val("");
                 $("#incrementRemarks").val('');
             } else {
                 alertmessage('error', res.message || 'Failed to save salary increment.');

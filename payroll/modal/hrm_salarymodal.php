@@ -208,7 +208,7 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
 
         // Allocations
         $allocations = [];
-        $stmt1 = $hrmconn->prepare("SELECT AdvanceID, EmployeeID, AdvanceAmount, DeductionPerMonth, AdvanceDate, Remarks, CreatedAt, CreatedAt AS created_at FROM hrm_EmployeeAdvance WHERE EmployeeID = ? ORDER BY AdvanceID ASC");
+        $stmt1 = $hrmconn->prepare("SELECT AdvanceID, EmployeeID, AdvanceAmount, DeductionPerMonth, AdvanceDate, Remarks, Status, request_no, CreatedAt, CreatedAt AS created_at FROM hrm_EmployeeAdvance WHERE EmployeeID = ? AND (Status IS NULL OR Status <> 'Rejected') ORDER BY AdvanceID ASC");
         if($stmt1){
             $stmt1->bind_param("s", $EmployeeID);
             $stmt1->execute();
@@ -217,6 +217,8 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                 $dateVal = (!empty($r['AdvanceDate']) && $r['AdvanceDate'] != '0000-00-00') ? $r['AdvanceDate'] : ($r['CreatedAt'] ?? '');
                 $r['FormattedDate'] = !empty($dateVal) ? date('d-M-Y', strtotime($dateVal)) : '-';
                 $r['AdvanceRemark'] = $r['Remarks'] ?? '';
+                // Edit / delete rules (amount & date are locked once paid or deducted)
+                $r['LockReason'] = advanceLockReason($hrmconn, $conn, $r, $projectid);
                 $allocations[] = $r;
             }
             $stmt1->close();
@@ -268,6 +270,146 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
             'status' => 'error',
             'message' => $e->getMessage()
         ]);
+    }
+    exit;
+}else if($action=="fetchAllEmployeeAdvanceEntries"){
+    // Advance History: every "Add To Advance" entry of the project (newest first)
+    $projectid   = $_POST['projectid'] ?? '';
+    $showDeleted = ($_POST['showDeleted'] ?? '') === '1';
+    $sql = "SELECT a.AdvanceID, a.EmployeeID, a.AdvanceDate, a.AdvanceAmount, a.DeductionPerMonth, a.Remarks, a.Status,
+                   a.request_no, a.CreatedAt, a.UpdatedAt,
+                   IF(e.EmployeeID IS NULL OR NOT (e.tedit IS NULL OR e.tedit = '') OR e.Status = 'Resigned', 1, 0) AS EmpInactive,
+                   TRIM(REPLACE(CONCAT_WS(' ', IFNULL(e.TitleName,''), IFNULL(e.FirstName,''), IFNULL(e.MiddleName,''), IFNULL(e.LastName,'')), '  ', ' ')) AS FullName
+            FROM hrm_EmployeeAdvance a
+            LEFT JOIN hrm_EmployeesMaster e ON e.EmployeeID = a.EmployeeID AND e.projectid = a.ProjectID
+            WHERE a.ProjectID = ? " . ($showDeleted ? "" : "AND (a.Status IS NULL OR a.Status <> 'Rejected') ") . "
+            ORDER BY a.AdvanceDate DESC, a.AdvanceID DESC";
+    $st = $hrmconn->prepare($sql);
+    $st->bind_param("s", $projectid);
+    $st->execute();
+    $res = $st->get_result();
+    $rows = [];
+    while ($r = $res->fetch_assoc()) {
+        $d = (!empty($r['AdvanceDate']) && $r['AdvanceDate'] != '0000-00-00') ? $r['AdvanceDate'] : '';
+        $r['FormattedDate'] = $d ? date('d-M-Y', strtotime($d)) : '-';
+        $r['AddedOn'] = !empty($r['CreatedAt']) ? date('d-M-Y h:i A', strtotime($r['CreatedAt'])) : '-';
+        $r['LockReason'] = ($r['Status'] === 'Rejected') ? 'this advance is deleted.' : advanceLockReason($hrmconn, $conn, $r, $projectid);
+        $rows[] = $r;
+    }
+    $st->close();
+    echo json_encode(['status' => 'success', 'entries' => $rows]);
+    exit;
+}else if($action=="updateEmployeeAdvanceEntry" || $action=="deleteEmployeeAdvanceEntry"){
+    // Edit / delete one advance from the Advance Details ledger
+    $companyid    = $_POST['companyid'] ?? '';
+    $subcompanyid = $_POST['subcompanyid'] ?? '';
+    $projectid    = $_POST['projectid'] ?? '';
+    $EmployeeID   = $_POST['EmployeeID'] ?? '';
+    $AdvanceID    = intval($_POST['AdvanceID'] ?? 0);
+    $loginname    = trim($_POST['loginname'] ?? '');
+
+    $st = $hrmconn->prepare("SELECT * FROM hrm_EmployeeAdvance WHERE AdvanceID = ? AND EmployeeID = ? AND ProjectID = ? AND (Status IS NULL OR Status <> 'Rejected') LIMIT 1");
+    $st->bind_param("iss", $AdvanceID, $EmployeeID, $projectid);
+    $st->execute();
+    $adv = $st->get_result()->fetch_assoc();
+    $st->close();
+    if (!$adv) {
+        echo json_encode(['status' => 'error', 'message' => 'Advance entry not found (it may have been deleted already).']);
+        exit;
+    }
+    $lockReason = advanceLockReason($hrmconn, $conn, $adv, $projectid);
+    $requestNo  = trim((string)($adv['request_no'] ?? ''));
+    $stamp      = date('Y-m-d H:i:s') . ($loginname !== '' ? ' by ' . $loginname : '');
+
+    if ($action == "deleteEmployeeAdvanceEntry") {
+        if ($lockReason !== '') {
+            echo json_encode(['status' => 'error', 'message' => 'Cannot delete: ' . $lockReason]);
+            exit;
+        }
+        $reason = trim($_POST['reason'] ?? '');
+        $hrmconn->begin_transaction();
+        $conn->begin_transaction();
+        try {
+            // kept as "Rejected" for history; totals and payroll skip Rejected entries
+            $newRemark = trim(($adv['Remarks'] ?? '') . ' [Deleted ' . $stamp . ($reason !== '' ? ': ' . $reason : '') . ']');
+            $u = $hrmconn->prepare("UPDATE hrm_EmployeeAdvance SET Status = 'Rejected', Remarks = ? WHERE AdvanceID = ?");
+            $u->bind_param("si", $newRemark, $AdvanceID);
+            if (!$u->execute()) throw new Exception($u->error);
+            $u->close();
+
+            if ($requestNo !== '') {
+                // cancel the unpaid payment request in accounting (same way accounting removes rows)
+                $tremark = 'Advance deleted from payroll' . ($reason !== '' ? ': ' . $reason : '');
+                foreach (['tbl_paymentrequest', 'tbl_paymentrequest_breakdown'] as $tbl) {
+                    $r = $conn->prepare("UPDATE $tbl SET tedit = ?, tedit_remark = ?, uploadflag = NULL WHERE request_no = ? AND projectid = ? AND (tedit IS NULL OR tedit = '')");
+                    $r->bind_param("ssss", $stamp, $tremark, $requestNo, $projectid);
+                    if (!$r->execute()) throw new Exception($r->error);
+                    $r->close();
+                }
+            }
+            $hrmconn->commit();
+            $conn->commit();
+            echo json_encode(['status' => 'success', 'message' => 'Advance deleted' . ($requestNo !== '' ? ' and payment request ' . $requestNo . ' cancelled.' : '.')]);
+        } catch (Throwable $e) {
+            $hrmconn->rollback();
+            $conn->rollback();
+            echo json_encode(['status' => 'error', 'message' => 'Delete failed: ' . $e->getMessage()]);
+        }
+        exit;
+    }
+
+    // ---- update ----
+    $newDate   = trim($_POST['AdvanceDate'] ?? '');
+    $newAmount = round(floatval($_POST['AdvanceAmount'] ?? 0), 2);
+    $newDed    = round(floatval($_POST['DeductionPerMonth'] ?? 0), 2);
+    $newRemark = trim($_POST['Remarks'] ?? '');
+    $oldAmount = round(floatval($adv['AdvanceAmount']), 2);
+    $oldDate   = (string)$adv['AdvanceDate'];
+
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $newDate) || !strtotime($newDate)) {
+        echo json_encode(['status' => 'error', 'message' => 'Enter a valid Advance Date.']);
+        exit;
+    }
+    if ($newAmount <= 0) {
+        echo json_encode(['status' => 'error', 'message' => 'Advance Amount must be more than 0.']);
+        exit;
+    }
+    if ($newDed < 0 || $newDed > $newAmount) {
+        echo json_encode(['status' => 'error', 'message' => 'Monthly Deduction must be between 0 and the Advance Amount.']);
+        exit;
+    }
+    if ($lockReason !== '' && ($newAmount != $oldAmount || $newDate !== $oldDate)) {
+        echo json_encode(['status' => 'error', 'message' => 'Amount and date cannot be changed: ' . $lockReason . ' Only Monthly Deduction and Remark can be changed.']);
+        exit;
+    }
+
+    $hrmconn->begin_transaction();
+    $conn->begin_transaction();
+    try {
+        $u = $hrmconn->prepare("UPDATE hrm_EmployeeAdvance SET AdvanceDate = ?, AdvanceAmount = ?, DeductionPerMonth = ?, Remarks = ?, UpdatedAt = CURRENT_TIMESTAMP WHERE AdvanceID = ?");
+        $u->bind_param("sddsi", $newDate, $newAmount, $newDed, $newRemark, $AdvanceID);
+        if (!$u->execute()) throw new Exception($u->error);
+        $u->close();
+
+        // keep the unpaid payment request in step with the advance
+        if ($requestNo !== '' && $lockReason === '') {
+            $amtStr = (string)$newAmount;
+            $r = $conn->prepare("UPDATE tbl_paymentrequest SET before_editamount = IF(request_amount <> ?, request_amount, before_editamount), request_amount = ?, paymentduedate = ?, uploadflag = NULL WHERE request_no = ? AND projectid = ? AND (tedit IS NULL OR tedit = '')");
+            $r->bind_param("sssss", $amtStr, $amtStr, $newDate, $requestNo, $projectid);
+            if (!$r->execute()) throw new Exception($r->error);
+            $r->close();
+            $r = $conn->prepare("UPDATE tbl_paymentrequest_breakdown SET before_editamount = IF(ammount <> ?, ammount, before_editamount), ammount = ?, taxableamount = ?, description = ?, uploadflag = NULL WHERE request_no = ? AND projectid = ? AND (tedit IS NULL OR tedit = '')");
+            $r->bind_param("ssssss", $amtStr, $amtStr, $amtStr, $newRemark, $requestNo, $projectid);
+            if (!$r->execute()) throw new Exception($r->error);
+            $r->close();
+        }
+        $hrmconn->commit();
+        $conn->commit();
+        echo json_encode(['status' => 'success', 'message' => 'Advance updated' . (($requestNo !== '' && $lockReason === '' && $newAmount != $oldAmount) ? ' (payment request ' . $requestNo . ' amount also updated).' : '.')]);
+    } catch (Throwable $e) {
+        $hrmconn->rollback();
+        $conn->rollback();
+        echo json_encode(['status' => 'error', 'message' => 'Update failed: ' . $e->getMessage()]);
     }
     exit;
 }else if($action=="InsertOrUpdateCalculatedAttendance_Payroll"){
@@ -1237,6 +1379,14 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
     }
     echo json_encode($rrmsg);
 }else if($action=="EmployeeSalarySlipCreat"){
+    // any unexpected server error comes back as a readable message instead of a blank 500
+    set_exception_handler(function ($ex) {
+        while (ob_get_level()) ob_end_clean();
+        http_response_code(200);
+        header('Content-Type: application/json');
+        echo json_encode(['status' => 'Error', 'message' => 'Payslip error: ' . $ex->getMessage(), 'filepath' => '']);
+        exit;
+    });
     $SalaryId = $_POST['SalaryId'];
     $ESQ = "SELECT * FROM hrm_EmployeeCalculatedSalary WHERE SalaryID = ?";
     $esstm = $hrmconn->prepare($ESQ);
@@ -1255,7 +1405,14 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                 $payableDays = (isset($att[0]['TotalPayableDays'])) ? str_replace(".00", "", $att[0]['TotalPayableDays']) : 0;
                 // company details
                 $cmpCompanyId = $row['CompanyID'] ?? '';
-                $cmpprj = getprojectdetailwithcmpsubcmp($hrmconn, $row['CompanyID'], $row['SubCompanyID'], "withauthrizedprojects", $row['ProjectID']);
+                // tbl_project_master is not in hrmplus - use $conn like the other salary reports.
+                // A failed lookup only leaves the name blank; it must never stop the payslip.
+                $cmpprj = [];
+                try {
+                    $cmpprj = getprojectdetailwithcmpsubcmp($conn, $row['CompanyID'], $row['SubCompanyID'], "withauthrizedprojects", $row['ProjectID']);
+                } catch (Throwable $e) {
+                    $cmpprj = [];
+                }
                 $companyname = $cmpprj[0]['companyname'] ?? '';
                 $projectname = $cmpprj[0]['projectname'] ?? '';
 
@@ -1781,14 +1938,17 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                 desg.DesignationName,
                 
                 epf.id AS epf_id,
-                epf.regid AS epf_regid,
+                /* same rule as Employee List / Work Details: active row first, else latest row with a value */
+                (SELECT d.regid FROM hrm_EmployeeDeductionsComponents d WHERE d.EmployeeId = e.EmployeeID AND d.companyid = e.companyid AND d.projectid = e.projectid AND d.DeductionId = 1 AND d.regid IS NOT NULL AND d.regid <> ''
+                   ORDER BY (d.tedit IS NULL OR d.tedit = '') DESC, d.id DESC LIMIT 1) AS epf_regid,
                 epf.EmployeeDeductionValue AS epf_emp_val,
                 epf.EmployeeDeductionType AS epf_emp_type,
                 epf.EmployerDeductionValue AS epf_empr_val,
                 epf.EmployerDeductionType AS epf_empr_type,
                 
                 esic.id AS esic_id,
-                esic.regid AS esic_regid,
+                (SELECT d.regid FROM hrm_EmployeeDeductionsComponents d WHERE d.EmployeeId = e.EmployeeID AND d.companyid = e.companyid AND d.projectid = e.projectid AND d.DeductionId = 3 AND d.regid IS NOT NULL AND d.regid <> ''
+                   ORDER BY (d.tedit IS NULL OR d.tedit = '') DESC, d.id DESC LIMIT 1) AS esic_regid,
                 esic.EmployeeDeductionValue AS esic_emp_val,
                 esic.EmployeeDeductionType AS esic_emp_type,
                 esic.EmployerDeductionValue AS esic_empr_val,
@@ -1856,41 +2016,15 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
         exit;
     }
 
-    // 1. Update or Insert EPF regid (DeductionId = 1)
-    $chkEpf = $hrmconn->prepare("SELECT id FROM hrm_EmployeeDeductionsComponents WHERE companyid = ? AND projectid = ? AND EmployeeId = ? AND DeductionId = 1 AND (tedit IS NULL OR tedit = '')");
-    $chkEpf->bind_param("iii", $companyid, $projectid, $EmployeeID);
-    $chkEpf->execute();
-    $epfRes = $chkEpf->get_result();
-    if ($epfRow = $epfRes->fetch_assoc()) {
-        $upEpf = $hrmconn->prepare("UPDATE hrm_EmployeeDeductionsComponents SET regid = ? WHERE id = ?");
-        $upEpf->bind_param("si", $epf_regid, $epfRow['id']);
-        $upEpf->execute();
-        $upEpf->close();
-    } else if (!empty($epf_regid)) {
-        $insEpf = $hrmconn->prepare("INSERT INTO hrm_EmployeeDeductionsComponents (companyid, subcompanyid, projectid, EmployeeId, DeductionId, DeductionName, regid) VALUES (?, ?, ?, ?, 1, 'EPF', ?)");
-        $insEpf->bind_param("iiiis", $companyid, $subcompanyid, $projectid, $EmployeeID, $epf_regid);
-        $insEpf->execute();
-        $insEpf->close();
+    // Same save as Employee List / Work Details (saveEmployeeDeductionRegId):
+    // updates the active row, else the latest (switched-off) row, and never adds an active row,
+    // so typing a number here does not switch EPF / ESIC on for payroll.
+    $okEpf  = saveEmployeeDeductionRegId($hrmconn, $companyid, $subcompanyid, $projectid, $EmployeeID, 1, 'Employee Provident Fund', $epf_regid);
+    $okEsic = saveEmployeeDeductionRegId($hrmconn, $companyid, $subcompanyid, $projectid, $EmployeeID, 3, 'Employee State Insurance', $esic_regid);
+    if (!$okEpf || !$okEsic) {
+        echo json_encode(["status" => "error", "message" => "Could not save " . (!$okEpf ? "EPF UAN" : "ESIC IP No.") . ". Please try again."]);
+        exit;
     }
-    $chkEpf->close();
-
-    // 2. Update or Insert ESIC regid (DeductionId = 3)
-    $chkEsic = $hrmconn->prepare("SELECT id FROM hrm_EmployeeDeductionsComponents WHERE companyid = ? AND projectid = ? AND EmployeeId = ? AND DeductionId = 3 AND (tedit IS NULL OR tedit = '')");
-    $chkEsic->bind_param("iii", $companyid, $projectid, $EmployeeID);
-    $chkEsic->execute();
-    $esicRes = $chkEsic->get_result();
-    if ($esicRow = $esicRes->fetch_assoc()) {
-        $upEsic = $hrmconn->prepare("UPDATE hrm_EmployeeDeductionsComponents SET regid = ? WHERE id = ?");
-        $upEsic->bind_param("si", $esic_regid, $esicRow['id']);
-        $upEsic->execute();
-        $upEsic->close();
-    } else if (!empty($esic_regid)) {
-        $insEsic = $hrmconn->prepare("INSERT INTO hrm_EmployeeDeductionsComponents (companyid, subcompanyid, projectid, EmployeeId, DeductionId, DeductionName, regid) VALUES (?, ?, ?, ?, 3, 'ESIC', ?)");
-        $insEsic->bind_param("iiiis", $companyid, $subcompanyid, $projectid, $EmployeeID, $esic_regid);
-        $insEsic->execute();
-        $insEsic->close();
-    }
-    $chkEsic->close();
 
     echo json_encode(["status" => "success", "message" => "EPF & ESIC Registration Numbers updated successfully!"]);
     exit;

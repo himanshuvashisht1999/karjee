@@ -1,0 +1,5 @@
+node_modules/
+.ocr_cache/
+# Real customer payment slips (names, phone numbers, account digits) - keep them on this machine only
+slips/*
+!slips/.gitkeep

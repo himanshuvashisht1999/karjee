@@ -1016,9 +1016,10 @@ function fetchEmployeeAdvanceMasterData($conn, $companyid, $subcompanyid, $proje
             e.Email,
             e.MobileNo
         FROM hrm_EmployeesMaster e
-        INNER JOIN hrm_EmployeeAdvance a 
-            ON a.projectid = e.projectid 
+        INNER JOIN hrm_EmployeeAdvance a
+            ON a.projectid = e.projectid
             AND a.EmployeeID = e.EmployeeID
+            AND (a.Status IS NULL OR a.Status <> 'Rejected')
         WHERE (e.tedit IS NULL OR e.tedit = '')
           AND e.projectid = ?
           $condition
@@ -4033,6 +4034,9 @@ function getEmployeeSummaryWithDetails($conn, $companyid, $subcompanyid, $projec
                ORDER BY (d.tedit IS NULL OR d.tedit = '') DESC, d.id DESC LIMIT 1) AS EpfRegId,
             (SELECT d.regid FROM hrm_EmployeeDeductionsComponents d WHERE d.EmployeeId = e.EmployeeID AND d.projectid = e.projectid AND d.DeductionId = 3 AND d.regid IS NOT NULL AND d.regid <> ''
                ORDER BY (d.tedit IS NULL OR d.tedit = '') DESC, d.id DESC LIMIT 1) AS EsicRegId,
+            /* EPF / ESIC switched on (active deduction row) - same rule as the EPF & ESIC List */
+            EXISTS (SELECT 1 FROM hrm_EmployeeDeductionsComponents d WHERE d.EmployeeId = e.EmployeeID AND d.companyid = e.companyid AND d.projectid = e.projectid AND d.DeductionId = 1 AND (d.tedit IS NULL OR d.tedit = '')) AS HasEpf,
+            EXISTS (SELECT 1 FROM hrm_EmployeeDeductionsComponents d WHERE d.EmployeeId = e.EmployeeID AND d.companyid = e.companyid AND d.projectid = e.projectid AND d.DeductionId = 3 AND (d.tedit IS NULL OR d.tedit = '')) AS HasEsic,
 
             loc.LocationName,
             dept.DepartmentName,
@@ -4048,7 +4052,14 @@ function getEmployeeSummaryWithDetails($conn, $companyid, $subcompanyid, $projec
             sal.Deductions,
             IFNULL(NULLIF(sal.NetSalary, 0), IFNULL(NULLIF(sal.GrossSalary, 0), (IFNULL(sal.BasicSalary, 0) + IFNULL(sal.HRA, 0) + IFNULL(sal.ConveyanceAllowance, 0) + IFNULL(sal.SpecialAllowance, 0) - IFNULL(sal.Deductions, 0)))) AS NetSalary,
 
-            MAX(doc.DocumentPath) AS ProfilePhoto
+            -- current profile photo: latest active upload with a real file path
+            -- (was MAX(DocumentPath), which picked replaced photos / the 'No file uploaded.' text row)
+            (SELECT doc.DocumentPath FROM hrm_EmployeeDocuments doc
+              WHERE doc.EmployeeID = e.EmployeeID AND doc.projectid = e.projectid
+                AND doc.DocumentType IN ('ProfilePhoto', 'Profile Photo', 'profile_photo', 'photo', 'Profile')
+                AND (doc.tedit IS NULL OR doc.tedit = '')
+                AND doc.DocumentPath LIKE '%attachementfile/%'
+              ORDER BY doc.DocumentID DESC LIMIT 1) AS ProfilePhoto
 
         FROM hrm_EmployeesMaster e
         LEFT JOIN hrm_AttendanceLocationMaster loc 
@@ -4071,12 +4082,7 @@ function getEmployeeSummaryWithDetails($conn, $companyid, $subcompanyid, $projec
                 WHERE s2.EmployeeID = e.EmployeeID
             )
 
-        LEFT JOIN hrm_EmployeeDocuments doc
-            ON doc.EmployeeID = e.EmployeeID
-            AND doc.projectid = e.projectid
-            AND doc.DocumentType = 'ProfilePhoto'
-
-        WHERE 
+        WHERE
             e.companyid = ?
             AND e.subcompanyid = ?
             AND e.projectid = ?

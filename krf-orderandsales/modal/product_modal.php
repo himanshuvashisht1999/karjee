@@ -2537,6 +2537,39 @@ function handleCondition2StockOrderEdit($krfconn, $projectid, $companyid, $subco
             $stmt_upd->close();
         }
 
+        // 3b. Update sowing schedule in krf_polyhouse_sowingschedule for Parent Stock Order
+        $stmt_chk_buf = $krfconn->prepare("SELECT failurebufferpercent FROM krf_polyhouse_sowingschedule WHERE stockorder_no = ? AND projectid = ? LIMIT 1");
+        $parent_buf_percent = 30.00;
+        if ($stmt_chk_buf) {
+            $stmt_chk_buf->bind_param("si", $production_stockorder_no, $projectid);
+            $stmt_chk_buf->execute();
+            $res_buf = $stmt_chk_buf->get_result()->fetch_assoc();
+            $stmt_chk_buf->close();
+            if ($res_buf && isset($res_buf['failurebufferpercent']) && (float)$res_buf['failurebufferpercent'] > 0) {
+                $parent_buf_percent = (float)$res_buf['failurebufferpercent'];
+            }
+        }
+        $new_parent_sowing_qty = (int)ceil($post_qty * (1 + ($parent_buf_percent / 100)));
+
+        $upd_sch_sql = "UPDATE krf_polyhouse_sowingschedule SET orderqty = ?, sowingqty = ?, updated_at = NOW() WHERE stockorder_no = ? AND projectid = ?";
+        $stmt_upd_sch = $krfconn->prepare($upd_sch_sql);
+        if ($stmt_upd_sch) {
+            $stmt_upd_sch->bind_param("iisi", $post_qty, $new_parent_sowing_qty, $production_stockorder_no, $projectid);
+            $stmt_upd_sch->execute();
+            $stmt_upd_sch->close();
+        }
+
+        // If root sowing is already started/done, ensure Root schedule row status is 'done' for parent order
+        if ($root_sowing_started) {
+            $upd_sch_rd = "UPDATE krf_polyhouse_sowingschedule SET status = 'done', updated_at = NOW() WHERE stockorder_no = ? AND projectid = ? AND LOWER(IFNULL(roottype,'root')) = 'root'";
+            $stmt_rd = $krfconn->prepare($upd_sch_rd);
+            if ($stmt_rd) {
+                $stmt_rd->bind_param("si", $production_stockorder_no, $projectid);
+                $stmt_rd->execute();
+                $stmt_rd->close();
+            }
+        }
+
         // 4. If remaining balance exists ($rest_qty > 0), split excess sowed trays & create new production order
         if ($rest_qty > 0) {
             $target_prod_id = !empty($new_prod_id) ? trim($new_prod_id) : trim($productid);
@@ -2704,7 +2737,19 @@ function handleCondition2StockOrderEdit($krfconn, $projectid, $companyid, $subco
             }
 
             // Create schedule for $new_stockorder_no
-            createSowingScheduleForNewStockOrder($krfconn, $projectid, $new_stockorder_no, $target_prod_id, $target_prod_name, $rest_qty, $calculated_scion_sowing_date, $calculated_scion_sowing_date, $loginid);
+            $eff_root_sow_date = !empty($root_sowingdate) ? $root_sowingdate : (!empty($old['sowingdate']) ? $old['sowingdate'] : $post_sd);
+            createSowingScheduleForNewStockOrder($krfconn, $projectid, $new_stockorder_no, $target_prod_id, $target_prod_name, $rest_qty, $eff_root_sow_date, $calculated_scion_sowing_date, $loginid, $sowinglocation_found, $root_trayid_found);
+
+            // Since excess Root sowed trays were already moved to $new_stockorder_no, mark Root schedule as done with root sowing date
+            if (!empty($move_root_sowing_ids)) {
+                $upd_sch_new_root = "UPDATE krf_polyhouse_sowingschedule SET status = 'done', sowing_date = ?, updated_at = NOW() WHERE stockorder_no = ? AND projectid = ? AND LOWER(IFNULL(roottype,'root')) = 'root'";
+                $stmt_nr = $krfconn->prepare($upd_sch_new_root);
+                if ($stmt_nr) {
+                    $stmt_nr->bind_param("ssi", $eff_root_sow_date, $new_stockorder_no, $projectid);
+                    $stmt_nr->execute();
+                    $stmt_nr->close();
+                }
+            }
 
             // B. Move excess Scion sowed trays to OPEN STOCK
             if (!empty($move_scion_sowing_ids)) {
@@ -3028,6 +3073,36 @@ if ($action == "UpdateEditedProductStockOrder") {
                         $stmt_upd->close();
                     }
 
+                    // 1b. Update sowing schedule in krf_polyhouse_sowingschedule for Parent Stock Order
+                    $stmt_buf1 = $krfconn->prepare("SELECT failurebufferpercent FROM krf_polyhouse_sowingschedule WHERE stockorder_no = ? AND projectid = ? LIMIT 1");
+                    $p_buf1 = 30.00;
+                    if ($stmt_buf1) {
+                        $stmt_buf1->bind_param("si", $production_stockorder_no, $projectid);
+                        $stmt_buf1->execute();
+                        $rb1 = $stmt_buf1->get_result()->fetch_assoc();
+                        $stmt_buf1->close();
+                        if ($rb1 && isset($rb1['failurebufferpercent']) && (float)$rb1['failurebufferpercent'] > 0) {
+                            $p_buf1 = (float)$rb1['failurebufferpercent'];
+                        }
+                    }
+                    $parent_sow_qty = (int)ceil($post_qty * (1 + ($p_buf1 / 100)));
+                    $upd_sch_parent = "UPDATE krf_polyhouse_sowingschedule SET orderqty = ?, sowingqty = ?, updated_at = NOW() WHERE stockorder_no = ? AND projectid = ?";
+                    $stmt_usp = $krfconn->prepare($upd_sch_parent);
+                    if ($stmt_usp) {
+                        $stmt_usp->bind_param("iisi", $post_qty, $parent_sow_qty, $production_stockorder_no, $projectid);
+                        $stmt_usp->execute();
+                        $stmt_usp->close();
+                    }
+                    if ($root_sowing_started) {
+                        $upd_sch_r_done = "UPDATE krf_polyhouse_sowingschedule SET status = 'done', updated_at = NOW() WHERE stockorder_no = ? AND projectid = ? AND LOWER(IFNULL(roottype,'root')) = 'root'";
+                        $stmt_srd = $krfconn->prepare($upd_sch_r_done);
+                        if ($stmt_srd) {
+                            $stmt_srd->bind_param("si", $production_stockorder_no, $projectid);
+                            $stmt_srd->execute();
+                            $stmt_srd->close();
+                        }
+                    }
+
                     $move_root_sowing_ids = [];
                     $move_scion_sowing_ids = [];
 
@@ -3178,6 +3253,15 @@ if ($action == "UpdateEditedProductStockOrder") {
 
                                 // Create schedule entry in krf_polyhouse_sowingschedule for Root
                                 createSowingScheduleForNewStockOrder($krfconn, $projectid, $root_stockorder_no, $root_prod_id, $root_prod_name, $rest_qty, $new_sowing_date, $new_scion_sowing_date, $loginid, $eff_sowinglocationid, $eff_roottrayid, 'Root');
+
+                                // Since root trays are already sowed, mark schedule status as done
+                                $upd_r_done = "UPDATE krf_polyhouse_sowingschedule SET status = 'done', updated_at = NOW() WHERE stockorder_no = ? AND projectid = ? AND LOWER(IFNULL(roottype,'root')) = 'root'";
+                                $stmt_urd = $krfconn->prepare($upd_r_done);
+                                if ($stmt_urd) {
+                                    $stmt_urd->bind_param("si", $root_stockorder_no, $projectid);
+                                    $stmt_urd->execute();
+                                    $stmt_urd->close();
+                                }
                             }
                         }
 

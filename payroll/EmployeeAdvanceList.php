@@ -8,7 +8,10 @@ include('header.php');
       <h4 class="mb-1 text-dark fw-bold"><i class="ti ti-cash me-2 text-primary"></i>Report of Salary Advances & Pending Returns</h4>
       <p class="text-muted mb-0 fs-13">Manage employee salary advance allocations, monthly deductions, and balance amounts.</p>
     </div>
-    <div>
+    <div class="d-flex gap-2">
+      <a class="btn btn-outline-primary shadow-sm rounded-2 px-3 py-2" id="btnAdvanceHistory" href="<?php echo $rooturl; ?>EmployeeAdvanceHistory.php?k=<?php echo urlencode($key); ?>" title="All advance entries with edit / delete">
+        <i class="ti ti-history me-1"></i> History
+      </a>
       <button class="btn btn-primary shadow-sm rounded-2 px-3 py-2" id="gotoregisterform">
         <i class="ti ti-plus me-1"></i> Add To Advance
       </button>
@@ -244,6 +247,10 @@ include('header.php');
 </div>
 <!-- /Add Advance Employee Modal -->
 
+<style>
+  #modalAdvanceDetailTbl .adv-del-btn.disabled-look { opacity: .4; cursor: not-allowed; }
+</style>
+
 <!-- Employee Advance Breakdown & History Details Modal -->
 <div class="modal fade" id="advanceDetailsModal" tabindex="-1" aria-hidden="true">
   <div class="modal-dialog modal-dialog-centered modal-xl">
@@ -317,6 +324,7 @@ include('header.php');
                     <th class="text-end" style="width: 140px;">Advance (+)</th>
                     <th class="text-end" style="width: 140px;">Deducted (-)</th>
                     <th class="text-end" style="width: 150px;">Running Balance</th>
+                    <th class="text-center noexport" style="width: 100px;">Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -339,6 +347,7 @@ include('header.php');
 </div>
 
 <?php include('footer.php'); ?>
+<script src="<?php echo $rooturl; ?>assets/js/employee_advance.js?v=<?php echo filemtime(__DIR__ . '/assets/js/employee_advance.js'); ?>"></script>
 
 <script type="text/javascript">
 var routurl = $("body").data("routurl") || "../";
@@ -517,135 +526,123 @@ function filterEmployeeAdvanceTable() {
     $("#tblTotalBalance").text('₹ ' + sumNetAdv.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}));
 }
 
+// ---------- Advance Details modal (ledger + edit / delete) ----------
+var advDetailCtx = { empId: null, empName: "" };
+var advAllocations = {}; // AdvanceID -> allocation row from server
+
 // Click Balance Column -> Open Detailed Advance History Modal
 $(document).on("click", ".view-advance-details", function() {
     let empId = $(this).data("empid");
     let empName = $(this).data("empname");
-    let advAmt = parseFloat($(this).data("advamt") || 0);
-    let dedMonth = parseFloat($(this).data("dedmonth") || 0);
-    let dedTotal = parseFloat($(this).data("dedtotal") || 0);
-    let netAdv = parseFloat($(this).data("netadv") || 0);
+    advDetailCtx = { empId: empId, empName: empName };
 
     $("#advDetailModalEmpName").text(`${empId} - ${empName}`);
-    $("#mKpiAdvAmt").text('₹ ' + advAmt.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}));
-    $("#mKpiDedMonth").text('₹ ' + dedMonth.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}));
-    $("#mKpiDedTotal").text('₹ ' + dedTotal.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}));
-    $("#mKpiNetAdv").text('₹ ' + netAdv.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}));
-
-    $("#modalAdvanceDetailTbl tbody").html('<tr><td colspan="7" class="text-center text-muted py-4"><i class="ti ti-spinner fa-spin me-1"></i> Loading transaction history...</td></tr>');
+    $("#mKpiAdvAmt").text('₹ ' + advMoney($(this).data("advamt")));
+    $("#mKpiDedMonth").text('₹ ' + advMoney($(this).data("dedmonth")));
+    $("#mKpiDedTotal").text('₹ ' + advMoney($(this).data("dedtotal")));
+    $("#mKpiNetAdv").text('₹ ' + advMoney($(this).data("netadv")));
+    $("#modalAdvanceDetailTbl tfoot").html("");
+    $("#modalAdvanceDetailTbl tbody").html('<tr><td colspan="8" class="text-center text-muted py-4"><i class="ti ti-spinner fa-spin me-1"></i> Loading transaction history...</td></tr>');
     $("#advanceDetailsModal").modal("show");
+    loadAdvanceDetails();
+});
 
+function loadAdvanceDetails() {
     var form_data = new FormData();
     form_data.append("companyid", $("body").data("companyid"));
     form_data.append("subcompanyid", $("body").data("subcompanyid"));
     form_data.append("projectid", $("body").data("projectid"));
-    form_data.append("EmployeeID", empId);
-
-    var baseRoutUrl = $("body").data("routurl") || $("#hidden_routurl").val() || (typeof routurl !== 'undefined' ? routurl : '') || "../";
-    if (baseRoutUrl && !baseRoutUrl.endsWith('/')) {
-        baseRoutUrl += '/';
-    }
+    form_data.append("EmployeeID", advDetailCtx.empId);
 
     $.ajax({
-        url: baseRoutUrl + 'modal/hrm_salarymodal.php?action=fetchEmployeeAdvanceDetailsHistory',
+        url: advBaseUrl() + 'modal/hrm_salarymodal.php?action=fetchEmployeeAdvanceDetailsHistory',
         type: 'POST',
         data: form_data,
         contentType: false,
         processData: false,
         dataType: 'json',
         success: function(res) {
-            if (res && res.status === "success") {
-                let html = '';
-                let srNo = 1;
-                let runningBal = 0;
-                let totalAdvGiven = 0;
-                let totalDedDone = 0;
-
-                let events = [];
-                if (res.allocations && res.allocations.length > 0) {
-                    for (let a of res.allocations) {
-                        events.push({
-                            type: 'allocation',
-                            date: a.FormattedDate || '-',
-                            rawDate: a.created_at || a.CreatedAt || '',
-                            desc: a.AdvanceRemark ? `Advance Allocated (${a.AdvanceRemark})` : 'Salary Advance Allocated',
-                            advAmt: parseFloat(a.AdvanceAmount || 0),
-                            dedAmt: 0
-                        });
-                    }
-                }
-                if (res.deductions && res.deductions.length > 0) {
-                    for (let d of res.deductions) {
-                        let monthStr = d.MonthYearSalary ? ` (${d.MonthYearSalary})` : '';
-                        events.push({
-                            type: 'deduction',
-                            date: d.FormattedDate || '-',
-                            rawDate: d.created_at || d.CreatedAt || d.TransactionDate || '',
-                            desc: d.Description ? d.Description : `Monthly Salary Deduction${monthStr}`,
-                            advAmt: 0,
-                            dedAmt: parseFloat(d.DebitAmount || 0)
-                        });
-                    }
-                }
-
-                // If no detail rows in DB, construct fallback rows from master summary
-                if (events.length === 0) {
-                    events.push({
-                        type: 'allocation',
-                        date: 'Initial Record',
-                        desc: 'Salary Advance Allocation',
-                        advAmt: advAmt,
-                        dedAmt: 0
-                    });
-                    if (dedTotal > 0) {
-                        events.push({
-                            type: 'deduction',
-                            date: 'Deducted To Date',
-                            desc: 'Cumulative Monthly Deductions',
-                            advAmt: 0,
-                            dedAmt: dedTotal
-                        });
-                    }
-                }
-
-                for (let ev of events) {
-                    runningBal = runningBal + ev.advAmt - ev.dedAmt;
-                    totalAdvGiven += ev.advAmt;
-                    totalDedDone += ev.dedAmt;
-
-                    let badgeType = ev.type === 'allocation' 
-                        ? `<span class="badge bg-primary-subtle text-primary fw-semibold"><i class="ti ti-plus me-1"></i>Advance Given</span>`
-                        : `<span class="badge bg-warning-subtle text-warning-emphasis fw-semibold"><i class="ti ti-minus me-1"></i>Monthly Deduction</span>`;
-
-                    let advText = ev.advAmt > 0 ? `₹ ${ev.advAmt.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : '-';
-                    let dedText = ev.dedAmt > 0 ? `₹ ${ev.dedAmt.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : '-';
-                    let balText = `₹ ${runningBal.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
-
-                    html += `<tr>
-                        <td class="text-center">${srNo++}</td>
-                        <td class="fw-semibold text-dark">${ev.date}</td>
-                        <td>${badgeType}</td>
-                        <td>${ev.desc}</td>
-                        <td class="text-end text-primary fw-semibold">${advText}</td>
-                        <td class="text-end text-danger fw-semibold">${dedText}</td>
-                        <td class="text-end text-success fw-bold">${balText}</td>
-                    </tr>`;
-                }
-
-                $("#modalAdvanceDetailTbl tbody").html(html);
-
-                // Table Footer Summary
-                let tfootHtml = `<tr>
-                    <td colspan="4" class="text-end fw-bold">TOTAL:</td>
-                    <td class="text-end text-primary fw-bold">₹ ${totalAdvGiven.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
-                    <td class="text-end text-danger fw-bold">₹ ${totalDedDone.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
-                    <td class="text-end text-success fw-bold">₹ ${runningBal.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
-                </tr>`;
-                $("#modalAdvanceDetailTbl tfoot").html(tfootHtml);
-            } else {
+            if (!(res && res.status === "success")) {
                 let errMsg = (res && res.message) ? res.message : 'No detailed transaction records available';
-                $("#modalAdvanceDetailTbl tbody").html(`<tr><td colspan="7" class="text-center text-muted py-4">${errMsg}</td></tr>`);
+                $("#modalAdvanceDetailTbl tbody").html(`<tr><td colspan="8" class="text-center text-muted py-4">${advEsc(errMsg)}</td></tr>`);
+                return;
             }
+            advAllocations = {};
+            let events = [];
+            let sumDedMonth = 0;
+            (res.allocations || []).forEach(function(a) {
+                advAllocations[a.AdvanceID] = a;
+                sumDedMonth += parseFloat(a.DeductionPerMonth || 0);
+                events.push({
+                    type: 'allocation',
+                    advanceId: a.AdvanceID,
+                    lockReason: a.LockReason || '',
+                    date: a.FormattedDate || '-',
+                    desc: a.AdvanceRemark ? `Advance Allocated (${a.AdvanceRemark})` : 'Salary Advance Allocated',
+                    advAmt: parseFloat(a.AdvanceAmount || 0),
+                    dedAmt: 0
+                });
+            });
+            (res.deductions || []).forEach(function(d) {
+                let monthStr = d.MonthYearSalary ? ` (${d.MonthYearSalary})` : '';
+                events.push({
+                    type: 'deduction',
+                    date: d.FormattedDate || '-',
+                    desc: d.Description ? d.Description : `Monthly Salary Deduction${monthStr}`,
+                    advAmt: 0,
+                    dedAmt: parseFloat(d.DebitAmount || 0)
+                });
+            });
+
+            let html = '', srNo = 1, runningBal = 0, totalAdvGiven = 0, totalDedDone = 0;
+            for (let ev of events) {
+                runningBal = runningBal + ev.advAmt - ev.dedAmt;
+                totalAdvGiven += ev.advAmt;
+                totalDedDone += ev.dedAmt;
+
+                let badgeType = ev.type === 'allocation'
+                    ? `<span class="badge bg-primary-subtle text-primary fw-semibold"><i class="ti ti-plus me-1"></i>Advance Given</span>`
+                    : `<span class="badge bg-warning-subtle text-warning-emphasis fw-semibold"><i class="ti ti-minus me-1"></i>Monthly Deduction</span>`;
+
+                let actionHtml = '<span class="text-muted">-</span>';
+                if (ev.type === 'allocation') {
+                    const lockedTitle = ev.lockReason ? `Cannot delete: ${ev.lockReason}` : 'Delete this advance';
+                    actionHtml = `
+                        <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 adv-edit-btn" data-advid="${advEsc(ev.advanceId)}" title="Edit this advance"><i class="ti ti-pencil"></i></button>
+                        <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 ms-1 adv-del-btn ${ev.lockReason ? 'disabled-look' : ''}" data-advid="${advEsc(ev.advanceId)}" title="${advEsc(lockedTitle)}"><i class="ti ti-trash"></i></button>`;
+                    if (ev.lockReason) {
+                        actionHtml += `<div><small class="text-muted"><i class="ti ti-lock"></i> Paid / deducted</small></div>`;
+                    }
+                }
+
+                html += `<tr>
+                    <td class="text-center">${srNo++}</td>
+                    <td class="fw-semibold text-dark">${advEsc(ev.date)}</td>
+                    <td>${badgeType}</td>
+                    <td>${advEsc(ev.desc)}</td>
+                    <td class="text-end text-primary fw-semibold">${ev.advAmt > 0 ? '₹ ' + advMoney(ev.advAmt) : '-'}</td>
+                    <td class="text-end text-danger fw-semibold">${ev.dedAmt > 0 ? '₹ ' + advMoney(ev.dedAmt) : '-'}</td>
+                    <td class="text-end text-success fw-bold">₹ ${advMoney(runningBal)}</td>
+                    <td class="text-center text-nowrap noexport">${actionHtml}</td>
+                </tr>`;
+            }
+            if (!events.length) {
+                html = '<tr><td colspan="8" class="text-center text-muted py-4">No advance entries for this employee.</td></tr>';
+            }
+            $("#modalAdvanceDetailTbl tbody").html(html);
+            $("#modalAdvanceDetailTbl tfoot").html(`<tr>
+                    <td colspan="4" class="text-end fw-bold">TOTAL:</td>
+                    <td class="text-end text-primary fw-bold">₹ ${advMoney(totalAdvGiven)}</td>
+                    <td class="text-end text-danger fw-bold">₹ ${advMoney(totalDedDone)}</td>
+                    <td class="text-end text-success fw-bold">₹ ${advMoney(runningBal)}</td>
+                    <td class="noexport"></td>
+                </tr>`);
+
+            // KPI cards from the same data (stay correct after an edit / delete)
+            $("#mKpiAdvAmt").text('₹ ' + advMoney(totalAdvGiven));
+            $("#mKpiDedMonth").text('₹ ' + advMoney(sumDedMonth));
+            $("#mKpiDedTotal").text('₹ ' + advMoney(totalDedDone));
+            $("#mKpiNetAdv").text('₹ ' + advMoney(totalAdvGiven - totalDedDone));
         },
         error: function(xhr, status, error) {
             console.error("Advance history error:", error, xhr.responseText);
@@ -654,18 +651,35 @@ $(document).on("click", ".view-advance-details", function() {
                 let parsed = JSON.parse(xhr.responseText);
                 if (parsed && parsed.message) errMsg += ': ' + parsed.message;
             } catch(e){}
-            $("#modalAdvanceDetailTbl tbody").html(`<tr><td colspan="7" class="text-center text-danger py-4">${errMsg}</td></tr>`);
+            $("#modalAdvanceDetailTbl tbody").html(`<tr><td colspan="8" class="text-center text-danger py-4">${advEsc(errMsg)}</td></tr>`);
         }
     });
+}
+
+// called by employee_advance.js after an edit / delete is saved
+function onAdvanceChanged() {
+    if ($("#advanceDetailsModal").hasClass("show")) loadAdvanceDetails();
+    loadEmployeeAdvanceData();
+}
+
+// Edit / delete from the employee's Advance Details ledger
+$(document).on("click", ".adv-edit-btn", function() {
+    const a = advAllocations[$(this).data("advid")];
+    if (a) advOpenEdit(Object.assign({ EmployeeID: advDetailCtx.empId }, a), 'advanceDetailsModal');
+});
+$(document).on("click", ".adv-del-btn", function() {
+    const a = advAllocations[$(this).data("advid")];
+    if (a) advOpenDelete(Object.assign({ EmployeeID: advDetailCtx.empId }, a), 'advanceDetailsModal');
 });
 
-// Export Modal Table to Excel
-function exportAdvanceDetailsToExcel(tblid) {
+// Export Modal Table to Excel (without the Action column)
+function exportAdvanceDetailsToExcel(tblid, name) {
     let empTitle = $("#advDetailModalEmpName").text().replace(/[^a-zA-Z0-9]/g, '_');
-    let filename = `Advance_Details_${empTitle}.xlsx`;
+    let filename = name ? `${name}.xlsx` : `Advance_Details_${empTitle}.xlsx`;
     if (typeof XLSX !== 'undefined') {
-        let table = document.getElementById(tblid);
-        let wb = XLSX.utils.table_to_book(table);
+        let $clone = $("#" + tblid).clone();
+        $clone.find(".noexport").remove();
+        let wb = XLSX.utils.table_to_book($clone[0]);
         XLSX.writeFile(wb, filename);
     } else if (typeof exportSalaryToExcel === 'function') {
         exportSalaryToExcel(tblid);

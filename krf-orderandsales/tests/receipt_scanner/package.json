@@ -1,0 +1,7 @@
+{
+  "name": "receipt-scanner-tests",
+  "private": true,
+  "description": "Regression tests for krf-orderandsales/js/receipt_scanner.js against real payment slips",
+  "scripts": { "test": "node run_tests.js" },
+  "dependencies": { "jimp": "0.22.12", "tesseract.js": "5.1.1" }
+}

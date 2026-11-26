@@ -66,3 +66,9 @@ node_modules/
 
 # ---------- One-off debug scripts containing credentials ----------
 readytoload/test_query.php
+
+# Germination Check: Roboflow API key (template roboflow.example.php is committed)
+germination_check/config/roboflow.php
+# Germination Check: tray photos and training exports are data, not code
+germination_check/uploads/20*/
+germination_check/uploads/exports/

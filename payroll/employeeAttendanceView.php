@@ -13,6 +13,16 @@ if (isset($_GET['vw']) == 1) {
         white-space: nowrap;
     }
 
+    /* Mark-In / Mark-Out photo */
+    .att-photo-btn { color: #0d6efd; cursor: pointer; font-size: 17px; margin-left: 4px; vertical-align: -2px; }
+    .att-photo-btn:hover, .att-photo-btn:focus { color: #084298; outline: none; }
+    .att-photo-card { border: 1px solid #dee2e6; border-radius: 10px; padding: 10px; height: 100%; background: #fff; }
+    .att-photo-card.active { border: 2px solid #0d6efd; box-shadow: 0 0 0 3px rgba(13, 110, 253, .12); }
+    .att-photo-img { width: 100%; height: 340px; object-fit: contain; background: #f1f3f5; border-radius: 8px; display: block; }
+    .att-photo-none { height: 340px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+        background: #f8f9fa; border: 1px dashed #ced4da; border-radius: 8px; color: #6c757d; }
+    .att-photo-none i { font-size: 34px; }
+
     .holiday-card {
         width: 100%;
         margin: 10px auto;
@@ -300,6 +310,24 @@ if (isset($_GET['vw']) == 1) {
                     </thead>
                     <tbody></tbody>
                 </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Mark-In / Mark-Out photo -->
+<div class="modal fade" id="attPhotoModal" tabindex="-1" aria-labelledby="attPhotoModalTitle" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header py-2">
+                <div>
+                    <h5 class="modal-title mb-0" id="attPhotoModalTitle"><i class="ti ti-camera me-1"></i>Mark-In / Mark-Out Photo</h5>
+                    <small class="text-muted" id="attPhotoModalWho"></small>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-3" id="attPhotoModalBody"></div>
             </div>
         </div>
     </div>

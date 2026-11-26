@@ -459,6 +459,29 @@ if($action=="GetClientCreditNotes"){
 	$bookingno = trim($_POST['bookingno'] ?? '');
 
 	$isCreditNote = (strtolower($source) === 'creditnote' || strtolower($source) === 'credit_note');
+
+	// CREDIT (pay later / udhaar): nothing is received now (₹0). The full amount stays pending
+	// against the order, but the dispatch invoice can be saved and plants can be dispatched.
+	// Stored as a ₹0 row with sourceofpayment = 'Credit' so it is visible in payment history.
+	$isCreditSale = (strtolower($source) === 'credit');
+	if ($isCreditSale) {
+		$amount = 0;
+		$source = 'Credit';
+		$utrnumber = '';
+		$receivedtoaccountid = '';
+		$casgreceivedby = $loginname;
+		$casgreceuvelocation = '';
+		if (empty($paymentdate)) {
+			$paymentdate = date('Y-m-d');
+		}
+		$purpose = 'paymentagainstinvoice';
+		$creditNote = "Given on Credit (₹0 received, full amount pending) by {$loginname} on " . date('d-M-Y h:i A');
+		$remarks = trim($remarks) === '' ? $creditNote : (trim($remarks) . ' | ' . $creditNote);
+		if (empty($invoiceno) && empty($_POST['multi_order_data'])) {
+			echo json_encode(["status" => "error", "message" => "Credit can only be given against an order. Please select the order first."]);
+			exit;
+		}
+	}
 	$creditnote_id = intval($_POST['creditnote_id'] ?? 0);
 	$creditnote_no = trim($_POST['creditnote_no'] ?? '');
 
@@ -565,7 +588,7 @@ if($action=="GetClientCreditNotes"){
 		exit;
 	}
 
-	if ($amount <= 0) {
+	if ($amount <= 0 && !$isCreditSale) {
 		echo json_encode(["status" => "error", "message" => "Payment Amount is missing or invalid."]);
 		exit;
 	}
@@ -580,8 +603,8 @@ if($action=="GetClientCreditNotes"){
 		exit;
 	}
 
-	if ($isCreditNote) {
-		// Credit Note details already verified and mapped
+	if ($isCreditNote || $isCreditSale) {
+		// Credit Note details already verified and mapped / Credit sale needs no UTR, bank or cash details
 	} else if (strtolower($source) !== 'cash') {
 		if (empty($utrnumber)) {
 			$sourceLabel = (strtolower($source) === 'cheque') ? 'Cheque' : 'UPI / Bank';
@@ -604,7 +627,7 @@ if($action=="GetClientCreditNotes"){
 	}
 
 	// 2. Strict document requirement - If proof document is missing, do NOT save payment details
-	if (!$isCreditNote && empty($receiptpath)) {
+	if (!$isCreditNote && !$isCreditSale && empty($receiptpath)) {
 		echo json_encode([
 			"status" => "error",
 			"message" => "Proof of payment document is missing. Received payment details cannot be saved without attaching payment proof document (JPG, PNG, PDF)."
@@ -633,7 +656,7 @@ if($action=="GetClientCreditNotes"){
 	}
 
 	// 3b. Check duplicate payment of same day for same client
-	if (!$isCreditNote) {
+	if (!$isCreditNote && !$isCreditSale) {
 		$confirm_same_day = isset($_POST['confirm_same_day']) && $_POST['confirm_same_day'] == '1';
 		$dupStmt = $krfconn->prepare("SELECT sno, invoiceno, advanceamount, utrnumber, sourceofpayment, paymentdate, allocated_datetime 
 		                             FROM advance_payment_transactions 
@@ -711,11 +734,26 @@ if($action=="GetClientCreditNotes"){
 	$passed_invoice_amount = isset($_POST['invoice_amount']) && is_numeric($_POST['invoice_amount']) ? floatval($_POST['invoice_amount']) : 0;
 	$passed_special_discount = isset($_POST['special_discount']) && is_numeric($_POST['special_discount']) ? floatval($_POST['special_discount']) : (isset($_POST['otherdiscount']) && is_numeric($_POST['otherdiscount']) ? floatval($_POST['otherdiscount']) : 0);
 
+	$creditAlreadyGiven = [];
 	foreach ($orders as $orderItem) {
 		$current_psono = $orderItem['psono'] ?? '';
 		$current_amount = floatval($orderItem['amount'] ?? 0);
 		if ($current_amount <= 0 && count($orders) === 1) {
 			$current_amount = floatval($amount);
+		}
+		if ($isCreditSale) {
+			$current_amount = 0;
+			// Credit already given for this order -> nothing more to record.
+			if (!empty($current_psono)) {
+				$escCr = $krfconn->real_escape_string($current_psono);
+				$crQ = $krfconn->query("SELECT sno FROM advance_payment_transactions WHERE invoiceno = '{$escCr}' AND LOWER(sourceofpayment) = 'credit' AND (tedit IS NULL OR tedit = '') LIMIT 1");
+				if ($crQ && $crQ->num_rows > 0) {
+					$creditAlreadyGiven[] = $current_psono;
+					$last_psono = $current_psono;
+					$success_count++;
+					continue;
+				}
+			}
 		}
 
 		if (!empty($current_psono)) {
@@ -842,7 +880,12 @@ if($action=="GetClientCreditNotes"){
 		$inv_otherdiscount = $item_otherdiscount;
 		$inv_remarks = $remarks;
 
-		if ($inv_otherdiscount > 0) {
+		if ($isCreditSale) {
+			// ₹0 credit row: keep any special discount the user entered, but never auto round-off /
+			// auto-discount the pending balance.
+			$inv_advanceamount = 0.00;
+			$inv_roundoffamount = 0.00;
+		} else if ($inv_otherdiscount > 0) {
 			$inv_advanceamount = $current_amount;
 			$inv_roundoffamount = 0.00;
 			if (empty($inv_remarks)) {
@@ -973,7 +1016,33 @@ if($action=="GetClientCreditNotes"){
 			$success_count++;
 			$insertedAptId = $stmt->insert_id ?: $krfconn->insert_id;
 
-			if ($isCreditNote) {
+			if ($isCreditSale) {
+				// Nothing to verify (₹0 received): mark the credit row verified at once, so the
+				// Accounts verification queue is not filled with ₹0 rows.
+				$escUser = $krfconn->real_escape_string($loginname);
+				$escPso = $krfconn->real_escape_string($current_psono);
+				$krfconn->query("UPDATE advance_payment_transactions
+					SET verification = 'verified', verificationby = '{$escUser}', verificationat = NOW()
+					WHERE sno = " . intval($insertedAptId));
+
+				// Same as an approved payment: confirm the provisional order and create the sales
+				// order if that has not happened yet (orders at dispatch already have one).
+				if (!empty($current_psono)) {
+					$finalSono = "";
+					$chkSo = $krfconn->query("SELECT sono FROM krf_sales_order WHERE psono = '{$escPso}' ORDER BY id DESC LIMIT 1");
+					if ($chkSo && $soR = $chkSo->fetch_assoc()) {
+						$finalSono = $soR['sono'];
+					} else if (function_exists('createSalesOrderFromProvisional')) {
+						$convRes = createSalesOrderFromProvisional($krfconn, $current_psono, $loginname);
+						if (is_array($convRes) && !empty($convRes['sono'])) {
+							$finalSono = $convRes['sono'];
+						}
+					}
+					$krfconn->query("UPDATE krf_provisional_sales_order SET status = IF(status IN ('Draft','Pending Approval'), 'Confirmed', status), updated_at = NOW(), updated_by = '" . $krfconn->real_escape_string($loginid) . "' WHERE projectid = '" . intval($projectid) . "' AND psono = '{$escPso}'");
+					$last_sono = $finalSono;
+				}
+
+			} else if ($isCreditNote) {
 				// 1. Mark Credit Note as Used in krf_creditnote
 				$nowTime = date('Y-m-d H:i:s');
 				$escUser = $krfconn->real_escape_string($loginname);
@@ -1078,6 +1147,23 @@ if($action=="GetClientCreditNotes"){
 	}
 
 	if ($success_count > 0) {
+		if ($isCreditSale) {
+			$msg = !empty($creditAlreadyGiven) && count($creditAlreadyGiven) === $success_count
+				? "Order #{$last_psono} is already given on Credit. You can save the dispatch invoice."
+				: "Given on Credit for Order #{$last_psono}: ₹0 received now, the full amount stays pending. You can now save the dispatch invoice.";
+			echo json_encode([
+				"status" => "success",
+				"message" => $msg,
+				"psono" => $last_psono,
+				"sono" => $last_sono,
+				"verification" => "verified",
+				"is_verified" => false,   // no payment-confirmation WhatsApp/email for a credit sale
+				"is_credit" => true,
+				"clientid" => $clientid,
+				"receiptpath" => ""
+			]);
+			exit;
+		}
 		if ($isCreditNote) {
 			echo json_encode([
 				"status" => "success",

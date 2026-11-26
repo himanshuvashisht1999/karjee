@@ -103,9 +103,20 @@ if ($action === 'GetClientOrdersPendingSummary') {
                 }
             }
 
+            // Given on Credit (pay later)? Then the balance stays pending even after full dispatch.
+            $isOnCredit = false;
+            if (!empty($ordPsono)) {
+                $cArr = ["'" . $krfconn->real_escape_string($ordPsono) . "'"];
+                if (!empty($dispSono)) $cArr[] = "'" . $krfconn->real_escape_string($dispSono) . "'";
+                if (!empty($dispInvoiceno)) $cArr[] = "'" . $krfconn->real_escape_string($dispInvoiceno) . "'";
+                $crRes = $krfconn->query("SELECT 1 FROM advance_payment_transactions WHERE invoiceno IN (" . implode(',', array_unique($cArr)) . ") AND LOWER(sourceofpayment) = 'credit' AND (tedit IS NULL OR tedit = '') LIMIT 1");
+                $isOnCredit = ($crRes && $crRes->num_rows > 0);
+            }
+
             // If full order dispatched or amount received is greater than or equal to sale invoice, pending balance is 0.00
+            // (except credit sales: their unpaid amount must stay visible until the client pays)
             $isFullyDispatched = in_array($dispStatus, ['fulldispatch', 'completed', 'delivered'], true) || in_array($statusLower, ['fulldispatch', 'completed', 'delivered'], true);
-            if ($isFullyDispatched || $paidAmt >= $totalAmt) {
+            if (($isFullyDispatched && !$isOnCredit) || $paidAmt >= $totalAmt) {
                 $balAmt = 0.0;
             } else {
                 $balAmt = max(0.0, round($totalAmt - $paidAmt, 2));
@@ -114,6 +125,7 @@ if ($action === 'GetClientOrdersPendingSummary') {
             $ord['total_amount'] = $totalAmt;
             $ord['paid_amount'] = $paidAmt;
             $ord['net_balance'] = $balAmt;
+            $ord['is_on_credit'] = $isOnCredit;
             $ord['is_dispatch_invoice'] = $isDispatchedOrder;
             $ord['dinvoiceno'] = $dispInvoiceno;
             $ord['sono'] = $dispSono;

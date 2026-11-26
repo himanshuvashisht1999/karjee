@@ -4,6 +4,13 @@ if($loginroleid==0 || $loginroleid<=2){
 
 ?>
 <style>
+	/* ---- Filter panel ---- */
+	.emp-filters { background: #f8fafc; border: 1px solid #e3e8ee; border-radius: 8px; padding: 10px 12px; }
+	.emp-filters .form-label { font-size: 12px; font-weight: 600; color: #212529; margin-bottom: 3px; }
+	.emp-filters .form-control, .emp-filters .form-select { font-size: 13px; }
+	.emp-filters .filter-on { border-color: #1f3b57; box-shadow: 0 0 0 2px rgba(31, 59, 87, .12); background-color: #fff; }
+	.kpi-card .counter .kpi-of { font-size: 14px; font-weight: 600; opacity: .85; }
+
 	/* ---- Employee List table: compact rows + clear grid ---- */
 	/* Table scrolls inside its own box so the header row stays visible (sticky) */
 	.emp-table-scroll {
@@ -30,6 +37,13 @@ if($loginroleid==0 || $loginroleid<=2){
 		padding-top: 8px !important; padding-bottom: 8px !important;
 		border-right-color: #2f5170 !important; border-bottom: 2px solid #142a3f !important;
 	}
+	/* S.No + Employee stay fixed on the left while the table scrolls sideways */
+	#emplistPayrolltbl tr > :nth-child(1):not([colspan]),
+	#emplistPayrolltbl tr > :nth-child(2):not([colspan]) { position: sticky; z-index: 2; }
+	#emplistPayrolltbl :where(tbody tr > td:nth-child(1), tbody tr > td:nth-child(2)) { background: #fff; } /* low weight: stripe / hover colours still win */
+	#emplistPayrolltbl tr > :nth-child(1):not([colspan]) { left: 0; width: 52px; min-width: 52px; max-width: 52px; }
+	#emplistPayrolltbl tr > :nth-child(2):not([colspan]) { left: 52px; box-shadow: 3px 0 4px -2px rgba(15, 30, 50, .18); }
+	#emplistPayrolltbl thead tr > :nth-child(1), #emplistPayrolltbl thead tr > :nth-child(2) { z-index: 5 !important; background: #1f3b57 !important; }
 	#emplistPayrolltbl thead th.emp-sortable { cursor: pointer; user-select: none; }
 	#emplistPayrolltbl thead th.emp-sortable:hover { background: #29496a !important; }
 	#emplistPayrolltbl thead th .emp-sort-icon { color: #fff; }
@@ -224,17 +238,64 @@ if($loginroleid==0 || $loginroleid<=2){
 			</div>
 		</div>
 		<div class="card-body p-0">
-			<div class="row p-2 g-3 align-items-end">
-				<div class="col-md-6">
-					<label class="form-label fw-semibold mb-1">Search to Filter</label>
-					<input type="search" class="form-control" placeholder="Search...." id="searchempmastertbl"
-						oninput="filterEmployeeTable();">
-				</div>
-				<div class="col-md-6">
-					<label class="form-label fw-semibold mb-1">Working Location</label>
-					<select class="form-select" id="filterWorkingLocation" onchange="filterEmployeeTable();">
-						<option value="all" selected>All Locations</option>
-					</select>
+			<div class="emp-filters mx-2 mt-2">
+				<div class="row g-2 align-items-end">
+					<div class="col-12 col-md-6 col-xl-3">
+						<label class="form-label" for="searchempmastertbl">Search (any column)</label>
+						<input type="search" class="form-control form-control-sm" placeholder="Search...." id="searchempmastertbl"
+							oninput="filterEmployeeTable();">
+					</div>
+					<div class="col-6 col-md-3 col-xl-2">
+						<label class="form-label" for="filterEmpName">Employee Name / ID</label>
+						<input type="search" class="form-control form-control-sm" placeholder="Name or ID" id="filterEmpName" oninput="filterEmployeeTable();">
+					</div>
+					<div class="col-6 col-md-3 col-xl-1">
+						<label class="form-label" for="filterGender">Gender</label>
+						<select class="form-select form-select-sm" id="filterGender" onchange="filterEmployeeTable();">
+							<option value="">All</option>
+						</select>
+					</div>
+					<div class="col-6 col-md-3 col-xl-2">
+						<label class="form-label" for="filterMobile">Mobile Number</label>
+						<input type="search" class="form-control form-control-sm" placeholder="Mobile" id="filterMobile" inputmode="numeric" oninput="filterEmployeeTable();">
+					</div>
+					<div class="col-6 col-md-3 col-xl-2">
+						<label class="form-label" for="filterDepartment">Department</label>
+						<select class="form-select form-select-sm" id="filterDepartment" onchange="filterEmployeeTable();">
+							<option value="">All Departments</option>
+						</select>
+					</div>
+					<div class="col-6 col-md-3 col-xl-2">
+						<label class="form-label" for="filterDesignation">Designation</label>
+						<select class="form-select form-select-sm" id="filterDesignation" onchange="filterEmployeeTable();">
+							<option value="">All Designations</option>
+						</select>
+					</div>
+					<div class="col-6 col-md-3 col-xl-3">
+						<label class="form-label" for="filterWorkingLocation">Working Location</label>
+						<select class="form-select form-select-sm" id="filterWorkingLocation" onchange="filterEmployeeTable();">
+							<option value="all" selected>All Locations</option>
+						</select>
+					</div>
+					<div class="col-6 col-md-4 col-xl-3">
+						<label class="form-label" for="filterDeduction">Deduction (EPF / ESIC)</label>
+						<select class="form-select form-select-sm" id="filterDeduction" onchange="filterEmployeeTable();">
+							<option value="">All Employees</option>
+							<option value="any">Applicable (EPF or ESIC)</option>
+							<option value="epf">EPF applicable</option>
+							<option value="esic">ESIC applicable</option>
+							<option value="both">Both EPF and ESIC</option>
+							<option value="epf_only">EPF only (no ESIC)</option>
+							<option value="esic_only">ESIC only (no EPF)</option>
+							<option value="none">Not applicable (no EPF / ESIC)</option>
+							<option value="epf_noreg">EPF on but UAN missing</option>
+							<option value="esic_noreg">ESIC on but IP No missing</option>
+						</select>
+					</div>
+					<div class="col-12 col-md-5 col-xl-6 d-flex align-items-center justify-content-md-end gap-2">
+						<span class="small text-muted" id="empFilterCount"></span>
+						<button type="button" class="btn btn-sm btn-light border px-3" id="empFilterClear" onclick="clearEmployeeFilters();"><i class="ti ti-filter-off me-1"></i>Clear filters</button>
+					</div>
 				</div>
 			</div>
 				<div class="col-md-12 mt-2">
@@ -244,6 +305,7 @@ if($loginroleid==0 || $loginroleid<=2){
 								<tr>
 									<th class="emp-sortable text-center" data-sort="sno" title="Reset to original order">S.No<i class="ti ti-arrows-sort opacity-50 emp-sort-icon ms-1"></i></th>
 									<th class="emp-sortable" data-sort="EmployeeID">Employee<i class="ti ti-arrows-sort opacity-50 emp-sort-icon ms-1"></i></th>
+									<th class="emp-sortable" data-sort="Gender">Gender<i class="ti ti-arrows-sort opacity-50 emp-sort-icon ms-1"></i></th>
 									<th class="emp-sortable" data-sort="FatherName">Father's Name<i class="ti ti-arrows-sort opacity-50 emp-sort-icon ms-1"></i></th>
 									<th class="emp-sortable" data-sort="MobileNo">Mobile Number<i class="ti ti-arrows-sort opacity-50 emp-sort-icon ms-1"></i></th>
 									<th class="emp-sortable" data-sort="DepartmentName">Department<i class="ti ti-arrows-sort opacity-50 emp-sort-icon ms-1"></i></th>
@@ -1199,7 +1261,38 @@ document.addEventListener('DOMContentLoaded', function() {
 	var routurl = $("body").data("routurl");
 	var key = $("body").data("key");
 
+	// Gender / Department / Designation dropdowns: values found in the current list (keeps the selection)
+	function populateEmployeeFilterOptions(list) {
+		const fill = function (selId, field, allLabel) {
+			const $sel = $(selId);
+			const cur = $sel.val() || "";
+			const vals = new Set();
+			(list || []).forEach(function (emp) {
+				const v = String(emp[field] || "").trim();
+				if (v) vals.add(v);
+			});
+			let html = '<option value="">' + allLabel + '</option>';
+			Array.from(vals).sort((a, b) => a.localeCompare(b)).forEach(function (v) {
+				html += '<option value="' + empEsc(v) + '">' + empEsc(v) + '</option>';
+			});
+			if (list && list.some(emp => !String(emp[field] || "").trim())) html += '<option value="__blank__">(Not set)</option>';
+			$sel.html(html);
+			$sel.val($sel.find('option').filter(function () { return this.value === cur; }).length ? cur : "");
+		};
+		fill("#filterGender", "Gender", "All");
+		fill("#filterDepartment", "DepartmentName", "All Departments");
+		fill("#filterDesignation", "DesignationName", "All Designations");
+	}
+
+	function clearEmployeeFilters() {
+		$("#searchempmastertbl, #filterEmpName, #filterMobile").val("");
+		$("#filterGender, #filterDepartment, #filterDesignation, #filterDeduction").val("");
+		$("#filterWorkingLocation").val("all");
+		filterEmployeeTable();
+	}
+
 	function populateWorkingLocations(list) {
+		populateEmployeeFilterOptions(list);
 		const $sel = $("#filterWorkingLocation");
 		const currentVal = $sel.val() || "all";
 		const locSet = new Set();
@@ -1240,46 +1333,115 @@ document.addEventListener('DOMContentLoaded', function() {
 		}
 	}
 
-	function filterEmployeeTable() {
-		var searchVal = ($("#searchempmastertbl").val() || "").toLowerCase().trim();
-		var selectedLoc = ($("#filterWorkingLocation").val() || "all").toLowerCase().trim();
+	// EPF / ESIC filter (HasEpf / HasEsic = deduction switched on, same rule as the EPF & ESIC List)
+	function empDeductionMatch(emp, mode) {
+		if (!mode) return true;
+		const epf = parseInt(emp.HasEpf, 10) === 1, esic = parseInt(emp.HasEsic, 10) === 1;
+		switch (mode) {
+			case "any": return epf || esic;
+			case "epf": return epf;
+			case "esic": return esic;
+			case "both": return epf && esic;
+			case "epf_only": return epf && !esic;
+			case "esic_only": return esic && !epf;
+			case "none": return !epf && !esic;
+			case "epf_noreg": return epf && !String(emp.EpfRegId || "").trim();
+			case "esic_noreg": return esic && !String(emp.EsicRegId || "").trim();
+		}
+		return true;
+	}
 
-		$("#emplistPayrolltbl tbody tr").each(function () {
-			var $tr = $(this);
-			
-			if ($tr.find("td").length <= 1 || $tr.text().indexOf("No employee data available") > -1) {
-				return;
-			}
+	// current filter values
+	function empReadFilters() {
+		const f = {
+			search: ($("#searchempmastertbl").val() || "").toLowerCase().trim(),
+			loc: ($("#filterWorkingLocation").val() || "all").toLowerCase().trim(),
+			name: ($("#filterEmpName").val() || "").toLowerCase().trim(),
+			mobile: ($("#filterMobile").val() || "").replace(/\s+/g, ""),
+			gender: $("#filterGender").val() || "",
+			dept: $("#filterDepartment").val() || "",
+			desig: $("#filterDesignation").val() || "",
+			ded: $("#filterDeduction").val() || ""
+		};
+		f.active = !!(f.search || f.loc !== "all" || f.name || f.mobile || f.gender || f.dept || f.desig || f.ded);
+		return f;
+	}
 
-			var empData = $tr.data("empData");
-			
-			var locName = "";
-			if (empData) {
-				locName = ((typeof empLocationText === "function") ? empLocationText(empData) : (empData.LocationName || "")).toLowerCase().trim();
-			} else {
-				var locHtml = $tr.find(".emp_worklocation").html() || "";
-				var locParts = locHtml.split("<br");
-				locName = locParts[0] ? locParts[0].replace(/<[^>]*>/g, "").toLowerCase().trim() : "";
-			}
-
-			var rowText = $tr.text().toLowerCase();
-			if (empData) {
-				rowText += " " + (empData.EmployeeID || "") + " " + (empData.FullName || "") + " " + (empData.LocationName || "");
-			}
-
-			var matchesSearch = (!searchVal || rowText.indexOf(searchVal) > -1);
-			var matchesLocation = (selectedLoc === "all" || locName === selectedLoc || locName.indexOf(selectedLoc) > -1);
-
-			if (matchesSearch && matchesLocation) {
-				$tr.show();
-			} else {
-				$tr.hide();
-			}
+	// text the "Search (any column)" box looks in (from the data, so it also works for lists not on screen)
+	function empSearchText(emp) {
+		const parts = [];
+		Object.keys(emp || {}).forEach(function (k) {
+			const v = emp[k];
+			if (v !== null && v !== undefined && typeof v !== "object") parts.push(String(v));
 		});
+		try {
+			parts.push(empLocationText(emp) || "", empHoursText(emp) || "", empDateText(emp.DateOfJoining) || "",
+				empDateText(emp.DateOfResignation) || "", String(empNetSalary(emp) || ""));
+		} catch (e) { }
+		return parts.join(" ").toLowerCase();
+	}
+
+	function empMatchesFilters(emp, f) {
+		const pick = (val, field) => !val || (val === "__blank__" ? !field : field === val);
+		if (f.search && empSearchText(emp).indexOf(f.search) === -1) return false;
+		if (f.loc !== "all") {
+			const locName = ((typeof empLocationText === "function") ? empLocationText(emp) : (emp.LocationName || "")).toLowerCase().trim();
+			if (locName !== f.loc && locName.indexOf(f.loc) === -1) return false;
+		}
+		if (f.name) {
+			const nameText = ((emp.EmployeeID || "") + " " + (emp.FullName || "") + " " + (emp.EmployeeID || "") + " - " + (emp.FullName || "")).toLowerCase();
+			if (nameText.indexOf(f.name) === -1) return false;
+		}
+		if (f.mobile && String(emp.MobileNo || "").replace(/\s+/g, "").indexOf(f.mobile) === -1) return false;
+		return pick(f.gender, String(emp.Gender || "").trim())
+			&& pick(f.dept, String(emp.DepartmentName || "").trim())
+			&& pick(f.desig, String(emp.DesignationName || "").trim())
+			&& empDeductionMatch(emp, f.ded);
+	}
+
+	// top cards (Active / Resigned / New Joiner / Total): count only the employees that match the filters
+	function updateEmployeeKpiCounts(f) {
+		if (typeof employeeSummaryData === "undefined" || !employeeSummaryData) return;
+		const cards = { activeemployeecount: "Active", inactiveemployeecount: "Resigned", newjoineremployeecount: "New Joiner", totalemployeecount: "Total" };
+		Object.keys(cards).forEach(function (key) {
+			const grp = employeeSummaryData[cards[key]] || {};
+			const list = grp.list || [];
+			const all = (grp.count !== undefined && grp.count !== null) ? grp.count : list.length;
+			const $c = $(".counter[data-key='" + key + "']");
+			if (!f.active) { $c.text(all); return; }
+			const n = list.filter(emp => empMatchesFilters(emp, f)).length;
+			$c.html(n + '<small class="kpi-of"> / ' + all + '</small>');
+		});
+		$(".kpi-row").attr("title", f.active ? "Counts follow the filters below (filtered / all)" : "");
+	}
+
+	function filterEmployeeTable() {
+		const f = empReadFilters();
+		const selectedLoc = f.loc;
+
+		let shown = 0, total = 0;
+		$("#emplistPayrolltbl tbody tr").each(function () {
+			const $tr = $(this);
+			const emp = $tr.data("empData");
+			if (!emp) return; // "no data" row
+
+			total++;
+			const ok = empMatchesFilters(emp, f);
+			$tr.toggle(ok);
+			if (ok) shown++;
+		});
+		updateEmployeeKpiCounts(f);
 
 		// renumber S.No for the rows that are showing
-		var n = 1;
+		let n = 1;
 		$("#emplistPayrolltbl tbody tr:visible .emp-sno").each(function () { $(this).text(n++); });
+
+		// highlight the filters in use + count
+		$("#searchempmastertbl, #filterEmpName, #filterMobile, #filterGender, #filterDepartment, #filterDesignation, #filterDeduction").each(function () {
+			$(this).toggleClass("filter-on", !!$(this).val());
+		});
+		$("#filterWorkingLocation").toggleClass("filter-on", selectedLoc !== "all");
+		$("#empFilterCount").text(total ? (shown === total ? `${total} employees` : `Showing ${shown} of ${total} employees`) : "");
 	}
 
 	function getExportData() {
@@ -1298,6 +1460,7 @@ document.addEventListener('DOMContentLoaded', function() {
 				sno++,
 				emp.EmployeeID || "-",
 				emp.FullName || "-",
+				emp.Gender || "-",
 				emp.FatherName || "-",
 				emp.MobileNo || "-",
 				emp.DepartmentName || "-",
@@ -1317,7 +1480,7 @@ document.addEventListener('DOMContentLoaded', function() {
 		return exportData;
 	}
 
-	const EMP_EXPORT_HEADERS = ["S.No", "Employee ID", "Employee Name", "Father's Name", "Mobile Number", "Department", "Designation",
+	const EMP_EXPORT_HEADERS = ["S.No", "Employee ID", "Employee Name", "Gender", "Father's Name", "Mobile Number", "Department", "Designation",
 		"Working Location", "Working Hours", "Joining Date", "EPF UAN", "ESIC IP No", "Bank Name", "Account Number", "IFSC Code", "Net Salary", "Status"];
 
 	function empNoDataAlert() {
@@ -1334,7 +1497,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
 		const { jsPDF } = window.jspdf;
 		const doc = new jsPDF("l", "mm", "a3");
-		const body = data.map(r => r.map((c, i) => i === 15 ? "Rs. " + Number(c).toLocaleString("en-IN") : c));
+		const body = data.map(r => r.map((c, i) => i === 16 ? "Rs. " + Number(c).toLocaleString("en-IN") : c));
 
 		doc.setFontSize(14);
 		doc.text(titleText, 14, 15);
@@ -1345,7 +1508,7 @@ document.addEventListener('DOMContentLoaded', function() {
 			theme: "grid",
 			styles: { fontSize: 7, cellPadding: 1.5, overflow: "linebreak" },
 			headStyles: { fillColor: [41, 128, 185], textColor: 255, fontStyle: "bold" },
-			columnStyles: { 0: { halign: "center" }, 15: { halign: "right" } }
+			columnStyles: { 0: { halign: "center" }, 16: { halign: "right" } }
 		});
 		doc.save("Employee_List.pdf");
 	}
@@ -1357,12 +1520,12 @@ document.addEventListener('DOMContentLoaded', function() {
 		const aoa = [[titleText], [], EMP_EXPORT_HEADERS].concat(data);
 		const ws = XLSX.utils.aoa_to_sheet(aoa);
 		ws['!cols'] = [
-			{ wch: 6 }, { wch: 11 }, { wch: 26 }, { wch: 22 }, { wch: 14 }, { wch: 16 }, { wch: 18 },
+			{ wch: 6 }, { wch: 11 }, { wch: 26 }, { wch: 10 }, { wch: 22 }, { wch: 14 }, { wch: 16 }, { wch: 18 },
 			{ wch: 18 }, { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 20 }, { wch: 13 }, { wch: 12 }, { wch: 10 }
 		];
 		// keep long numbers (UAN / account no.) as text so Excel doesn't turn them into 1.02E+11
 		for (let r = 3; r < aoa.length; r++) {
-			[10, 11, 13].forEach(function (c) {
+			[11, 12, 14].forEach(function (c) {
 				const ref = XLSX.utils.encode_cell({ r: r, c: c });
 				if (ws[ref]) { ws[ref].t = "s"; ws[ref].v = String(ws[ref].v); }
 			});

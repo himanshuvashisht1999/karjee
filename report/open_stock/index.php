@@ -1,5 +1,5 @@
 <?php
-/* Report > Open Stock: per crop and variety, total plants - farmer orders = open stock. */
+/* Report > Open Stock: per crop, variety and location: total plants, farmer orders, dead, dispatched, open for sale. */
 include('../../header.php');
 // Asset URL relative to this page, from a path under the app root, with a cache-busting version
 $osv = function (string $rel): string {
@@ -15,14 +15,16 @@ $osv = function (string $rel): string {
     <div class="proc-head">
         <div>
             <h4>Open Stock</h4>
-            <div class="sub">For every crop and variety: total plants we have, plants ordered by farmers, and what is left (open stock). Example: 10,000 plants &minus; 5,000 ordered = 5,000 open stock.</div>
+            <div class="sub">Current batches only. Total plants = Farmer orders + Dead + Dispatched + Open for sale. Example: 13,000 = 6,000 ordered (not dispatched) + 1,000 dead + 4,000 dispatched + 2,000 open for sale.</div>
         </div>
     </div>
 
     <div class="proc-tiles osr-tiles">
         <div class="proc-tile"><span class="tile-ic"><i class="fa fa-leaf"></i></span><div class="lbl">Total plants</div><div class="val" id="tTotal">0</div></div>
         <div class="proc-tile osr-orders"><span class="tile-ic"><i class="fa fa-shopping-cart"></i></span><div class="lbl">Farmer orders</div><div class="val" id="tOrders">0</div></div>
-        <div class="proc-tile green"><span class="tile-ic"><i class="fa fa-cubes"></i></span><div class="lbl">Open stock</div><div class="val" id="tOpen">0</div></div>
+        <div class="proc-tile red"><span class="tile-ic"><i class="fa fa-times"></i></span><div class="lbl">Dead</div><div class="val" id="tDead">0</div></div>
+        <div class="proc-tile osr-disp"><span class="tile-ic"><i class="fa fa-truck"></i></span><div class="lbl">Dispatched</div><div class="val" id="tDisp">0</div></div>
+        <div class="proc-tile green"><span class="tile-ic"><i class="fa fa-cubes"></i></span><div class="lbl">Open for sale<div class="osr-tsub" id="tShort"></div></div><div class="val" id="tOpen">0</div></div>
     </div>
 
     <div class="proc-card">
@@ -74,16 +76,18 @@ $osv = function (string $rel): string {
                         <th class="osr-sr">Sr.</th>
                         <th>Crop</th>
                         <th>Variety</th>
-                        <th class="num">Total plants</th>
-                        <th class="num">Farmer orders</th>
-                        <th class="num osr-open-h">Open stock</th>
+                        <th class="num" title="Live + dead + dispatched (+ plants to be sown in the chosen dates)">Total plants</th>
+                        <th class="num" title="Booked by farmers and not yet dispatched">Farmer orders</th>
+                        <th class="num" title="Died or removed in sowing, germination or polyhouse">Dead</th>
+                        <th class="num" title="Already sent out">Dispatched</th>
+                        <th class="num osr-open-h" title="Total - Farmer orders - Dead - Dispatched">Open for sale</th>
                     </tr>
                 </thead>
-                <tbody id="osrBody"><tr><td colspan="6" class="proc-empty">Loading&hellip;</td></tr></tbody>
+                <tbody id="osrBody"><tr><td colspan="8" class="proc-empty">Loading&hellip;</td></tr></tbody>
                 <tfoot id="osrFoot"></tfoot>
             </table>
         </div>
-        <div class="osr-note">Click a variety to see it location wise. Farmer orders = plants booked for farmers and not yet dispatched; an order is for a whole batch, so it is shared over the batch's locations by their plants. Grafted: one root + one scion = one plant.</div>
+        <div class="osr-note">Click a variety to see it location wise. Farmer orders = booked and not yet dispatched. An order is for a whole batch, so it is shared over the batch's locations by their live plants. "Short" = farmers booked more than the plants we have. Grafted: one root + one scion = one plant.</div>
     </div>
 </div>
 

@@ -51,21 +51,27 @@ try {
         $locPlants = os_batch_location_plants($krfconn, isset($hrmconn) ? $hrmconn : null, $projectid);
         $rows = [];
         foreach (os_compute_batches($krfconn, $projectid, '', $sowRange) as $r) {
-            // Location-wise: the batch's plants are shared out by where its trays are; farmer orders
-            // are shared out in the same proportion (an order is for the batch, not for one location)
+            // Per location: live, dead and dispatched plants are shared out by where the batch's trays
+            // are / were; farmer orders still waiting are shared out by live plants (an order is for the
+            // whole batch, not for one location). The page shows:
+            //   Total = live + dead + dispatched, Farmer orders = waiting + dispatched,
+            //   Open for sale = Total - Dead - Farmer orders (= live - waiting)
+            $so = $r['batch'];
             $grown = (int)$r['live'] - (int)$r['planned'];
-            $plants = [];
-            if ($grown > 0) {
-                $w = $locPlants[$r['batch']] ?? ['Location not set' => 1];
-                $plants = os_share($grown, $w);
+            $wLive = $locPlants['live'][$so] ?? [];
+            $fallback = $wLive ?: ($locPlants['lost'][$so] ?? []) ?: ($locPlants['disp'][$so] ?? []) ?: ['Location not set' => 1];
+            $live = $grown > 0 ? os_share($grown, $wLive ?: $fallback) : [];
+            if ((int)$r['planned'] > 0) $live['To sow (not sown yet)'] = (int)$r['planned'];
+            $dead = (int)$r['lost'] > 0 ? os_share((int)$r['lost'], ($locPlants['lost'][$so] ?? []) ?: $fallback) : [];
+            $disp = (int)$r['dispatched'] > 0 ? os_share((int)$r['dispatched'], ($locPlants['disp'][$so] ?? []) ?: $fallback) : [];
+            $wait = [];
+            if ((int)$r['need'] > 0) {
+                $wait = array_sum($live) > 0 ? os_share((int)$r['need'], $live) : ['Orders not sown yet' => (int)$r['need']];
             }
-            if ((int)$r['planned'] > 0) $plants['To sow (not sown yet)'] = (int)$r['planned'];
-            if (!$plants && (int)$r['need'] > 0) $plants['No plants yet'] = 0;
-            $orders = array_sum($plants) > 0
-                ? os_share((int)$r['need'], $plants)
-                : array_fill_keys(array_keys($plants), (int)$r['need']);
             $locs = [];
-            foreach ($plants as $l => $n) $locs[] = ['loc' => $l, 'plants' => $n, 'orders' => $orders[$l] ?? 0];
+            foreach (array_unique(array_merge(array_keys($live), array_keys($dead), array_keys($disp), array_keys($wait))) as $l) {
+                $locs[] = ['loc' => $l, 'live' => $live[$l] ?? 0, 'dead' => $dead[$l] ?? 0, 'disp' => $disp[$l] ?? 0, 'wait' => $wait[$l] ?? 0];
+            }
             $rows[] = [
                 'batch' => $r['batch'], 'productid' => $r['productid'], 'product' => $r['product'],
                 'crop' => $r['crop'], 'variety' => $r['variety'], 'type' => $r['type'],

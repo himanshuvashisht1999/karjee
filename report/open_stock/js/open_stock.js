@@ -1,4 +1,4 @@
-/* Report > Open Stock: per crop and variety, total plants - farmer orders = open stock. */
+/* Report > Open Stock: per crop, variety and location: total plants, farmer orders, dead, dispatched, open for sale. */
 (function ($) {
     'use strict';
 
@@ -22,12 +22,26 @@
         n = Number(n) || 0;
         return '<td class="num ' + (cls || '') + (n === 0 ? ' zero' : '') + '">' + (n === 0 ? '-' : fmt(n)) + '</td>';
     }
-    /** Open stock cell: total - orders; when orders are more, show how many are short. */
-    function openCell(total, orders) {
-        var open = total - orders;
+    /** Open for sale cell; when farmers wait for more than the live plants, show how many are short. */
+    function openCell(open) {
         if (open < 0) return '<td class="num osr-open"><span class="osr-short">Short ' + fmt(-open) + '</span></td>';
         return numCell(open, 'osr-open');
     }
+
+    /**
+     * The five numbers from live / dead / dispatched / still-waiting plants (each plant in one column):
+     *   Total = live + dead + dispatched, Farmer orders = booked and not yet dispatched,
+     *   Open for sale = live - farmer orders, so Total = Farmer orders + Dead + Dispatched + Open for sale.
+     */
+    function five(s) {
+        return { total: s.live + s.dead + s.disp, orders: s.wait, dead: s.dead, disp: s.disp, open: s.live - s.wait };
+    }
+    function cells(s) {
+        var f = five(s);
+        return numCell(f.total, 'osr-total') + numCell(f.orders) + numCell(f.dead, 'osr-dead') + numCell(f.disp) + openCell(f.open);
+    }
+    function blank() { return { live: 0, dead: 0, disp: 0, wait: 0 }; }
+    function addTo(t, l) { t.live += l.live; t.dead += l.dead; t.disp += l.disp; t.wait += l.wait; }
 
     // The server already counts "to sow" plants only for the chosen sowing date range
     function sowText() {
@@ -64,7 +78,7 @@
     }
 
     /** Location list for the Location filter (real farm locations first, then "To sow" / "No plants yet"). */
-    var LAST = { 'To sow (not sown yet)': 1, 'No plants yet': 2, 'Location not set': 0.5 };
+    var LAST = { 'To sow (not sown yet)': 1, 'Orders not sown yet': 2, 'Location not set': 0.5 };
     function locOrder(a, b) { return (LAST[a] || 0) - (LAST[b] || 0) || a.localeCompare(b); }
     function fillLocations() {
         var list = {}, cur = $('#fLoc').val();
@@ -83,18 +97,18 @@
             var key = r.crop + '|' + r.variety + '|' + r.type;
             (r.locs || []).forEach(function (l) {
                 if (onlyLoc && l.loc !== onlyLoc) return;
-                if (l.plants <= 0 && l.orders <= 0) return;
-                if (!by[key]) by[key] = { productid: key, crop: r.crop, variety: r.variety, type: r.type, product: r.product, total: 0, orders: 0, locs: {} };
+                if (l.live + l.dead + l.disp + l.wait <= 0) return;
+                if (!by[key]) by[key] = { productid: key, crop: r.crop, variety: r.variety, type: r.type, product: r.product, sum: blank(), locs: {} };
                 var v = by[key];
                 if (v.product.indexOf(r.product) < 0) v.product += ' / ' + r.product;
-                v.total += l.plants; v.orders += l.orders;
-                if (!v.locs[l.loc]) v.locs[l.loc] = { loc: l.loc, plants: 0, orders: 0 };
-                v.locs[l.loc].plants += l.plants; v.locs[l.loc].orders += l.orders;
+                addTo(v.sum, l);
+                if (!v.locs[l.loc]) { v.locs[l.loc] = blank(); v.locs[l.loc].loc = l.loc; }
+                addTo(v.locs[l.loc], l);
             });
         });
         return Object.keys(by).map(function (k) {
             var v = by[k];
-            v.open = v.total - v.orders;
+            v.open = five(v.sum).open;
             v.locList = Object.keys(v.locs).sort(locOrder).map(function (l) { return v.locs[l]; });
             return v;
         }).sort(function (a, b) { return a.crop.localeCompare(b.crop) || b.open - a.open; });
@@ -102,11 +116,17 @@
 
     function render() {
         var vars = varieties();
-        var T = 0, O = 0, OPEN = 0;
-        vars.forEach(function (v) { T += v.total; O += v.orders; OPEN += Math.max(0, v.open); });
-        $('#tTotal').text(fmt(T));
-        $('#tOrders').text(fmt(O));
+        var T = blank(), OPEN = 0;
+        var SHORT = 0;
+        vars.forEach(function (v) { addTo(T, v.sum); if (v.open >= 0) OPEN += v.open; else SHORT -= v.open; });
+        var f = five(T);
+        $('#tTotal').text(fmt(f.total));
+        $('#tOrders').text(fmt(f.orders));
+        $('#tDead').text(fmt(f.dead));
+        $('#tDisp').text(fmt(f.disp));
         $('#tOpen').text(fmt(OPEN));
+        // Varieties where farmers booked more than we have: shown apart so the boxes still add up to Total
+        $('#tShort').text(SHORT > 0 ? 'short ' + fmt(SHORT) : '');
 
         var html = [];
         vars.forEach(function (v, i) {
@@ -117,25 +137,26 @@
                 '<td title="' + esc(v.product) + '"><span class="osr-caret"><i class="fa fa-caret-right"></i></span>' + esc(v.variety) +
                 (v.type === 'Grafted' ? ' <span class="osr-gtag">Grafted</span>' : '') +
                 '<span class="osr-sub">' + v.locList.length + ' location' + (v.locList.length > 1 ? 's' : '') + '</span></td>' +
-                numCell(v.total, 'osr-total') + numCell(v.orders) + openCell(v.total, v.orders) + '</tr>');
+                cells(v.sum) + '</tr>');
             if (isOpen) {
                 v.locList.forEach(function (l) {
                     var icon = LAST[l.loc] ? 'fa-calendar' : 'fa-map-marker';
                     html.push('<tr class="osr-batch"><td></td><td></td>' +
                         '<td class="osr-bname"><i class="fa ' + icon + ' osr-loc-ic"></i> ' + esc(l.loc) + '</td>' +
-                        numCell(l.plants) + numCell(l.orders) + openCell(l.plants, l.orders) + '</tr>');
+                        cells(l) + '</tr>');
                 });
             }
         });
-        if (!html.length) html.push('<tr><td colspan="6" class="proc-empty">No plants match these filters.</td></tr>');
+        if (!html.length) html.push('<tr><td colspan="8" class="proc-empty">No plants match these filters.</td></tr>');
         $('#osrBody').html(html.join(''));
-        $('#osrFoot').html(vars.length ? '<tr><td></td><td colspan="2">Total (' + vars.length + ' varieties)</td><td class="num">' + fmt(T) +
-            '</td><td class="num">' + fmt(O) + '</td><td class="num">' + fmt(OPEN) + '</td></tr>' : '');
+        $('#osrFoot').html(vars.length ? '<tr><td></td><td colspan="2">Total (' + vars.length + ' varieties)</td><td class="num">' + fmt(f.total) +
+            '</td><td class="num">' + fmt(f.orders) + '</td><td class="num">' + fmt(f.dead) + '</td><td class="num">' + fmt(f.disp) +
+            '</td><td class="num">' + fmt(OPEN) + (SHORT > 0 ? '<div class="osr-fshort">short ' + fmt(SHORT) + '</div>' : '') + '</td></tr>' : '');
         $('#fCount').text(vars.length + ' varieties  ·  ' + sowText() + (window.osrAt ? '  ·  updated ' + window.osrAt : ''));
     }
 
     function load() {
-        $('#osrBody').html('<tr><td colspan="6" class="proc-empty"><i class="fa fa-spinner fa-spin"></i> Loading&hellip;</td></tr>');
+        $('#osrBody').html('<tr><td colspan="8" class="proc-empty"><i class="fa fa-spinner fa-spin"></i> Loading&hellip;</td></tr>');
         $('#osrFoot').html('');
         $('.osr-dates').toggleClass('none', !$('#fSowFrom').val() && !$('#fSowTo').val());
         $.post(AJAX, { action: 'list', sow_from: $('#fSowFrom').val(), sow_to: $('#fSowTo').val() }, null, 'json').done(function (res) {
@@ -148,14 +169,17 @@
         }).fail(function (xhr) { fail(xhr.responseJSON && xhr.responseJSON.message); });
     }
     function fail(msg) {
-        $('#osrBody').html('<tr><td colspan="6" class="proc-empty" style="color:#b91c1c">' + esc(msg || 'Could not load open stock. Please try again.') + '</td></tr>');
+        $('#osrBody').html('<tr><td colspan="8" class="proc-empty" style="color:#b91c1c">' + esc(msg || 'Could not load open stock. Please try again.') + '</td></tr>');
         $('#fCount').text('');
     }
 
     function exportCsv() {
-        var lines = [['Crop', 'Variety', 'Plant type', 'Location', 'Total plants', 'Farmer orders', 'Open stock']];
+        var lines = [['Crop', 'Variety', 'Plant type', 'Location', 'Total plants', 'Farmer orders', 'Dead', 'Dispatched', 'Open for sale']];
         varieties().forEach(function (v) {
-            v.locList.forEach(function (l) { lines.push([v.crop, v.variety, v.type, l.loc, l.plants, l.orders, l.plants - l.orders]); });
+            v.locList.forEach(function (l) {
+                var f = five(l);
+                lines.push([v.crop, v.variety, v.type, l.loc, f.total, f.orders, f.dead, f.disp, f.open]);
+            });
         });
         var csv = lines.map(function (l) {
             return l.map(function (x) { x = x == null ? '' : String(x); return /[",\n]/.test(x) ? '"' + x.replace(/"/g, '""') + '"' : x; }).join(',');

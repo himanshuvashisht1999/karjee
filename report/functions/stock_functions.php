@@ -193,7 +193,7 @@ if (!function_exists('os_compute_batches')) {
         };
         $side = function (string $so, string $s) use (&$sides) {
             if (!isset($sides[$so][$s])) {
-                $sides[$so][$s] = ['sowing' => 0, 'germ' => 0, 'growing' => 0, 'ready' => 0, 'rows' => 0, 'plan' => 0];
+                $sides[$so][$s] = ['sowing' => 0, 'germ' => 0, 'growing' => 0, 'ready' => 0, 'rows' => 0, 'plan' => 0, 'lost' => 0, 'disp' => 0];
             }
         };
         $touch = function (string $so, $productid) use (&$b, $blank) {
@@ -274,13 +274,13 @@ if (!function_exists('os_compute_batches')) {
             $side($so, $s);
             $sides[$so][$s]['rows'] += (int)$r['rows_sown'];
             $sides[$so][$s]['sowing'] += (int)$r['sowing'];
-            $b[$so]['lost'] += (int)$r['lost'];
+            $sides[$so][$s]['lost'] += (int)$r['lost'];
             $germ = (int)$r['germ'];
             $pct = $germPct[$so . '|' . $r['roottype']] ?? ($germPct[$so] ?? null);
             if ($germ > 0 && $pct !== null) {
                 $alive = (int)round($germ * $pct / 100);
                 $b[$so]['germ_pct'] = $pct;
-                $b[$so]['lost'] += $germ - $alive;
+                $sides[$so][$s]['lost'] += $germ - $alive;
                 $germ = $alive;
             }
             $sides[$so][$s]['germ'] += $germ;
@@ -317,8 +317,8 @@ if (!function_exists('os_compute_batches')) {
             $sides[$so][$s]['rows'] += (int)$r['rows_all'];
             $sides[$so][$s]['growing'] += (int)$r['growing'];
             $sides[$so][$s]['ready'] += (int)$r['ready'];
-            $b[$so]['lost'] += (int)$r['lost'];
-            $b[$so]['dispatched'] += (int)$r['dispatched'];
+            $sides[$so][$s]['lost'] += (int)$r['lost'];
+            $sides[$so][$s]['disp'] += (int)$r['dispatched'];
             $setSown($so, $r['sown_on']);
         }
 
@@ -390,6 +390,11 @@ if (!function_exists('os_compute_batches')) {
                 $row['graft'] = $g['growing'] + $g['ready'];
                 $row['roots'] = array_sum($R);
                 $row['scions'] = array_sum($S);
+                // In grafted plants (pairs): graft-tray losses + seedling losses counted as pairs (root + scion / 2)
+                $lostSeed = (int)($sd['Root']['lost'] ?? 0) + (int)($sd['Scion']['lost'] ?? 0);
+                $dispSeed = (int)($sd['Root']['disp'] ?? 0) + (int)($sd['Scion']['disp'] ?? 0);
+                $row['lost'] = (int)($sd['graft']['lost'] ?? 0) + (int)round($lostSeed / 2);
+                $row['dispatched'] = (int)($sd['graft']['disp'] ?? 0) + (int)round($dispSeed / 2);
             } else {
                 $a = $sd['all'] ?? ['sowing' => 0, 'germ' => 0, 'growing' => 0, 'ready' => 0];
                 $row['planned'] = $planned('all');
@@ -398,6 +403,8 @@ if (!function_exists('os_compute_batches')) {
                 $row['growing'] = $a['growing'];
                 $row['ready'] = $a['ready'];
                 $row['graft'] = 0;
+                $row['lost'] = (int)($sd['all']['lost'] ?? 0);
+                $row['dispatched'] = (int)($sd['all']['disp'] ?? 0);
             }
             $row['live'] = $row['planned'] + $row['sowing'] + $row['germ'] + $row['growing'] + $row['ready'] + $row['graft'];
             if ($row['live'] <= 0 && $row['need'] <= 0) continue;   // finished batch
@@ -435,9 +442,9 @@ if (!function_exists('os_compute_batches')) {
     }
 
     /**
-     * Live trays per batch and farm location: [stockorder_no => [location name => plants]].
-     * Raw counts (sowing / germination trays by cavity, polyhouse trays by plants per tray - dead),
-     * used only to share a batch's numbers out over its locations.
+     * Per batch and farm location: ['live' | 'lost' | 'disp' => [stockorder_no => [location name => plants]]].
+     * Raw tray counts (sowing / germination trays by cavity, polyhouse trays by plants per tray),
+     * used only as weights to share a batch's live / dead / dispatched numbers out over its locations.
      */
     function os_batch_location_plants(mysqli $krf, ?mysqli $hrm, int $projectid): array
     {
@@ -452,28 +459,42 @@ if (!function_exists('os_compute_batches')) {
             if ($id === '') return 'Location not set';
             return $names[$id] ?? $id;
         };
-        $out = [];
-        $add = function ($so, $loc, $n) use (&$out, $name) {
+        $out = ['live' => [], 'lost' => [], 'disp' => []];
+        $add = function ($kind, $so, $loc, $n) use (&$out, $name) {
             $n = (int)$n;
             if ($n <= 0) return;
             $l = $name($loc);
-            $out[$so][$l] = ($out[$so][$l] ?? 0) + $n;
+            $out[$kind][$so][$l] = ($out[$kind][$so][$l] ?? 0) + $n;
         };
 
-        $res = $krf->query("SELECT s.stockorder_no, IFNULL(NULLIF(s.locationid,''), IFNULL(s.sowinglocationid,'')) AS loc, SUM(s.traycavity) AS n
+        $res = $krf->query("SELECT s.stockorder_no, IFNULL(NULLIF(s.locationid,''), IFNULL(s.sowinglocationid,'')) AS loc,
+                  SUM(CASE WHEN s.status IN ('Sowing','Tray Received At Germination','Tray Allocated To Polyhouse') THEN s.traycavity ELSE 0 END) AS live,
+                  SUM(CASE WHEN s.status IN ('Removed','Dead') THEN s.traycavity ELSE 0 END) AS lost
                 FROM krf_polyhouse_sowingplant_details s
                 WHERE " . os_live_row('s') . " AND s.projectid = '{$pid}'
-                  AND s.status IN ('Sowing','Tray Received At Germination','Tray Allocated To Polyhouse')
                 GROUP BY s.stockorder_no, loc");
-        while ($res && $r = $res->fetch_assoc()) $add($r['stockorder_no'], $r['loc'], $r['n']);
+        while ($res && $r = $res->fetch_assoc()) {
+            $add('live', $r['stockorder_no'], $r['loc'], $r['live']);
+            $add('lost', $r['stockorder_no'], $r['loc'], $r['lost']);
+        }
 
         $net = "GREATEST(CAST(IFNULL(NULLIF(p.qtypertray,''),0) AS SIGNED) - IFNULL(p.failurecount,0), 0)";
-        $res = $krf->query("SELECT p.stockorder_no, IFNULL(p.locationid,'') AS loc, SUM({$net}) AS n
+        $res = $krf->query("SELECT p.stockorder_no, IFNULL(p.locationid,'') AS loc,
+                  SUM(CASE WHEN " . os_live_tray_sql() . " THEN {$net} ELSE 0 END) AS live,
+                  SUM(CASE WHEN p.status IN ('Tray Dead','Removed','Remove After Over Age')
+                           THEN CAST(IFNULL(NULLIF(p.qtypertray,''),0) AS SIGNED)
+                           ELSE IFNULL(p.failurecount,0) END) AS lost,
+                  SUM(CASE WHEN p.status IN ('Final Dispatch','Internal Dispatch')
+                           OR (p.status = 'Move for Opensale' AND os.polyhouseplantid IS NOT NULL) THEN {$net} ELSE 0 END) AS disp
                 FROM krf_polyhouse_plant_details p
                 " . os_sold_join() . "
-                WHERE " . os_live_row('p') . " AND p.projectid = '{$pid}' AND " . os_live_tray_sql() . "
+                WHERE " . os_live_row('p') . " AND p.projectid = '{$pid}'
                 GROUP BY p.stockorder_no, loc");
-        while ($res && $r = $res->fetch_assoc()) $add($r['stockorder_no'], $r['loc'], $r['n']);
+        while ($res && $r = $res->fetch_assoc()) {
+            $add('live', $r['stockorder_no'], $r['loc'], $r['live']);
+            $add('lost', $r['stockorder_no'], $r['loc'], $r['lost']);
+            $add('disp', $r['stockorder_no'], $r['loc'], $r['disp']);
+        }
         return $out;
     }
 

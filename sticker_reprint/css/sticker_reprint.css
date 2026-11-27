@@ -1,0 +1,58 @@
+/* Missing Sticker Reprint: on top of procurement/css/procurement.css (Karjee green theme). */
+.sr-steps {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
+}
+.sr-steps > div {
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-left: 4px solid #2e7d32;
+    border-radius: 8px;
+    padding: 8px 12px;
+    color: #111827;
+    font-size: 13px;
+}
+.pf-field.sr-stage-field { flex: 0 1 240px; min-width: 220px; }
+.sr-bar {display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.sr-bar-right { display: flex; align-items: center; gap: 6px; }
+.sr-bar-right .form-control { width: 180px; height: 31px !important; }
+.sr-table td, .sr-table th { white-space: nowrap; vertical-align: middle; }
+.sr-codes-wrap { max-height: 520px; overflow: auto; }
+.sr-codes-wrap thead th { position: sticky; top: 0; z-index: 1; }
+.sr-chk { width: 34px; text-align: center; }
+.sr-chk input { width: 16px; height: 16px; cursor: pointer; vertical-align: middle; }
+.sr-no { width: 48px; color: #374151; }
+.sr-table tr.sr-picked td { background: #e8f5e9 !important; }
+.sr-re { color: #b45309; font-weight: 600; font-size: 12.5px; }
+.sr-printbar {
+    display: flex;
+    align-items: flex-end;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    border-top: 1px solid #e5e7eb;
+    background: #f9fafb;
+}
+.sr-printbar .pf-field { flex: 0 0 150px; min-width: 130px; }
+.sr-printnote { color: #111827; font-size: 13px; }
+#srPrint { white-space: nowrap; font-weight: 600; }
+.sr-confirm { text-align: left; font-size: 14px; color: #111827; }
+.sr-confirm .sr-alert {
+    background: #fff7ed;
+    border-left: 4px solid #d97706;
+    border-radius: 6px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+}
+.sr-confirm .sr-ok {
+    background: #e8f5e9;
+    border-left: 4px solid #2e7d32;
+    border-radius: 6px;
+    padding: 8px 12px;
+}
+@media (max-width: 640px) {
+    .sr-printbar .pf-field { flex: 1 1 100%; }
+    #srPrint { width: 100%; }
+}

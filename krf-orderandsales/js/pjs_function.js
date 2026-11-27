@@ -1084,7 +1084,7 @@ function GetProvisionaOrderLikebyUserName(clientName, callback) {
     });
 }
 
-function GetProvisionaOrderData(shortby, shortbyvalue, callback) {
+function GetProvisionaOrderData(shortby, shortbyvalue, callback, extraParams) {
     var routurl = $('body').data('routurl');
     var companyid = $('body').data('companyid');
     var subcompanyid = $('body').data('subcompanyid');
@@ -1096,6 +1096,12 @@ function GetProvisionaOrderData(shortby, shortbyvalue, callback) {
     formData.append('projectid', projectid);
     formData.append('shortby', shortby);
     formData.append('shortbyvalue', shortbyvalue);
+    // optional: purpose, psono, sono, invoiceno, current_balance (balance of the dispatch invoice being prepared)
+    if (extraParams && typeof extraParams === 'object') {
+        Object.keys(extraParams).forEach(function (k) {
+            if (extraParams[k] !== undefined && extraParams[k] !== null) formData.append(k, extraParams[k]);
+        });
+    }
     $.ajax({
         type: 'POST',
         url: `${routurl}krf-orderandsales/modal/paymentadvice_modal.php?action=GetProvisionaOrderData`,

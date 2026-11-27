@@ -3102,7 +3102,9 @@ if (isset($_GET['dz'])) {
         purpose: $('input[name="purposeofamount"]:checked').val() || '<?php echo $passed_purpose; ?>',
         psono: '<?php echo $psono; ?>' || $('#invoiceno').val() || '',
         sono: '<?php echo $disp_sono; ?>',
-        invoiceno: '<?php echo $disp_dinvoiceno; ?>'
+        invoiceno: '<?php echo $disp_dinvoiceno; ?>',
+        // opened from a dispatch invoice: its pending balance (freight included) is the amount due now
+        current_balance: '<?php echo ($passed_amt !== '' && is_numeric($passed_amt) && !empty($_GET['dinvoiceno'])) ? floatval($passed_amt) : ''; ?>'
       };
       GetProvisionaOrderData(filterby, filterbyvalue, function (res) {
         console.log(res);
@@ -3418,7 +3420,7 @@ if (isset($_GET['dz'])) {
             }
           });
         }
-      });
+      }, extraParams);
     }
   }
 </script>

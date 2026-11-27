@@ -6,6 +6,7 @@ require('../../connection.php');
 require('../../loginCell/functions/login_functions.php');
 include("../functions/orders_functions.php");
 include("../functions/client_functions.php");
+require_once(__DIR__ . "/../functions/order_balance_functions.php");
 if (file_exists('../../whatsappnotification/whatsappsmsfunctions.php')) {
     include_once('../../whatsappnotification/whatsappsmsfunctions.php');
 }
@@ -1272,16 +1273,33 @@ if($action=="GetClientCreditNotes"){
           $dispItemsAmt = 0;
           $dispTotQty = 0;
 
+          $savedInvoices = [];
           if ($siRow) {
-              $siiQ = $krfconn->query("SELECT id, productid AS product_id, productname AS product_name, quantity, rate, taxableamount, amount, deliverydate, status FROM sales_invoice_items WHERE invoice_id = " . intval($siRow['id']) . " AND LOWER(IFNULL(status, '')) != 'cancelled' AND productid != 'BOX_PACKING' ORDER BY id ASC");
-              if ($siiQ) {
-                  while ($sii = $siiQ->fetch_assoc()) {
-                      $dispItems[] = $sii;
-                      $dispItemsAmt += floatval($sii['amount'] ?? ($sii['taxableamount'] ?? ($sii['quantity'] * $sii['rate'])));
-                      $dispTotQty += floatval($sii['quantity'] ?? 0);
+              // The order may be dispatched in parts (one invoice per dispatch). Its total is every saved invoice
+              // plus the plants not billed yet - not only the last invoice (KF-PS-01974: ₹1,000 + ₹7,800).
+              $savedInvoices = ob_saved_invoices($krfconn, $ordPsono);
+              $invSum = 0.0;
+              foreach ($savedInvoices as $sInv) $invSum += ob_invoice_amount($sInv);
+              $unbilledAmt = ob_unbilled_items_amount($krfconn, $ordPsono, $savedInvoices);
+              $soiQ = $krfconn->query("SELECT id, product_id, product_name, COALESCE(NULLIF(allocate_ordqty, 0), quantity) AS quantity, rate, taxableamount, COALESCE(NULLIF(amount, 0), taxableamount, (quantity * rate)) AS amount, deliverydate, status FROM krf_sales_order_items WHERE psono = '" . $krfconn->real_escape_string($ordPsono) . "' AND LOWER(IFNULL(status, '')) != 'cancelled' AND product_id != 'BOX_PACKING' AND (tedit IS NULL OR tedit = '') ORDER BY id ASC");
+              if ($soiQ) {
+                  while ($soi = $soiQ->fetch_assoc()) {
+                      $dispItems[] = $soi;
+                      $dispItemsAmt += floatval($soi['amount'] ?? 0);
+                      $dispTotQty += floatval($soi['quantity'] ?? 0);
                   }
               }
-              $grandTotal = floatval($siRow['payableamount'] > 0 ? $siRow['payableamount'] : $siRow['invoiceamount']);
+              if (empty($dispItems)) {
+                  $siiQ = $krfconn->query("SELECT id, productid AS product_id, productname AS product_name, quantity, rate, taxableamount, amount, deliverydate, status FROM sales_invoice_items WHERE invoice_id = " . intval($siRow['id']) . " AND LOWER(IFNULL(status, '')) != 'cancelled' AND productid != 'BOX_PACKING' ORDER BY id ASC");
+                  if ($siiQ) {
+                      while ($sii = $siiQ->fetch_assoc()) {
+                          $dispItems[] = $sii;
+                          $dispItemsAmt += floatval($sii['amount'] ?? ($sii['taxableamount'] ?? ($sii['quantity'] * $sii['rate'])));
+                          $dispTotQty += floatval($sii['quantity'] ?? 0);
+                      }
+                  }
+              }
+              $grandTotal = round($invSum + $unbilledAmt, 2);
           } else {
               $soiQ = $krfconn->query("SELECT id, product_id, product_name, COALESCE(NULLIF(allocate_ordqty, 0), quantity) AS quantity, rate, taxableamount, COALESCE(NULLIF(amount, 0), taxableamount, (quantity * rate)) AS amount, deliverydate, status FROM krf_sales_order_items WHERE (sono = '" . $krfconn->real_escape_string($dispSono) . "' OR (psono = '" . $krfconn->real_escape_string($ordPsono) . "' AND (invoiceno IS NULL OR invoiceno = ''))) AND LOWER(IFNULL(status, '')) != 'cancelled' AND product_id != 'BOX_PACKING' ORDER BY id ASC");
               if ($soiQ) {
@@ -1301,8 +1319,9 @@ if($action=="GetClientCreditNotes"){
           $pArr = ["'" . $krfconn->real_escape_string($ordPsono) . "'"];
           if (!empty($dispSono)) $pArr[] = "'" . $krfconn->real_escape_string($dispSono) . "'";
           if (!empty($dispInvoiceno)) $pArr[] = "'" . $krfconn->real_escape_string($dispInvoiceno) . "'";
+          foreach ($savedInvoices as $sInv) $pArr[] = "'" . $krfconn->real_escape_string((string)$sInv['invoiceno']) . "'";
           $pIn = implode(',', array_unique($pArr));
-          $totPRes = $krfconn->query("SELECT IFNULL(SUM(advanceamount), 0) AS actual_paid FROM advance_payment_transactions WHERE invoiceno IN ({$pIn}) AND (tedit IS NULL OR tedit = '')");
+          $totPRes = $krfconn->query("SELECT IFNULL(SUM(advanceamount + IFNULL(otherdiscount, 0)), 0) AS actual_paid FROM advance_payment_transactions WHERE invoiceno IN ({$pIn}) AND (tedit IS NULL OR tedit = '')");
           $paidAmt = 0;
           if ($totPRes && $tpRow = $totPRes->fetch_assoc()) {
               $paidAmt = floatval($tpRow['actual_paid'] ?? 0);
@@ -1313,6 +1332,13 @@ if($action=="GetClientCreditNotes"){
               $balAmt = 0.0;
           } else {
               $balAmt = max(0.0, round($grandTotal - $paidAmt, 2));
+          }
+
+          // Opened from the dispatch invoice being prepared: its balance (freight included) is the amount due now
+          $hintBal = round(floatval($_POST['current_balance'] ?? 0), 2);
+          if ($hintBal > 0 && $target_psono !== '' && $ordPsono === $target_psono && $hintBal > $balAmt) {
+              $balAmt = $hintBal;
+              $grandTotal = round($paidAmt + $hintBal, 2);
           }
 
           if (!empty($dispItems)) {

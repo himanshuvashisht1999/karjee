@@ -10,6 +10,7 @@ include("../functions/orders_functions.php");
 include("../functions/product_functions.php");
 include("../functions/seed_functions.php");
 include("../functions/rsa_batch_split_functions.php");
+require_once(__DIR__ . "/../functions/order_balance_functions.php");
 date_default_timezone_set("Asia/Calcutta");
 
 if (!function_exists('resolveRsoParentBatch')) {
@@ -7416,10 +7417,16 @@ if ($action == "GetActiveFinalDispatchDates") {
         $payStmt->close();
     }
 
+    // Order dispatched in parts: payments the earlier saved invoices already used are not available for this invoice
+    $earlierInv = ob_apply_earlier_invoices(ob_earlier_invoices($krfconn, $psono, $sono, trim($_POST['dinvoiceno'] ?? '')), $paymentHistory);
+    $totalPaidAmount = round(max(0, $totalPaidAmount - $earlierInv['used']), 2);
+
     echo json_encode([
         "status" => "success",
         "data" => [
             "payment_history" => $paymentHistory,
+            "used_by_earlier_invoices" => $earlierInv['used'],
+            "earlier_invoices" => $earlierInv['invoices'],
             "total_paid_amount" => $totalPaidAmount,
             "verified_paid_amount" => $verifiedPaidAmount,
             "unverified_paid_amount" => $unverifiedPaidAmount,
@@ -7485,8 +7492,22 @@ if ($action == "GetActiveFinalDispatchDates") {
         $payStmt->close();
     }
 
-    $totalPaidAmount = round($totalPaidAmount, 2);
-    $verifiedPaidAmount = round($verifiedPaidAmount, 2);
+    // Order dispatched in parts: payments the earlier saved invoices already used are not available for this invoice
+    $currentInvNo = trim($_POST['dinvoiceno'] ?? '');
+    $earlierInv = ob_apply_earlier_invoices(ob_earlier_invoices($krfconn, $psono, $sono, $currentInvNo), $paymentHistory);
+    $usedByEarlier = $earlierInv['used'];
+    if ($usedByEarlier > 0) {
+        foreach ($paymentHistory as $pRow) {
+            $u = (float)($pRow['used_by_earlier_invoices'] ?? 0);
+            if ($u <= 0) continue;
+            $totalPaidAmount -= $u;
+            if (strtolower(trim($pRow['verification'] ?? '')) === 'verified') $verifiedPaidAmount -= $u;
+            else $unverifiedPaidAmount = max(0, $unverifiedPaidAmount - $u);
+        }
+    }
+
+    $totalPaidAmount = round(max(0, $totalPaidAmount), 2);
+    $verifiedPaidAmount = round(max(0, $verifiedPaidAmount), 2);
     $unverifiedPaidAmount = round($unverifiedPaidAmount, 2);
     $balanceAmount = round(max(0, $grandTotal - $totalPaidAmount), 2);
     $isBalanceClear = ($balanceAmount <= 0.01 && $grandTotal > 0);
@@ -7523,7 +7544,9 @@ if ($action == "GetActiveFinalDispatchDates") {
             "verified_count" => $verifiedCount,
             "unverified_count" => $unverifiedCount,
             "total_count" => count($paymentHistory),
-            "payment_history" => $paymentHistory
+            "payment_history" => $paymentHistory,
+            "used_by_earlier_invoices" => $usedByEarlier,
+            "earlier_invoices" => $earlierInv['invoices']
         ]
     ]);
     exit;
@@ -8769,6 +8792,7 @@ if ($action == "GetActiveFinalDispatchDates") {
         WHERE ((invoiceno = ? AND ? != '')
            OR (invoiceno = ? AND ? != ''))
           AND (tedit IS NULL OR tedit = '')
+        ORDER BY paymentdate ASC, sno ASC
     ");
     if ($payChk) {
         $payChk->bind_param("ssss", $psono, $psono, $sono, $sono);
@@ -8777,16 +8801,21 @@ if ($action == "GetActiveFinalDispatchDates") {
         $unverifiedAmt = 0;
         $totalPaidAmt = 0;
         $isGivenOnCredit = false;   // Source of Payment = Credit (pay later): pending balance is allowed
-        while ($pr = $payRes->fetch_assoc()) {
+        $payRows = $payRes->fetch_all(MYSQLI_ASSOC);
+        $payChk->close();
+        // Order dispatched in parts: what the earlier saved invoices already used is not available for this invoice
+        ob_apply_earlier_invoices(ob_earlier_invoices($krfconn, $psono, $sono, trim($_POST['invoiceno'] ?? '')), $payRows);
+        foreach ($payRows as $pr) {
             if (strtolower(trim($pr['sourceofpayment'] ?? '')) === 'credit') $isGivenOnCredit = true;
             $pAmt = floatval($pr['advanceamount'] ?? 0);
             $pDisc = floatval($pr['otherdiscount'] ?? 0);
-            $totalPaidAmt += ($pAmt + $pDisc);
+            $pUsed = floatval($pr['used_by_earlier_invoices'] ?? 0);
+            $totalPaidAmt += ($pAmt + $pDisc - $pUsed);
             if (strtolower(trim($pr['verification'] ?? '')) !== 'verified') {
-                $unverifiedAmt += $pAmt;
+                $unverifiedAmt += max(0, $pAmt - $pUsed);
             }
         }
-        $payChk->close();
+        $totalPaidAmt = max(0, $totalPaidAmt);
 
         if ($unverifiedAmt > 0.01) {
             echo json_encode([

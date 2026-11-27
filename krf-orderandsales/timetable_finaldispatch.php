@@ -14111,15 +14111,17 @@ $(document).ready(function() {
                 let amt = parseFloat(p.advanceamount || 0);
                 let disc = parseFloat(p.otherdiscount || 0);
                 let roundoff = parseFloat(p.roundoffamount || 0);
+                // part of this payment already used by an earlier invoice of the same order
+                let usedEarlier = parseFloat(p.used_by_earlier_invoices || 0);
                 totalDiscount += disc;
                 totalRoundoff += roundoff;
-                let effectiveSettled = amt + disc;
+                let effectiveSettled = Math.max(0, amt + disc - usedEarlier);
                 totalPaid += effectiveSettled;
                 let ver = (p.verification || '').toString().toLowerCase().trim();
                 if (ver === 'verified') {
                     verifiedPaid += effectiveSettled;
-                } else {
-                    unverifiedAmount += amt;
+                } else if (amt - usedEarlier > 0.01) {
+                    unverifiedAmount += amt - usedEarlier;
                     unverifiedCount++;
                 }
             });
@@ -14144,6 +14146,11 @@ $(document).ready(function() {
         $("#dinv_metric_grand_total").text(`₹ ${grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
         
         let totalSettledText = `₹ ${totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        let usedEarlierTotal = payments.reduce((s, p) => s + (parseFloat(p.used_by_earlier_invoices || 0)), 0);
+        if (usedEarlierTotal > 0.009) {
+            let earlierNos = (d.earlier_invoices || []).filter(x => parseFloat(x.covered || 0) > 0).map(x => x.invoiceno).join(', ');
+            totalSettledText += `<div class="small fw-semibold text-secondary mt-0.5" style="font-size: 11px;"><i class="fa fa-file-invoice me-1"></i>After ₹ ${usedEarlierTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} used by earlier invoice ${escapeHtml(earlierNos)}</div>`;
+        }
         if (totalDiscount > 0) {
             totalSettledText += `<div class="small fw-semibold text-info mt-0.5" style="font-size: 11px;"><i class="fa fa-tag me-1"></i>Discount: ₹ ${totalDiscount.toFixed(2)}</div>`;
         }
@@ -14381,6 +14388,7 @@ $(document).ready(function() {
                     <td class="text-end font-monospace">
                         <div class="fw-bold ${isVer ? 'text-success' : 'text-danger'}">₹ ${pAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                         ${amtBadges}
+                        ${parseFloat(p.used_by_earlier_invoices || 0) > 0.009 ? `<div class="small text-secondary" style="font-size: 10px;">₹ ${parseFloat(p.used_by_earlier_invoices).toFixed(2)} used by ${escapeHtml((p.used_by_invoices || []).join(', '))}</div>` : ''}
                     </td>
                     <td class="text-center">${sourceBadge}</td>
                     <td>
@@ -14435,7 +14443,9 @@ $(document).ready(function() {
                 psono: psono,
                 sono: sono,
                 clientid: clientId,
-                grand_total: grandTotal
+                grand_total: grandTotal,
+                // invoice being prepared: payments used by this order's earlier invoices are not counted again
+                dinvoiceno: $("#dinv_invoiceno").val() || currentInvoiceData?.saved_dinvoiceno || currentInvoiceData?.next_invoice_no || ''
             },
             dataType: "json",
             success: function(res) {
@@ -14444,6 +14454,8 @@ $(document).ready(function() {
                     if (currentInvoiceData) {
                         currentInvoiceData.payment_history = d.payment_history || [];
                         currentInvoiceData.total_paid_amount = parseFloat(d.total_paid_amount || 0);
+                        currentInvoiceData.used_by_earlier_invoices = parseFloat(d.used_by_earlier_invoices || 0);
+                        currentInvoiceData.earlier_invoices = d.earlier_invoices || [];
                     }
                     renderDispatchPaymentSection(currentInvoiceData);
                 }
@@ -15616,7 +15628,8 @@ $(document).ready(function() {
         let otherDiscount = 0;
         let payments = Array.isArray(currentInvoiceData?.payment_history) ? currentInvoiceData.payment_history : [];
         payments.forEach(p => {
-            let amt = (parseFloat(p.advanceamount) || 0);
+            // part already used by earlier invoices of the same order is not received for this invoice
+            let amt = Math.max(0, (parseFloat(p.advanceamount) || 0) - (parseFloat(p.used_by_earlier_invoices) || 0));
             let disc = (parseFloat(p.otherdiscount) || 0);
             otherDiscount += disc;
             let src = (p.sourceofpayment || '').toLowerCase().trim();
@@ -15755,7 +15768,8 @@ $(document).ready(function() {
         // Strict guard 2: ensure pending balance is 0 before allowing generate & save dispatch invoice (including special discount)
         let totalPaid = parseFloat(currentInvoiceData?.total_paid_amount || 0);
         if (payments.length > 0) {
-            totalPaid = payments.reduce((sum, p) => sum + (parseFloat(p.advanceamount) || 0) + (parseFloat(p.otherdiscount) || 0), 0);
+            // minus the part already used by earlier invoices of the same order
+            totalPaid = payments.reduce((sum, p) => sum + Math.max(0, (parseFloat(p.advanceamount) || 0) + (parseFloat(p.otherdiscount) || 0) - (parseFloat(p.used_by_earlier_invoices) || 0)), 0);
         }
         let balance = Math.round(Math.max(0, grandTotal - totalPaid) * 100) / 100;
         let givenOnCredit = payments.some(p => (p.sourceofpayment || '').toString().toLowerCase().trim() === 'credit');

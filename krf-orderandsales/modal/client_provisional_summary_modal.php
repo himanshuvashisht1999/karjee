@@ -7,6 +7,7 @@ require_once(__DIR__ . '/../../connection.php');
 require_once(__DIR__ . '/../../loginCell/functions/login_functions.php');
 require_once(__DIR__ . '/../functions/orders_functions.php');
 require_once(__DIR__ . '/../functions/client_functions.php');
+require_once(__DIR__ . "/../functions/order_balance_functions.php");
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -68,14 +69,21 @@ if ($action === 'GetClientOrdersPendingSummary') {
 
             if (!empty($ordPsono)) {
                 $chkSi = $krfconn->query("SELECT invoiceno, payableamount, invoiceamount, status FROM sales_invoice WHERE psono = '" . $krfconn->real_escape_string($ordPsono) . "' AND LOWER(IFNULL(status, '')) != 'cancelled' ORDER BY id DESC LIMIT 1");
+                $savedInvoices = [];
                 if ($chkSi && $siR = $chkSi->fetch_assoc()) {
                     $isDispatchedOrder = true;
                     $dispInvoiceno = $siR['invoiceno'];
                     $dispStatus = strtolower(trim((string)($siR['status'] ?? '')));
-                    $invAmt = floatval($siR['payableamount'] > 0 ? $siR['payableamount'] : $siR['invoiceamount']);
+                    // Dispatched in parts: every saved invoice + plants not billed yet (not only the last invoice)
+                    $savedInvoices = ob_saved_invoices($krfconn, $ordPsono);
+                    $invAmt = 0.0;
+                    foreach ($savedInvoices as $sInv) $invAmt += ob_invoice_amount($sInv);
+                    $invAmt = round($invAmt + ob_unbilled_items_amount($krfconn, $ordPsono, $savedInvoices), 2);
                     if ($invAmt > 0) {
                         $totalAmt = $invAmt;
                     }
+                    $soSo = $krfconn->query("SELECT sono FROM krf_sales_order WHERE psono = '" . $krfconn->real_escape_string($ordPsono) . "' AND IFNULL(sono, '') <> '' ORDER BY id DESC LIMIT 1");
+                    if ($soSo && $soSoR = $soSo->fetch_assoc()) $dispSono = $soSoR['sono'];
                 } else {
                     $chkSo = $krfconn->query("SELECT sono, dinvoiceno, total_amount, grand_total, status FROM krf_sales_order WHERE psono = '" . $krfconn->real_escape_string($ordPsono) . "' ORDER BY id DESC LIMIT 1");
                     if ($chkSo && $soR = $chkSo->fetch_assoc()) {
@@ -95,8 +103,9 @@ if ($action === 'GetClientOrdersPendingSummary') {
                     $pArr = ["'" . $krfconn->real_escape_string($ordPsono) . "'"];
                     if (!empty($dispSono)) $pArr[] = "'" . $krfconn->real_escape_string($dispSono) . "'";
                     if (!empty($dispInvoiceno)) $pArr[] = "'" . $krfconn->real_escape_string($dispInvoiceno) . "'";
+                    foreach ($savedInvoices as $sInv) $pArr[] = "'" . $krfconn->real_escape_string((string)$sInv['invoiceno']) . "'";
                     $pIn = implode(',', array_unique($pArr));
-                    $totPRes = $krfconn->query("SELECT IFNULL(SUM(advanceamount), 0) AS actual_paid FROM advance_payment_transactions WHERE invoiceno IN ({$pIn}) AND (tedit IS NULL OR tedit = '')");
+                    $totPRes = $krfconn->query("SELECT IFNULL(SUM(advanceamount + IFNULL(otherdiscount, 0)), 0) AS actual_paid FROM advance_payment_transactions WHERE invoiceno IN ({$pIn}) AND (tedit IS NULL OR tedit = '')");
                     if ($totPRes && $tpRow = $totPRes->fetch_assoc()) {
                         $paidAmt = floatval($tpRow['actual_paid'] ?? 0);
                     }

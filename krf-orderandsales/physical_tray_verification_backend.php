@@ -64,14 +64,17 @@ if (empty($projectid)) {
     $totalTrays = 0;
     $totalVerified = 0;
 
-    // 1. Query plant details (status = 'Polyhouse')
+    // 1. Query plant details (status in ('polyhouse', 'readytosale') and (tedit is null or tedit = ''))
     $stmt1 = $krfconn->prepare("
         SELECT productid, productname, stockorder_no, roottype, sowinglotno_internal as batchno, 
                MAX(qtypertray) as qtypertray, MIN(sowingdate_internal) as sowingdate, 
                COUNT(*) as cnt,
-               SUM(CASE WHEN bed_verify IS NOT NULL AND bed_verify <> '' THEN 1 ELSE 0 END) as verified_cnt
+               SUM(CASE WHEN bed_verify IS NOT NULL AND bed_verify <> '' AND bed_verify <> '0000-00-00 00:00:00' THEN 1 ELSE 0 END) as verified_cnt
         FROM krf_polyhouse_plant_details 
-        WHERE polyhouseid = ? AND bed_no = ? AND status = 'Polyhouse' AND projectid = ? AND locationid = ?
+        WHERE polyhouseid = ? AND bed_no = ? 
+          AND LOWER(REPLACE(status, ' ', '')) IN ('polyhouse', 'readytosale')
+          AND (tedit IS NULL OR tedit = '')
+          AND projectid = ? AND locationid = ?
         GROUP BY projectid, productid, stockorder_no, roottype, sowinglotno_internal
     ");
     if ($stmt1) {
@@ -119,10 +122,12 @@ if (empty($projectid)) {
 
     $stmt = $krfconn->prepare("
         SELECT p.polyhouseplantid as id, p.barcode, p.bed_no, p.bed_verify, p.bed_verifyby, p.bed_verifyat, p.polyhouseid, p.productname, p.batchno,
-               ph.polyhousename, 'Grafted Tray' as tray_type, p.updated_by
+               ph.polyhousename, 'Grafted Tray' as tray_type, p.updated_by, p.status
         FROM krf_polyhouse_plant_details p
         LEFT JOIN krf_polyhouse_master ph ON CONVERT(p.polyhouseid USING utf8mb4) = CONVERT(ph.polyhouseid, CHAR)
         WHERE CONVERT(p.barcode USING utf8mb4) = ? AND p.projectid = ?
+          AND LOWER(REPLACE(p.status, ' ', '')) IN ('polyhouse', 'readytosale')
+          AND (p.tedit IS NULL OR p.tedit = '')
         LIMIT 1
     ");
     if ($stmt) {
@@ -133,20 +138,32 @@ if (empty($projectid)) {
         if ($res) {
             $trayInfo = $res;
             $trayInfo['verified_by_name'] = 'N/A';
-            if (!empty($res['bed_verify']) && $res['bed_verify'] !== '0000-00-00 00:00:00' && !empty($res['bed_verifyby'])) {
-                $tableName = 'login_user_master';
-                $checkTable = $authconn->query("SHOW TABLES LIKE 'login_authorized_master'");
-                if ($checkTable && $checkTable->num_rows > 0) {
-                    $tableName = 'login_authorized_master';
-                }
-                $userStmt = $authconn->prepare("SELECT loginname FROM $tableName WHERE loginid = ? LIMIT 1");
-                if ($userStmt) {
-                    $userStmt->bind_param("s", $res['bed_verifyby']);
-                    $userStmt->execute();
-                    $userRes = $userStmt->get_result()->fetch_assoc();
-                    $userStmt->close();
-                    if ($userRes) {
-                        $trayInfo['verified_by_name'] = $userRes['loginname'];
+            $trayInfo['is_verified'] = false;
+            $trayInfo['verified_at_formatted'] = '';
+            
+            $verifyVal = trim($res['bed_verify'] ?? '');
+            if (!empty($verifyVal) && $verifyVal !== '0000-00-00 00:00:00' && $verifyVal !== '0000-00-00') {
+                $trayInfo['is_verified'] = true;
+                $verifyTimestamp = strtotime($res['bed_verifyat'] ?? $res['bed_verify']);
+                $trayInfo['verified_at_formatted'] = $verifyTimestamp ? date('d-M-Y H:i', $verifyTimestamp) : $verifyVal;
+                
+                if (!empty($res['bed_verifyby'])) {
+                    $tableName = 'login_user_master';
+                    $checkTable = $authconn->query("SHOW TABLES LIKE 'login_authorized_master'");
+                    if ($checkTable && $checkTable->num_rows > 0) {
+                        $tableName = 'login_authorized_master';
+                    }
+                    $userStmt = $authconn->prepare("SELECT loginname FROM $tableName WHERE loginid = ? LIMIT 1");
+                    if ($userStmt) {
+                        $userStmt->bind_param("s", $res['bed_verifyby']);
+                        $userStmt->execute();
+                        $userRes = $userStmt->get_result()->fetch_assoc();
+                        $userStmt->close();
+                        if ($userRes && !empty($userRes['loginname'])) {
+                            $trayInfo['verified_by_name'] = $userRes['loginname'];
+                        } else {
+                            $trayInfo['verified_by_name'] = $res['bed_verifyby'];
+                        }
                     }
                 }
             }
@@ -203,6 +220,7 @@ if (empty($projectid)) {
     }
     $target_polyhouseid = intval($_POST['target_polyhouseid'] ?? 0);
     $target_bed_no = trim($_POST['target_bed_no'] ?? '');
+    $is_reverify = !empty($_POST['is_reverify']);
 
     if (empty($barcodes) || !is_array($barcodes)) {
         echo json_encode(['status' => 'error', 'message' => 'No trays selected for update']);
@@ -228,11 +246,12 @@ if (empty($projectid)) {
             $locStmt->close();
         }
 
-        $checkPlant = $krfconn->prepare("SELECT polyhouseplantid FROM krf_polyhouse_plant_details WHERE CONVERT(barcode USING utf8mb4) = ? AND projectid = ? LIMIT 1");
+        $checkPlant = $krfconn->prepare("SELECT polyhouseplantid FROM krf_polyhouse_plant_details WHERE CONVERT(barcode USING utf8mb4) = ? AND projectid = ? AND (tedit IS NULL OR tedit = '') LIMIT 1");
         $updatePlant = $krfconn->prepare("
             UPDATE krf_polyhouse_plant_details 
             SET polyhouseid = ?, bed_no = ?, bed_verify = NOW(), bed_verifyat = NOW(), bed_verifyby = ?
-            ,   qrcode_request =null, qrcode_requestedby =null ,qr_printdate =null, qr_printby =null WHERE CONVERT(barcode USING utf8mb4) = ? AND projectid = ?
+            ,   qrcode_request =null, qrcode_requestedby =null ,qr_printdate =null, qr_printby =null 
+            WHERE CONVERT(barcode USING utf8mb4) = ? AND projectid = ? AND (tedit IS NULL OR tedit = '')
         ");
         $insertPlant = $krfconn->prepare("
             INSERT INTO krf_polyhouse_plant_details (
@@ -307,9 +326,13 @@ if (empty($projectid)) {
 
         $krfconn->commit();
         if ($updatedCount > 0) {
+            $successMsg = $is_reverify 
+                ? "Successfully re-verified $updatedCount tray record(s) in the database." 
+                : "Successfully updated $updatedCount tray records in the database.";
             echo json_encode([
                 'status' => 'success', 
-                'message' => "Successfully updated $updatedCount tray records in the database.",
+                'message' => $successMsg,
+                'is_reverify' => $is_reverify,
                 'updated_count' => $updatedCount,
                 'verified_at' => date('d-M-Y H:i:s')
             ]);

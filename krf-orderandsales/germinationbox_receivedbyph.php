@@ -960,7 +960,7 @@ if (isset($krfconn) && $stmtToday = $krfconn->prepare($todayQuery)) {
             </div>
             <div class="header-text-block">
                 <h1><?php echo _t('Germination box Received at Polyhouse'); ?></h1>
-                <p>Inward Verification & Bed Allocation</p>
+                <p>Inward Verification & Polyhouse Receipt</p>
             </div>
         </div>
         <button class="btn-app-refresh" onclick="window.location.reload();" title="Refresh Page">
@@ -1165,18 +1165,13 @@ if (isset($krfconn) && $stmtToday = $krfconn->prepare($todayQuery)) {
             </div>
         </div>
 
-        <!-- Target Polyhouse Plan & Bed Allocation Section (Auto-shown after scan) -->
+        <!-- Target Polyhouse Plan & Direct Inward Receipt Section (Auto-shown after scan) -->
         <div id="batchActionDiv" class="mt-3" style="display:none;">
-            <button type="button" class="btn btn-primary w-100 py-3 rounded-4 fw-bold shadow-sm d-flex align-items-center justify-content-center gap-2" id="viewCapacityBtn" style="font-size:0.92rem; background:linear-gradient(135deg, #0284c7 0%, #0ea5e9 100%); border:none;">
-                <i class="bi bi-building-check fs-5"></i>
-                <span id="capacityBtnText">TARGET POLYHOUSE BED PLAN & CAPACITY</span>
-            </button>
-
-            <!-- Target Selection & Capacity View -->
-            <div id="polyhouseCapacitySection" class="polyhouse-target-card mt-3">
-                <div class="d-flex justify-content-between align-items-center mb-3">
+            <!-- Target Selection Card & Direct Inward Receipt (Option A) -->
+            <div class="polyhouse-target-card p-3 shadow-sm border mb-3">
+                <div class="d-flex justify-content-between align-items-center mb-2">
                     <h6 class="fw-bold mb-0 d-flex align-items-center gap-2" style="font-size:0.9rem; color:var(--app-text-main);">
-                        <i class="bi bi-geo-alt-fill text-primary"></i> Target Polyhouse & Bed Plan
+                        <i class="bi bi-building-check text-success"></i> Target Polyhouse Inward
                     </h6>
                     <span class="badge bg-success-subtle text-success border border-success-subtle rounded-pill px-2 py-1" style="font-size:0.7rem;">
                         <i class="bi bi-check2-circle me-1"></i> Auto Selected from Box Plan
@@ -1192,7 +1187,7 @@ if (isset($krfconn) && $stmtToday = $krfconn->prepare($todayQuery)) {
                     </div>
                     <div class="col-12 col-sm-6">
                         <label class="filter-label" style="font-size:0.72rem; font-weight:700; color:var(--app-text-muted); margin-bottom:4px; text-transform:uppercase;">
-                            Target Polyhouse
+                            Target Polyhouse <span class="text-danger">*</span>
                         </label>
                         <select id="targetPolyhouseList" class="form-select form-select-sm border-primary-subtle" style="border-radius:10px; height:38px; font-size:0.85rem; font-weight:600;">
                             <option value="">Select Polyhouse</option>
@@ -1200,6 +1195,21 @@ if (isset($krfconn) && $stmtToday = $krfconn->prepare($todayQuery)) {
                     </div>
                 </div>
 
+                <!-- Primary Action: Receive in Polyhouse -->
+                <button type="button" class="btn btn-success w-100 py-3 rounded-4 fw-bold shadow-sm d-flex align-items-center justify-content-center gap-2" id="confirmPolyhouseReceiveBtn" style="font-size:1rem; background:linear-gradient(135deg, #10b981 0%, #059669 100%); border:none; letter-spacing:0.3px;">
+                    <i class="bi bi-check2-circle fs-5"></i>
+                    <span>CONFIRM & RECEIVE BOXES IN POLYHOUSE</span>
+                </button>
+            </div>
+
+            <!-- Optional: Bed Capacity Toggle -->
+            <button type="button" class="btn btn-outline-primary w-100 py-2 rounded-3 fw-bold d-flex align-items-center justify-content-center gap-2" id="viewCapacityBtn" style="font-size:0.85rem;">
+                <i class="bi bi-grid-3x3-gap"></i>
+                <span id="capacityBtnText">View Polyhouse Bed Capacity & Plan (Optional)</span>
+            </button>
+
+            <!-- Target Selection & Capacity View -->
+            <div id="polyhouseCapacitySection" class="polyhouse-target-card mt-3" style="display:none;">
                 <div id="capacityGridDiv" class="mt-2">
                     <!-- Bed wise cards injected here -->
                 </div>
@@ -1484,14 +1494,10 @@ if (isset($krfconn) && $stmtToday = $krfconn->prepare($todayQuery)) {
                                     <div class="bed-progress-bar" style="width: ${percent}%;"></div>
                                 </div>
                                 ${productsHtml}
-                                <div class="d-flex gap-2 mt-2 pt-1">
-                                    <button class="btn btn-sm btn-primary flex-grow-1 allocate-to-bed-btn" style="border-radius:10px; font-weight:700; font-size:0.78rem; padding:5px 10px;"
-                                        data-phid="${phId}" data-bedno="${bed.bed_no}" data-rem="${rem}">
-                                        <i class="bi bi-plus-circle me-1"></i> Allocate
-                                    </button>
-                                    <button class="btn btn-sm btn-outline-info view-bed-details-btn" style="border-radius:10px; font-weight:700; font-size:0.78rem; padding:5px 10px;"
+                                <div class="mt-2 pt-1">
+                                    <button class="btn btn-sm btn-outline-info w-100 view-bed-details-btn" style="border-radius:10px; font-weight:700; font-size:0.78rem; padding:6px 10px;"
                                         data-phid="${phId}" data-bedno="${bed.bed_no}" title="View bed details">
-                                        <i class="bi bi-eye"></i> Details
+                                        <i class="bi bi-eye me-1"></i> View Bed Details
                                     </button>
                                 </div>
                             </div>
@@ -1680,6 +1686,82 @@ if (isset($krfconn) && $stmtToday = $krfconn->prepare($todayQuery)) {
             } catch (err) {
                 $btn.prop("disabled", false).html('<i class="bi bi-check-lg me-1"></i> CONFIRM ALLOCATION');
                 Swal.fire('Error', 'Failed to communicate with server', 'error');
+            }
+        });
+
+        /* --- Direct Polyhouse Inward Receipt Handler (Option A) --- */
+        $("#confirmPolyhouseReceiveBtn").on("click", async function () {
+            if (scannedBoxes.length === 0) {
+                iziToast.warning({ title: 'No Scanned Box', message: 'Please scan or add at least one box first.', position: 'topRight' });
+                return;
+            }
+
+            const polyhouseid = $("#targetPolyhouseList").val() || (scannedBoxes[0] && scannedBoxes[0].polyhouseid);
+            if (!polyhouseid) {
+                iziToast.error({ title: 'Target Polyhouse Required', message: 'Please select a Target Polyhouse.', position: 'topRight' });
+                $("#targetPolyhouseList").focus();
+                return;
+            }
+
+            const routurl = $("body").data("routurl");
+            const companyid = $("body").data("companyid");
+            const subcompanyid = $("body").data("subcompanyid");
+            const projectid = $("body").data("projectid");
+            const loginid = $("body").data("loginid");
+
+            const boxIds = scannedBoxes.map(b => b.boxid);
+            const totalBoxes = boxIds.length;
+            const totalTrays = scannedBoxes.reduce((sum, b) => sum + (parseInt(b.traycountinbox) || 0), 0);
+            const phName = $("#targetPolyhouseList option:selected").text().trim() || 'Selected Polyhouse';
+
+            const confirmRes = await Swal.fire({
+                title: 'Receive Boxes at Polyhouse?',
+                html: `Confirm receiving <b>${totalBoxes} box(es)</b> (${totalTrays} trays) into <b>${phName}</b>?<br><small class="text-muted">Trays will be added to polyhouse plant inventory without bed allocation.</small>`,
+                icon: 'question',
+                showCancelButton: true,
+                confirmButtonColor: '#10b981',
+                cancelButtonColor: '#64748b',
+                confirmButtonText: '<i class="bi bi-check2-circle me-1"></i> Yes, Confirm Receipt',
+                cancelButtonText: 'Cancel'
+            });
+
+            if (!confirmRes.isConfirmed) return;
+
+            const fd = new FormData();
+            fd.append("companyid", companyid);
+            fd.append("subcompanyid", subcompanyid);
+            fd.append("projectid", projectid);
+            fd.append("loginid", loginid);
+            fd.append("boxids", JSON.stringify(boxIds));
+            fd.append("polyhouseid", polyhouseid);
+            fd.append("gfailurestatus", "Healthy");
+
+            const $btn = $(this);
+            $btn.prop("disabled", true).html('<span class="spinner-border spinner-border-sm me-2"></span>Receiving Trays...');
+
+            try {
+                const response = await fetch(routurl + "krf-orderandsales/modal/polihouse_modal.php?action=UpdateTrayAllocationToPolyhouse", {
+                    method: 'POST',
+                    body: fd
+                });
+                const res = await response.json();
+                $btn.prop("disabled", false).html('<i class="bi bi-check2-circle fs-5"></i> <span>CONFIRM & RECEIVE BOXES IN POLYHOUSE</span>');
+
+                if (res.status === "success") {
+                    Swal.fire({
+                        title: 'Receipt Complete!',
+                        text: res.message,
+                        icon: 'success',
+                        confirmButtonColor: '#0284c7'
+                    }).then(() => {
+                        window.location.reload();
+                    });
+                } else {
+                    Swal.fire('Error', res.message, 'error');
+                }
+            } catch (err) {
+                $btn.prop("disabled", false).html('<i class="bi bi-check2-circle fs-5"></i> <span>CONFIRM & RECEIVE BOXES IN POLYHOUSE</span>');
+                Swal.fire('Error', 'Failed to communicate with server: ' + err.message, 'error');
             }
         });
 
@@ -2020,9 +2102,8 @@ if (isset($krfconn) && $stmtToday = $krfconn->prepare($todayQuery)) {
                         fetchPolyhouseCapacity(targetPhId, targetLocId);
                     }
 
-                    // Auto open target selection & bed plan section
+                    // Auto open target selection & inward receipt action
                     $("#batchActionDiv").show();
-                    $("#polyhouseCapacitySection").slideDown();
 
                     iziToast.success({
                         title: 'Box Verified',

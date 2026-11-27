@@ -1132,29 +1132,46 @@ if (count($dddr) > 0) {
             } catch (err) { }
         });
 
+        function resumeScanner() {
+            lastScannedCode = null;
+            if (isScanning) {
+                $("#scannerStatus")
+                    .html('<i class="bi bi-broadcast text-danger pulse"></i><span>Scanner Active: Looking for QR Code...</span>')
+                    .removeClass('bg-success text-white bg-warning text-dark bg-danger text-white bg-info text-white')
+                    .addClass('bg-light text-secondary');
+                $("#qrcodescannerdiv").removeClass('scanner-captured').addClass('scanner-not-captured');
+            }
+        }
+
         function fetchNewGerminationBox(qrCodeValue) {
-            const routurl = $("body").data("routurl");
+            const rawRouturl = $("body").data("routurl") || "";
+            const routurl = rawRouturl ? (rawRouturl.endsWith('/') ? rawRouturl : rawRouturl + '/') : '';
             const companyid = $("body").data("companyid");
             const subcompanyid = $("body").data("subcompanyid");
             const projectid = $("body").data("projectid");
             $("#manualQrCode").val("");
+
+            // Temporarily lock scanner while processing to avoid duplicate scans
+            lastScannedCode = qrCodeValue;
+
             if (scannedBoxes.some(b => b.qrcode === qrCodeValue)) {
-                iziToast.warning({ title: 'Duplicate', message: 'Box already in list.', position: 'topRight' });
                 $("#scannerStatus")
                     .html('<i class="bi bi-exclamation-circle text-dark"></i><span>Duplicate Code: ' + qrCodeValue + '</span>')
                     .removeClass('bg-light text-secondary bg-success text-white bg-danger text-white bg-info text-white')
                     .addClass('bg-warning text-dark');
                 
-                // Automatically return to scanner active status (and RED border) after 2.5 seconds
-                setTimeout(() => {
-                    if (isScanning) {
-                        $("#scannerStatus")
-                            .html('<i class="bi bi-broadcast text-danger pulse"></i><span>Scanner Active: Looking for QR Code...</span>')
-                            .removeClass('bg-success text-white bg-warning text-dark bg-danger text-white bg-info text-white')
-                            .addClass('bg-light text-secondary');
-                        $("#qrcodescannerdiv").removeClass('scanner-captured').addClass('scanner-not-captured');
+                Swal.fire({
+                    icon: 'warning',
+                    title: 'Duplicate Box',
+                    html: '<p class="mb-2">This box is already in your current scanned list.</p><div class="badge bg-warning text-dark p-2 fs-6">QR: ' + qrCodeValue + '</div>',
+                    confirmButtonText: 'OK',
+                    confirmButtonColor: '#f59e0b',
+                    customClass: {
+                        popup: 'rounded-4 shadow-lg'
                     }
-                }, 2500);
+                }).then(() => {
+                    resumeScanner();
+                });
                 return;
             }
 
@@ -1164,25 +1181,80 @@ if (count($dddr) > 0) {
                 dataType: "json",
                 data: { qrcode: qrCodeValue, companyid, subcompanyid, projectid },
                 success: function (res) {
-                    console.log(res);
+                    console.log("GerminationBoxDataAfterSowing response:", res);
+
                     if (!res || res.status === "error" || !res.boxid) {
-                        iziToast.error({ title: 'Error', message: res.message, position: 'topRight' });
+                        const errMsg = (res && res.message) ? res.message : 'Invalid box QR code or box data not found in system.';
                         $("#scannerStatus")
                             .html('<i class="bi bi-x-circle text-white"></i><span>Invalid Code: ' + qrCodeValue + '</span>')
                             .removeClass('bg-light text-secondary bg-success text-white bg-warning text-dark bg-info text-white')
                             .addClass('bg-danger text-white');
-                    } else if (res.receivedstatus === 'ReceivedAtPolyhouse') {
-                        iziToast.info({ title: 'Already Received', message: 'This box is verified.', position: 'topRight' });
+
+                        Swal.fire({
+                            icon: 'error',
+                            title: 'Box Verification Error',
+                            html: '<p class="mb-2 text-danger fw-semibold">' + errMsg + '</p><div class="badge bg-secondary p-2 fs-6">QR Code: ' + qrCodeValue + '</div>',
+                            confirmButtonText: 'OK',
+                            confirmButtonColor: '#ef4444',
+                            customClass: {
+                                popup: 'rounded-4 shadow-lg'
+                            }
+                        }).then(() => {
+                            resumeScanner();
+                        });
+
+                    } else if (res.status === 'already_received_groom' || res.receivedstatus === 'ReceivedAfterSowing') {
                         $("#scannerStatus")
-                            .html('<i class="bi bi-info-circle text-white"></i><span>Already Verified: ' + qrCodeValue + '</span>')
+                            .html('<i class="bi bi-info-circle text-white"></i><span>Already Received: #' + res.boxid + '</span>')
                             .removeClass('bg-light text-secondary bg-success text-white bg-warning text-dark bg-danger text-white')
                             .addClass('bg-info text-white');
+
+                        Swal.fire({
+                            icon: 'info',
+                            title: 'Already Received in G-Room',
+                            html: '<p class="mb-2"><strong>Box #' + res.boxid + '</strong> (' + qrCodeValue + ') was already received in the Germination Room.</p>' +
+                                  (res.received_at ? '<div class="alert alert-info py-2 mb-0 small text-start"><i class="bi bi-clock-history me-1"></i><strong>Received Date & Time:</strong> ' + res.received_at + '</div>' : ''),
+                            confirmButtonText: 'OK',
+                            confirmButtonColor: '#0d6efd',
+                            customClass: {
+                                popup: 'rounded-4 shadow-lg'
+                            }
+                        }).then(() => {
+                            resumeScanner();
+                        });
+
+                    } else if (res.status === 'already_received_polyhouse' || res.receivedstatus === 'ReceivedAtPolyhouse') {
+                        $("#scannerStatus")
+                            .html('<i class="bi bi-info-circle text-white"></i><span>Already at Polyhouse: #' + res.boxid + '</span>')
+                            .removeClass('bg-light text-secondary bg-success text-white bg-warning text-dark bg-danger text-white')
+                            .addClass('bg-info text-white');
+
+                        Swal.fire({
+                            icon: 'warning',
+                            title: 'Already Received at Polyhouse',
+                            html: '<p class="mb-2"><strong>Box #' + res.boxid + '</strong> (' + qrCodeValue + ') has already been verified and received at the Polyhouse.</p>',
+                            confirmButtonText: 'OK',
+                            confirmButtonColor: '#f59e0b',
+                            customClass: {
+                                popup: 'rounded-4 shadow-lg'
+                            }
+                        }).then(() => {
+                            resumeScanner();
+                        });
+
                     } else {
                         // Success: Box found and verified!
                         res.qrcode = qrCodeValue;
                         scannedBoxes.push(res);
                         renderScannedBoxes();
                         $("#manualQrCode").val("");
+
+                        iziToast.success({
+                            title: 'Box Added',
+                            message: 'Box ID #' + res.boxid + ' added to received list.',
+                            position: 'topRight',
+                            timeout: 2500
+                        });
 
                         $("#scannerStatus")
                             .html('<i class="bi bi-check-circle-fill text-white"></i><span>Added Box ID: #' + res.boxid + '</span>')
@@ -1193,36 +1265,43 @@ if (count($dddr) > 0) {
                         if (res.sowinglocationid && res.sowinglocationid != "0") {
                             $("#targetLocationList").val(res.sowinglocationid).trigger("change");
                         }
+
+                        // Automatically return to scanner active status after 2 seconds
+                        setTimeout(() => {
+                            resumeScanner();
+                        }, 2000);
+                    }
+                },
+                error: function(xhr, status, error) {
+                    let errDetail = 'Failed to query box data from server.';
+                    if (xhr.status === 404) {
+                        errDetail = 'Server API endpoint not found (HTTP 404). Please check connection URL.';
+                    } else if (xhr.status === 500) {
+                        errDetail = 'Internal Server Error (HTTP 500). Please check server logs or database connectivity.';
+                    } else if (status === 'parsererror') {
+                        errDetail = 'Server response could not be parsed as JSON.';
+                    } else if (status === 'timeout') {
+                        errDetail = 'Request timed out. Please check network connection.';
                     }
 
-                    // Automatically return to scanner active status (and RED border) after 2.5 seconds
-                    setTimeout(() => {
-                        if (isScanning) {
-                            $("#scannerStatus")
-                                .html('<i class="bi bi-broadcast text-danger pulse"></i><span>Scanner Active: Looking for QR Code...</span>')
-                                .removeClass('bg-success text-white bg-warning text-dark bg-danger text-white bg-info text-white')
-                                .addClass('bg-light text-secondary');
-                            $("#qrcodescannerdiv").removeClass('scanner-captured').addClass('scanner-not-captured');
-                        }
-                    }, 2500);
-                },
-                error: function() {
-                    iziToast.error({ title: 'Connection Error', message: 'Failed to query box data from server.', position: 'topRight' });
                     $("#scannerStatus")
                         .html('<i class="bi bi-cloud-slash text-white"></i><span>Server Communication Error!</span>')
                         .removeClass('bg-light text-secondary bg-success text-white bg-warning text-dark bg-info text-white')
                         .addClass('bg-danger text-white');
 
-                    // Automatically return to scanner active status (and RED border) after 2.5 seconds
-                    setTimeout(() => {
-                        if (isScanning) {
-                            $("#scannerStatus")
-                                .html('<i class="bi bi-broadcast text-danger pulse"></i><span>Scanner Active: Looking for QR Code...</span>')
-                                .removeClass('bg-success text-white bg-warning text-dark bg-danger text-white bg-info text-white')
-                                .addClass('bg-light text-secondary');
-                            $("#qrcodescannerdiv").removeClass('scanner-captured').addClass('scanner-not-captured');
+                    Swal.fire({
+                        icon: 'error',
+                        title: 'Server Connection Error',
+                        html: '<p class="mb-2">Failed to query box data from server.</p>' +
+                              '<div class="alert alert-danger py-2 mb-0 small text-start"><strong>Detail:</strong> ' + errDetail + '<br><strong>Scanned Code:</strong> ' + qrCodeValue + '</div>',
+                        confirmButtonText: 'OK',
+                        confirmButtonColor: '#ef4444',
+                        customClass: {
+                            popup: 'rounded-4 shadow-lg'
                         }
-                    }, 2500);
+                    }).then(() => {
+                        resumeScanner();
+                    });
                 }
             });
         }

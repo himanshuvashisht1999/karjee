@@ -630,6 +630,44 @@ if (!isset($prefix) || empty($prefix)) {
       border: 1px solid #bbf7d0;
     }
 
+    .badge-status-reverified {
+      background: #ccfbf1;
+      color: #0f766e;
+      border: 1px solid #99f6e4;
+    }
+
+    .badge-warning-text {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      background: #fef3c7;
+      color: #b45309;
+      border: 1px solid #fde68a;
+      white-space: nowrap;
+    }
+
+    .badge-danger-text {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      background: #fee2e2;
+      color: #b91c1c;
+      border: 1px solid #fecaca;
+      white-space: nowrap;
+    }
+
+    .row-mismatch-warning {
+      background-color: #fffbeb !important;
+    }
+
     .badge-status-failed {
       background: #fee2e2;
       color: #b91c1c;
@@ -1063,6 +1101,7 @@ $(document).ready(function() {
   let lastScannedBarcode = '';
   let lastScannedTimestamp = 0;
   const SCAN_COOLDOWN_MS = 1400;
+  let isWarningModalActive = false;
 
   // 1. Load Locations on Init
   function loadLocations() {
@@ -1421,6 +1460,8 @@ $(document).ready(function() {
 
   // QR Scan Handler
   function onQrCodeScanned(decodedText) {
+    if (isWarningModalActive) return;
+
     const cleanCode = cleanQrPayload(decodedText);
     if (!cleanCode) return;
 
@@ -1454,6 +1495,7 @@ $(document).ready(function() {
   function handleScannedBarcode(barcode) {
     const targetBed = ($('#bedSelect').val() || '').trim();
     const targetPolyId = $('#polyhouseSelect').val();
+    const targetPolyName = ($('#polyhouseSelect option:selected').text() || '').trim();
 
     if (!targetBed || !targetPolyId) {
       showAppAlert('Select Target Bed', 'Please select Location, Polyhouse and Bed before scanning trays.', 'warning');
@@ -1465,6 +1507,37 @@ $(document).ready(function() {
       const existing = scannedTraysMap.get(barcode);
       highlightRow(barcode);
       triggerHaptic('duplicate');
+
+      // If already in grid, check if user wants to re-verify
+      if (existing.status === 'verified' || existing.status === 'reverified') {
+        isWarningModalActive = true;
+        Swal.fire({
+          title: 'Tray Already in Grid!',
+          html: `
+            <div class="text-start" style="font-size:0.9rem;">
+              <div class="alert alert-warning py-2 px-3 mb-2 d-flex align-items-center gap-2">
+                <i class="fa fa-triangle-exclamation fa-lg text-warning"></i>
+                <div>Tray <b>${barcode}</b> has already been scanned in this session.</div>
+              </div>
+              <p class="mb-0 text-muted small"><i class="fa fa-question-circle me-1"></i> Do you want to <b>re-verify</b> and update this tray again?</p>
+            </div>
+          `,
+          icon: 'warning',
+          showCancelButton: true,
+          confirmButtonColor: '#4f46e5',
+          cancelButtonColor: '#64748b',
+          confirmButtonText: '<i class="fa fa-rotate-right me-1"></i> Yes, Re-verify Again',
+          cancelButtonText: '<i class="fa fa-times me-1"></i> Keep As Is',
+          allowOutsideClick: false
+        }).then((result) => {
+          isWarningModalActive = false;
+          if (result.isConfirmed) {
+            reverifySingleTray(barcode, targetPolyId, targetBed);
+          }
+        });
+        return;
+      }
+
       showToastFeedback(`Tray "${barcode}" is already in grid (${existing.status.toUpperCase()}).`, 'warning');
       return;
     }
@@ -1482,43 +1555,141 @@ $(document).ready(function() {
         let batch = 'N/A';
         let currentLoc = 'Not Set';
         let origBed = '';
+        let origPolyId = '';
+        let origPolyName = 'N/A';
         let isAlreadyVerifiedInDb = false;
+        let verifiedAt = '';
+        let verifiedBy = 'N/A';
 
-        if (res.status === 'success') {
+        if (res.status === 'success' && res.data) {
           pName = res.data.productname || 'N/A';
           batch = res.data.batchno || 'N/A';
-          currentLoc = (res.data.polyhousename || 'No PH') + ' / ' + (res.data.bed_no || 'No Bed');
-          origBed = (res.data.bed_no || '').trim();
+          origPolyId = String(res.data.polyhouseid || '').trim();
+          origPolyName = String(res.data.polyhousename || 'No PH').trim();
+          origBed = String(res.data.bed_no || '').trim();
+          currentLoc = origPolyName + ' / ' + (origBed || 'No Bed');
 
-          const bedverifystatus = (res.data.bed_verify || '').trim();
-          if (bedverifystatus !== '' && bedverifystatus !== '0000-00-00 00:00:00') {
-            isAlreadyVerifiedInDb = true;
-          }
+          isAlreadyVerifiedInDb = Boolean(res.data.is_verified);
+          verifiedAt = res.data.verified_at_formatted || res.data.bed_verify || '';
+          verifiedBy = res.data.verified_by_name || res.data.bed_verifyby || 'N/A';
         } else if (res.status === 'not_found_moved') {
           pName = res.data ? res.data.productname : 'Not Found in Moved';
           batch = res.data ? res.data.batchno : 'N/A';
+          origPolyId = String(res.data ? res.data.polyhouseid : '').trim();
+          origPolyName = String(res.data ? res.data.polyhousename : 'No PH').trim();
           currentLoc = 'Pending Move';
         }
 
-        // If tray is already verified in DB on THIS target bed
-        if (isAlreadyVerifiedInDb && origBed === targetBed) {
+        // Location Mismatch Detection: Another Polyhouse OR Another Bed
+        const hasExistingLoc = (origBed !== '' && origBed !== 'N/A') || (origPolyId !== '' && origPolyId !== '0');
+        const isDiffBed = (origBed !== '' && origBed !== 'N/A' && origBed.toLowerCase() !== targetBed.toLowerCase());
+        const isDiffPoly = (origPolyId !== '' && origPolyId !== '0' && String(origPolyId) !== String(targetPolyId));
+        const isAnotherPolyhouseOrBed = hasExistingLoc && (isDiffBed || isDiffPoly);
+
+        // CASE 1: Tray ALREADY VERIFIED with the SAME BED -> Show warning modal & offer Re-verify
+        if (isAlreadyVerifiedInDb && !isAnotherPolyhouseOrBed) {
           triggerHaptic('duplicate');
-          showToastFeedback(`Tray "${barcode}" is ALREADY verified on Bed: ${targetBed}`, 'info');
-          // Add as already verified
-          addTrayToGrid(barcode, pName, batch, currentLoc, targetBed, origBed, 'verified', res.data.bed_verify || 'Verified');
+          isWarningModalActive = true;
+
+          Swal.fire({
+            title: 'Tray Already Verified!',
+            html: `
+              <div class="text-start" style="font-size:0.9rem;">
+                <div class="alert alert-warning py-2 px-3 mb-2 d-flex align-items-center gap-2">
+                  <i class="fa fa-triangle-exclamation fa-lg text-warning"></i>
+                  <div>This tray is <b>already physically verified</b> in this bed.</div>
+                </div>
+                <table class="table table-sm table-bordered mt-2 mb-2" style="font-size:0.85rem;">
+                  <tr><th class="bg-light" style="width:38%;">Tray Barcode</th><td class="fw-bold font-monospace">${barcode}</td></tr>
+                  <tr><th class="bg-light">Product</th><td>${pName}</td></tr>
+                  <tr><th class="bg-light">Batch No</th><td>${batch}</td></tr>
+                  <tr><th class="bg-light">Bed Location</th><td>${targetPolyName} &bull; ${targetBed}</td></tr>
+                  <tr><th class="bg-light">Last Verified On</th><td class="text-success fw-bold">${verifiedAt || 'Previously Verified'}</td></tr>
+                  <tr><th class="bg-light">Verified By</th><td>${verifiedBy}</td></tr>
+                </table>
+                <p class="mb-0 text-muted small"><i class="fa fa-question-circle me-1"></i> Do you want to <b>re-verify</b> this tray and update the verification record?</p>
+              </div>
+            `,
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonColor: '#4f46e5',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: '<i class="fa fa-rotate-right me-1"></i> Yes, Re-verify Tray',
+            cancelButtonText: '<i class="fa fa-times me-1"></i> Keep As Verified',
+            allowOutsideClick: false
+          }).then((result) => {
+            isWarningModalActive = false;
+            if (result.isConfirmed) {
+              // Re-verify confirmed by user: add to grid & trigger update
+              addTrayToGrid(barcode, pName, batch, currentLoc, targetBed, origBed, 'verifying', '', false, origPolyName);
+              reverifySingleTray(barcode, targetPolyId, targetBed);
+            } else {
+              // Cancelled: Add as verified without re-verifying DB
+              addTrayToGrid(barcode, pName, batch, currentLoc, targetBed, origBed, 'verified', verifiedAt || 'Verified', false, origPolyName);
+              showToastFeedback(`Tray "${barcode}" kept as previously verified.`, 'info');
+            }
+          });
           return;
         }
 
-        // Otherwise append as PENDING and queue for auto-verification if enabled
-        addTrayToGrid(barcode, pName, batch, currentLoc, targetBed, origBed, 'pending');
+        // CASE 2: ALREADY VERIFIED Tray from ANOTHER POLYHOUSE OR ANOTHER BED -> Show Warning Confirmation Modal
+        if (isAlreadyVerifiedInDb && isAnotherPolyhouseOrBed) {
+          triggerHaptic('warning');
+          isWarningModalActive = true;
 
+          const locationWarningReason = (isDiffPoly && isDiffBed) 
+            ? 'Different Polyhouse & Different Bed' 
+            : (isDiffPoly ? 'Different Polyhouse' : 'Different Bed');
+
+          Swal.fire({
+            title: 'Location Mismatch Warning!',
+            html: `
+              <div class="text-start" style="font-size:0.9rem;">
+                <div class="alert alert-danger py-2 px-3 mb-2 d-flex align-items-center gap-2">
+                  <i class="fa fa-triangle-exclamation fa-lg text-danger"></i>
+                  <div><b>Warning:</b> This tray was already verified in <b>${locationWarningReason}</b>!</div>
+                </div>
+                <table class="table table-sm table-bordered mt-2 mb-2" style="font-size:0.85rem;">
+                  <tr><th class="bg-light" style="width:38%;">Tray Barcode</th><td class="fw-bold font-monospace">${barcode}</td></tr>
+                  <tr><th class="bg-light">Product & Batch</th><td>${pName} (${batch})</td></tr>
+                  <tr><th class="bg-light">Current Location</th><td class="text-danger fw-bold"><i class="fa fa-warehouse me-1"></i>${origPolyName} &bull; Bed: ${origBed || 'N/A'}</td></tr>
+                  <tr><th class="bg-light">Target Location</th><td class="text-primary fw-bold"><i class="fa fa-bullseye me-1"></i>${targetPolyName} &bull; Bed: ${targetBed}</td></tr>
+                  <tr><th class="bg-light">Last Verified On</th><td class="text-success fw-bold">${verifiedAt || 'Previously Verified'}</td></tr>
+                  <tr><th class="bg-light">Verified By</th><td>${verifiedBy}</td></tr>
+                </table>
+                <p class="mb-0 text-muted small"><i class="fa fa-info-circle me-1"></i> Do you want to move and re-verify this tray into Target Bed <b>${targetBed}</b>?</p>
+              </div>
+            `,
+            icon: 'warning',
+            showCancelButton: true,
+            confirmButtonColor: '#e11d48',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: '<i class="fa fa-arrow-right-arrow-left me-1"></i> Yes, Move & Verify',
+            cancelButtonText: '<i class="fa fa-times me-1"></i> Cancel (Do Not Move)',
+            allowOutsideClick: false
+          }).then((result) => {
+            isWarningModalActive = false;
+            if (result.isConfirmed) {
+              // User confirmed transfer: add with isLocationMismatch = true to display warning as text in the table
+              addTrayToGrid(barcode, pName, batch, currentLoc, targetBed, origBed, 'verifying', '', true, origPolyName);
+              reverifySingleTray(barcode, targetPolyId, targetBed);
+            } else {
+              showToastFeedback(`Scan cancelled for Tray "${barcode}".`, 'info');
+            }
+          });
+          return;
+        }
+
+        // CASE 3: Tray is NOT yet verified (bed_verify is null or bed_verify = '')
+        // Verify it WITHOUT ANY PROMPT! (If location was different, warning text still displays in table row)
+        addTrayToGrid(barcode, pName, batch, currentLoc, targetBed, origBed, 'pending', '', isAnotherPolyhouseOrBed, origPolyName);
         if ($('#chkAutoVerify').is(':checked')) {
           enqueueTrayForVerification(barcode);
         }
       },
       error: function() {
         showToastFeedback('Network error checking barcode. Added as Pending.', 'warning');
-        addTrayToGrid(barcode, 'N/A', 'N/A', 'Unknown', targetBed, '', 'pending');
+        addTrayToGrid(barcode, 'N/A', 'N/A', 'Unknown', targetBed, '', 'pending', '', false, '');
         if ($('#chkAutoVerify').is(':checked')) {
           enqueueTrayForVerification(barcode);
         }
@@ -1526,8 +1697,49 @@ $(document).ready(function() {
     });
   }
 
+  // Single Tray Re-verification API Call
+  function reverifySingleTray(barcode, targetPolyId, targetBed) {
+    updateRowStatusUI(barcode, 'verifying');
+
+    $.ajax({
+      url: backendUrl + '?action=updateTrays',
+      type: 'POST',
+      data: {
+        companyid,
+        subcompanyid,
+        projectid,
+        loginid,
+        barcodes: [barcode],
+        target_polyhouseid: targetPolyId,
+        target_bed_no: targetBed,
+        is_reverify: 1
+      },
+      dataType: 'json',
+      success: function(res) {
+        if (res.status === 'success') {
+          const verifiedTime = res.verified_at || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          updateRowStatusUI(barcode, 'reverified', verifiedTime);
+          sessionVerifiedCount++;
+          playSuccessChime();
+          triggerHaptic('success');
+          showToastFeedback(`Tray "${barcode}" re-verified successfully!`, 'success');
+          fetchBedSummary();
+        } else {
+          updateRowStatusUI(barcode, 'failed', res.message || 'Error');
+          triggerHaptic('warning');
+          showToastFeedback(`Re-verification failed for Tray ${barcode}: ${res.message}`, 'warning');
+        }
+      },
+      error: function() {
+        updateRowStatusUI(barcode, 'failed', 'Network Error');
+        triggerHaptic('warning');
+        showToastFeedback(`Network error re-verifying Tray ${barcode}`, 'warning');
+      }
+    });
+  }
+
   // Add Tray to Grid Table
-  function addTrayToGrid(barcode, productname, batchno, currentLoc, targetBed, origBed, status = 'pending', verifiedAt = '') {
+  function addTrayToGrid(barcode, productname, batchno, currentLoc, targetBed, origBed, status = 'pending', verifiedAt = '', isLocationMismatch = false, origPolyName = '') {
     $('#emptyTraysRow').remove();
 
     const rowNum = scannedTraysMap.size + 1;
@@ -1539,14 +1751,27 @@ $(document).ready(function() {
       currentLoc,
       targetBed,
       origBed,
+      origPolyName,
+      isLocationMismatch,
       status,
       verifiedAt
     });
 
     let statusBadgeHtml = getStatusBadgeHtml(status, verifiedAt);
 
+    let currentBedHtml = `<div class="text-muted">${currentLoc}</div>`;
+    let mismatchRowClass = '';
+    if (isLocationMismatch) {
+      mismatchRowClass = 'row-mismatch-warning';
+      currentBedHtml = `
+        <div class="text-danger fw-bold"><i class="fa fa-triangle-exclamation text-danger me-1"></i>${origPolyName || 'Other PH'} / ${origBed || 'Other Bed'}</div>
+        <div class="badge-danger-text mt-1"><i class="fa fa-circle-exclamation me-1"></i>Different Polyhouse/Bed!</div>
+      `;
+      statusBadgeHtml += `<div class="badge-warning-text mt-1 d-block"><i class="fa fa-arrow-right-arrow-left me-1"></i>Moved Location</div>`;
+    }
+
     const trHtml = `
-      <tr id="row_${barcode}" class="tray-row-item" data-barcode="${barcode}" data-status="${status}" data-orig-bed="${origBed}">
+      <tr id="row_${barcode}" class="tray-row-item ${mismatchRowClass}" data-barcode="${barcode}" data-status="${status}" data-orig-bed="${origBed}">
         <td class="row-num-cell" data-label="#">${rowNum}</td>
         <td class="row-barcode-cell" data-label="Barcode">
           <div class="barcode-cell-text">${barcode}</div>
@@ -1555,7 +1780,7 @@ $(document).ready(function() {
           <div class="fw-bold text-dark">${productname}</div>
           <div class="small text-muted">Batch: ${batchno}</div>
         </td>
-        <td data-label="Current Bed" class="text-muted">${currentLoc}</td>
+        <td data-label="Current Bed">${currentBedHtml}</td>
         <td data-label="Target Bed" class="fw-semibold text-primary">${targetBed}</td>
         <td data-label="Status" class="status-cell">
           ${statusBadgeHtml}
@@ -1576,7 +1801,9 @@ $(document).ready(function() {
 
   // Render Status Badge
   function getStatusBadgeHtml(status, timeInfo = '') {
-    if (status === 'verified') {
+    if (status === 'reverified') {
+      return `<span class="badge-status badge-status-reverified"><i class="fa fa-rotate-right"></i> Re-verified ${timeInfo ? '<small class="opacity-75">' + timeInfo + '</small>' : ''}</span>`;
+    } else if (status === 'verified') {
       return `<span class="badge-status badge-status-verified"><i class="fa fa-check-circle"></i> Verified ${timeInfo ? '<small class="opacity-75">' + timeInfo + '</small>' : ''}</span>`;
     } else if (status === 'verifying') {
       return `<span class="badge-status badge-status-verifying"><i class="fa fa-circle-notch spin-icon"></i> Verifying...</span>`;
@@ -1593,7 +1820,13 @@ $(document).ready(function() {
     if (!row.length) return;
 
     row.attr('data-status', status);
-    const badgeHtml = getStatusBadgeHtml(status, timeOrMsg);
+    let badgeHtml = getStatusBadgeHtml(status, timeOrMsg);
+
+    // If it was location mismatch, preserve the warning text badge
+    if (scannedTraysMap.has(barcode) && scannedTraysMap.get(barcode).isLocationMismatch) {
+      badgeHtml += `<div class="badge-warning-text mt-1 d-block"><i class="fa fa-arrow-right-arrow-left me-1"></i>Moved Location</div>`;
+    }
+
     row.find('.status-cell').html(badgeHtml);
 
     if (scannedTraysMap.has(barcode)) {
@@ -1613,7 +1846,7 @@ $(document).ready(function() {
           <i class="fa fa-trash"></i>
         </button>
       `);
-    } else if (status === 'verified') {
+    } else if (status === 'verified' || status === 'reverified') {
       row.find('.action-cell').html(`
         <span class="text-success"><i class="fa fa-check"></i></span>
       `);
@@ -1665,10 +1898,12 @@ $(document).ready(function() {
       success: function(res) {
         if (res.status === 'success') {
           const verifiedTime = res.verified_at || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-          updateRowStatusUI(barcode, 'verified', verifiedTime);
+          const newStatus = res.is_reverify ? 'reverified' : 'verified';
+          updateRowStatusUI(barcode, newStatus, verifiedTime);
           sessionVerifiedCount++;
           playSuccessChime();
           triggerHaptic('success');
+          fetchBedSummary();
         } else {
           updateRowStatusUI(barcode, 'failed', res.message || 'Error');
           triggerHaptic('warning');
@@ -1770,9 +2005,9 @@ $(document).ready(function() {
     let sessionVerified = 0;
 
     scannedTraysMap.forEach((val) => {
-      if (val.status === 'verified') {
+      if (val.status === 'verified' || val.status === 'reverified') {
         sessionVerified++;
-      } else if (val.status === 'pending' || val.status === 'failed') {
+      } else if (val.status === 'pending' || val.status === 'failed' || val.status === 'verifying') {
         sessionPending++;
       }
     });

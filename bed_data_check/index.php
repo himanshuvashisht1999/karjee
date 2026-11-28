@@ -53,6 +53,7 @@ $bdv = function (string $rel): string {
                 <input type="search" class="form-control" id="fSearch" placeholder="Bed, order no. or product">
             </div>
             <div class="pf-actions">
+                <button type="button" class="btn btn-success btn-sm" id="btnPdf" title="Download this list as PDF: polyhouse wise, beds in order"><i class="fa fa-file-pdf-o"></i> PDF</button>
                 <button type="button" class="btn btn-light btn-sm" id="btnExport" title="Download this list as Excel (CSV)"><i class="fa fa-file-excel-o"></i> Excel</button>
                 <button type="button" class="btn btn-light btn-sm" id="btnReload" title="Refresh"><i class="fa fa-refresh"></i></button>
             </div>

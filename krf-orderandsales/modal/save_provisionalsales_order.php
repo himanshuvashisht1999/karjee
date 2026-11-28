@@ -12,6 +12,31 @@ include_once("../functions/product_functions.php");
 include_once("../functions/client_functions.php");
 include_once("../functions/emailsend_functions.php");
 
+/**
+ * Message for "sowing date already passed": names the seed whose date is in the past
+ * (root or scion) and the earliest delivery date that would work.
+ */
+function backDateSowingMessage($productName, $expdate, $rootDate, $scionDate, $today)
+{
+    $late = [];
+    if (!empty($rootDate) && $rootDate < $today) $late['Root seed'] = $rootDate;
+    if (!empty($scionDate) && $scionDate < $today && $scionDate !== $rootDate) $late['Scion seed'] = $scionDate;
+    if (empty($late)) $late['Sowing'] = $rootDate;
+
+    $parts = [];
+    $shortDays = 0;
+    foreach ($late as $label => $d) {
+        $parts[] = "{$label} sowing date would be " . date('d-m-Y', strtotime($d));
+        $shortDays = max($shortDays, (int)round((strtotime($today) - strtotime($d)) / 86400));
+    }
+    $earliest = date('d-m-Y', strtotime($expdate . " +{$shortDays} days"));
+    $deliveryShown = date('d-m-Y', strtotime($expdate));
+
+    return "Back-date sowing is not allowed for '{$productName}'. For delivery on {$deliveryShown}, "
+        . implode(' and ', $parts) . ", which is already past (today " . date('d-m-Y', strtotime($today)) . "). "
+        . "Choose a delivery date on or after {$earliest}.";
+}
+
 $companyid        = $_POST['companyid'] ?? '';
 $subcompanyid     = $_POST['subcompanyid'] ?? '';
 $projectid        = $_POST['projectid'] ?? '';
@@ -1110,7 +1135,7 @@ try {
                             if (!empty($newRootDate)) {
                                 $today = date('Y-m-d');
                                 if ($newRootDate < $today || (!empty($newScionDate) && $newScionDate < $today)) {
-                                    throw new Exception("Back-date sowing is not allowed for product '{$productName}'. Delivery date '{$expdate}' results in sowing date '{$newRootDate}', which is in the past (before {$today}).");
+                                    throw new Exception(backDateSowingMessage($productName, $expdate, $newRootDate, $newScionDate, $today));
                                 }
                                 $updDates = $krfconn->prepare("UPDATE krf_production_stockorder SET expected_delivery_date = ?, sowingdate = ?, scionsowingdate = ?, updated_at = NOW() WHERE stockorder_no = ? AND projectid = ?");
                                 if ($updDates) {
@@ -1309,7 +1334,7 @@ try {
                         $scionsowingdate  = $swgdate['ScionSeedId']['sowingdate'] ?? $sowingdate;
                         $today = date('Y-m-d');
                         if (!empty($sowingdate) && ($sowingdate < $today || (!empty($scionsowingdate) && $scionsowingdate < $today))) {
-                            throw new Exception("Back-date sowing is not allowed for product '{$productName}'. Delivery date '{$expdate}' results in sowing date '{$sowingdate}', which is in the past (before {$today}).");
+                            throw new Exception(backDateSowingMessage($productName, $expdate, $sowingdate, $scionsowingdate, $today));
                         }
 
                         $status = !empty($sono) ? "Confirmed" : "unconfirmed";

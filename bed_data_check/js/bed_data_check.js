@@ -118,6 +118,12 @@
         }).join(''));
 
         shown = filtered(tab);
+        // one polyhouse chosen: list it bed by bed (Bed-1, Bed-2 ... Bed-10), then order no.
+        if ($('#fPh').val() !== '0') {
+            shown.sort(function (a, b) {
+                return natCmp(a.bed_no, b.bed_no) || natCmp(a.stockorder_no, b.stockorder_no) || natCmp(a.status, b.status);
+            });
+        }
         if (!shown.length) {
             $('#bdcBody').html('<tr><td colspan="' + (cols.length + 1) + '" class="proc-empty">Nothing found. This list is clean for the chosen filters.</td></tr>');
         } else {
@@ -183,6 +189,130 @@
         download('bed_data_check_' + tab + '.csv', lines);
     }
 
+    /* ---------- PDF: one section per polyhouse, beds in order (Bed-1, Bed-2 ... Bed-10) ---------- */
+    var TAB_NAME = {
+        old: 'Old trays still in bed',
+        unverified: 'Bed not verified (2+ days)',
+        overfull: 'Beds over capacity',
+        other: 'No bed / wrong bed / blank status'
+    };
+    function natCmp(a, b) {
+        a = String(a == null ? '' : a); b = String(b == null ? '' : b);
+        if (a === '' && b !== '') return 1;          // no bed at the end
+        if (b === '' && a !== '') return -1;
+        return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+    }
+    function loadScript(src) {
+        return new Promise(function (resolve, reject) {
+            var s = document.createElement('script');
+            s.src = src; s.onload = resolve; s.onerror = function () { reject(new Error('Could not load ' + src)); };
+            document.head.appendChild(s);
+        });
+    }
+    function pdfReady() {
+        var J = window.jspdf && window.jspdf.jsPDF;
+        try { return J && typeof new J().autoTable === 'function' ? J : null; } catch (e) { return null; }
+    }
+    // The footer loads two different jsPDF copies; load a known pair when the working one is not there.
+    function ensurePdf() {
+        var J = pdfReady();
+        if (J) return Promise.resolve(J);
+        return loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js')
+            .then(function () { return loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js'); })
+            .then(function () {
+                var K = pdfReady();
+                if (!K) throw new Error('PDF library did not load.');
+                return K;
+            });
+    }
+
+    function exportPdf() {
+        if (!data) return;
+        if (!shown.length) { warn('Nothing to download.'); return; }
+        var $b = $('#btnPdf').prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> PDF');
+        ensurePdf().then(function (JsPDF) {
+            var cols = COLS[tab].filter(function (c) { return c[0] !== '_codes' && c[0] !== 'ph'; });
+            var numIdx = [];
+            cols.forEach(function (c, i) { if ((c[2] || '').indexOf('num') >= 0) numIdx.push(i + 1); });
+
+            // group by polyhouse (in name order), beds ascending inside
+            var groups = {};
+            shown.forEach(function (r) { (groups[r.ph] = groups[r.ph] || []).push(r); });
+            var phs = Object.keys(groups).sort(natCmp);
+
+            var doc = new JsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+            var pageW = doc.internal.pageSize.getWidth();
+            var filt = [];
+            if ($('#fPh').val() !== '0') filt.push($('#fPh option:selected').text());
+            if (tab === 'old') filt.push('Dispatch date passed by ' + $('#fDays option:selected').text().toLowerCase());
+            if ($('#fType').val()) filt.push($('#fType option:selected').text());
+            if ($.trim($('#fSearch').val())) filt.push('Search: ' + $.trim($('#fSearch').val()));
+            var printed = new Date().toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+            phs.forEach(function (ph, gi) {
+                if (gi > 0) doc.addPage();
+                var rows = groups[ph].slice().sort(function (a, b) {
+                    return natCmp(a.bed_no, b.bed_no) || natCmp(a.stockorder_no, b.stockorder_no) || natCmp(a.status, b.status);
+                });
+                var trays = rows.reduce(function (s, r) { return s + (Number(r.trays) || 0); }, 0);
+
+                doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.setTextColor(17, 24, 39);
+                doc.text('Bed Data Check - ' + TAB_NAME[tab], 12, 13);
+                doc.setFontSize(12); doc.setTextColor(46, 125, 50);
+                doc.text(ph, 12, 20);
+                doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(55, 65, 81);
+                doc.text(rows.length + ' rows, ' + trays.toLocaleString('en-IN') + ' trays on record. Beds in order.' +
+                    (filt.length ? '  Filters: ' + filt.join(', ') : ''), 12, 25.5);
+                doc.text('Printed ' + printed, pageW - 12, 13, { align: 'right' });
+
+                doc.autoTable({
+                    startY: 29,
+                    head: [['Sr.'].concat(cols.map(function (c) { return c[1]; })).concat(['Checked'])],
+                    body: rows.map(function (r, i) {
+                        return [i + 1].concat(cols.map(function (c) {
+                            var v = r[c[0]], kind = c[2] || '';
+                            if (kind === 'date') return fmtDate(v);
+                            if (kind.indexOf('num') >= 0) { var n = Number(v) || 0; return n ? n.toLocaleString('en-IN') : '-'; }
+                            if (c[0] === 'bed_no' && v === '') return 'no bed';
+                            if (c[0] === 'status' && v === '') return 'blank';
+                            return v == null ? '' : String(v);
+                        })).concat(['']);
+                    }),
+                    theme: 'grid',
+                    styles: { font: 'helvetica', fontSize: 8, cellPadding: 1.6, textColor: [17, 24, 39], lineColor: [209, 213, 219], lineWidth: 0.1, overflow: 'linebreak' },
+                    headStyles: { fillColor: [46, 125, 50], textColor: 255, fontStyle: 'bold' },
+                    alternateRowStyles: { fillColor: [243, 248, 243] },
+                    columnStyles: (function () {
+                        var s = { 0: { cellWidth: 9, halign: 'right' } };
+                        numIdx.forEach(function (i) { s[i] = { halign: 'right' }; });
+                        var bedIdx = cols.findIndex(function (c) { return c[0] === 'bed_no'; });
+                        if (bedIdx >= 0) s[bedIdx + 1] = { fontStyle: 'bold' };
+                        s[cols.length + 1] = { cellWidth: 16 };
+                        return s;
+                    })(),
+                    margin: { left: 12, right: 12, top: 14, bottom: 12 },
+                    didDrawPage: function () {
+                        doc.setFontSize(8); doc.setTextColor(107, 114, 128);
+                        doc.text(ph + ' - ' + TAB_NAME[tab], 12, doc.internal.pageSize.getHeight() - 6);
+                    }
+                });
+            });
+
+            var total = doc.internal.getNumberOfPages();
+            for (var p = 1; p <= total; p++) {
+                doc.setPage(p);
+                doc.setFontSize(8); doc.setTextColor(107, 114, 128);
+                doc.text('Page ' + p + ' of ' + total, pageW - 12, doc.internal.pageSize.getHeight() - 6, { align: 'right' });
+            }
+            var phPart = $('#fPh').val() !== '0' ? $('#fPh option:selected').text() : 'all_polyhouses';
+            doc.save(('bed_data_check_' + tab + '_' + phPart).replace(/[^A-Za-z0-9_-]+/g, '_') + '.pdf');
+        }).catch(function (e) {
+            warn(esc((e && e.message) || 'PDF could not be made.'));
+        }).then(function () {
+            $b.prop('disabled', false).html('<i class="fa fa-file-pdf-o"></i> PDF');
+        });
+    }
+
     /* ---------- Events ---------- */
     $('#bdcTabs').on('click keydown', '.proc-tile', function (e) {
         if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
@@ -194,6 +324,7 @@
     $('#fSearch').on('input', render);
     $('#btnReload').on('click', load);
     $('#btnExport').on('click', exportList);
+    $('#btnPdf').on('click', exportPdf);
     $(document).on('click', '.bdcCodes', function () { var r = shown[Number($(this).data('i'))]; if (r) showCodes(r); });
     $('#codesExport').on('click', function () {
         if (!codesRows.length) return;

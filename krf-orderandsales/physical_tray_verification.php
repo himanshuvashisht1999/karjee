@@ -2066,9 +2066,11 @@ $(document).ready(function() {
     $('#badgeScannedTotal').text(scannedTraysMap.size + ' Scanned');
     $('#badgeVerifiedSession').text(sessionVerified + ' Verified');
 
-    // Total and Verified calculations
-    const displayTotal = Math.max(dbTotalTrays, dbTotalTrays + sessionVerified);
-    const displayVerified = dbVerifiedTrays + sessionVerified;
+    // Total and Verified come from the database only. The bed summary is re-fetched after
+    // every save, so trays verified in this session are already included; adding the
+    // session count on top counted them twice.
+    const displayTotal = dbTotalTrays;
+    const displayVerified = Math.min(dbVerifiedTrays, dbTotalTrays);
     const displayPending = Math.max(0, displayTotal - displayVerified);
 
     $('#summaryTotalTrays').text(displayTotal);

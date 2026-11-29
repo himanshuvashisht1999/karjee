@@ -65,6 +65,8 @@ if (empty($projectid)) {
     $totalVerified = 0;
 
     // 1. Query plant details (status in ('polyhouse', 'readytosale') and (tedit is null or tedit = ''))
+    // Filtered by polyhouse + bed only: polyhouseid is unique, and trays moved here from another
+    // location by this screen used to keep their old locationid, so a locationid filter missed them.
     $stmt1 = $krfconn->prepare("
         SELECT productid, productname, stockorder_no, roottype, sowinglotno_internal as batchno, 
                MAX(qtypertray) as qtypertray, MIN(sowingdate_internal) as sowingdate, 
@@ -74,11 +76,11 @@ if (empty($projectid)) {
         WHERE polyhouseid = ? AND bed_no = ? 
           AND LOWER(REPLACE(status, ' ', '')) IN ('polyhouse', 'readytosale')
           AND (tedit IS NULL OR tedit = '')
-          AND projectid = ? AND locationid = ?
+          AND projectid = ?
         GROUP BY projectid, productid, stockorder_no, roottype, sowinglotno_internal
     ");
     if ($stmt1) {
-        $stmt1->bind_param("isis", $polyhouseid, $bed_no, $projectid, $locationid);
+        $stmt1->bind_param("isi", $polyhouseid, $bed_no, $projectid);
         $stmt1->execute();
         $res = $stmt1->get_result();
         while ($row = $res->fetch_assoc()) {
@@ -252,7 +254,7 @@ if (empty($projectid)) {
         $checkPlant = $krfconn->prepare("SELECT polyhouseplantid FROM krf_polyhouse_plant_details WHERE CONVERT(barcode USING utf8mb4) = ? AND projectid = ? AND (tedit IS NULL OR tedit = '') LIMIT 1");
         $updatePlant = $krfconn->prepare("
             UPDATE krf_polyhouse_plant_details 
-            SET polyhouseid = ?, bed_no = ?, bed_verify = NOW(), bed_verifyat = NOW(), bed_verifyby = ?
+            SET locationid = IF(? <> '', ?, locationid), polyhouseid = ?, bed_no = ?, bed_verify = NOW(), bed_verifyat = NOW(), bed_verifyby = ?
             ,   qrcode_request =null, qrcode_requestedby =null ,qr_printdate =null, qr_printby =null 
             WHERE CONVERT(barcode USING utf8mb4) = ? AND projectid = ? AND (tedit IS NULL OR tedit = '')
         ");
@@ -298,7 +300,7 @@ if (empty($projectid)) {
             if ($exists) {
                 // Update plant details
                 if ($updatePlant) {
-                    $updatePlant->bind_param("sssss", $target_polyhouseid, $target_bed_no, $loginid, $barcode, $projectid);
+                    $updatePlant->bind_param("sssssss", $target_locationid, $target_locationid, $target_polyhouseid, $target_bed_no, $loginid, $barcode, $projectid);
                     $updatePlant->execute();
                     if ($updatePlant->affected_rows > 0) {
                         $updatedCount++;

@@ -26,6 +26,114 @@ $projectid    = (int)($_SESSION['projectid'] ?? 17);
 if ($projectid <= 0) $projectid = 17;
 
 // -------------------------------------------------------------------------
+// BALANCE RULE (same for Karjee / trader orders and farmer orders)
+//
+//   Balance = Polyhouse plants - (Confirmed allocation + RSO movement + Rejected/Moved)
+//
+//   Polyhouse plants = plants of the batch still in the polyhouse (all tray statuses
+//                      except "Final Dispatch"; dispatched trays have left the batch).
+//   Confirmed alloc. = confirmed allocations still to be dispatched
+//                      (the dispatched part already left with the dispatched trays).
+//   If the plants are not showing yet (no polyhouse trays) or are incomplete
+//   (sowing not finished / trays still in sowing or germination), the order qty is
+//   used in place of the plants (order qty - plants already dispatched; never less
+//   than the plants already showing).
+// -------------------------------------------------------------------------
+if (!function_exists('osp_compute_balance')) {
+    /**
+     * @param array $n order_qty, ph_all, fd_plants, rej, rso, conf_all, conf_disp, incomplete(bool), delivered(bool)
+     * @return array ph_plants, conf_open, base, basis ('plants'|'order_qty'), balance, aprox
+     */
+    function osp_compute_balance(array $n): array
+    {
+        $orderQty = max(0, (int)($n['order_qty'] ?? 0));
+        $phAll    = max(0, (int)($n['ph_all'] ?? 0));
+        $fd       = max(0, (int)($n['fd_plants'] ?? 0));
+        $rej      = max(0, (int)($n['rej'] ?? 0));
+        $rso      = max(0, (int)($n['rso'] ?? 0));
+        $confAll  = max(0, (int)($n['conf_all'] ?? 0));
+        $confDisp = min($confAll, max(0, (int)($n['conf_disp'] ?? 0)));
+
+        $phPlants = max(0, $phAll - $fd);            // still in polyhouse
+        $confOpen = max(0, $confAll - $confDisp);    // still to dispatch
+        // A delivered (dispatched) order never falls back to the order qty: only the plants left count
+        $incomplete = empty($n['delivered']) && (($phAll <= 0) || !empty($n['incomplete']));
+
+        if ($incomplete) {
+            $base  = max(max(0, $orderQty - $fd), $phPlants);
+            $basis = ($base > $phPlants) ? 'order_qty' : 'plants';
+        } else {
+            $base  = $phPlants;
+            $basis = 'plants';
+        }
+
+        return [
+            'ph_plants' => $phPlants,
+            'conf_open' => $confOpen,
+            'base'      => $base,
+            'basis'     => $basis,
+            'balance'   => max(0, $base - ($confOpen + $rso + $rej)),
+            'aprox'     => max(0, $phPlants - ($confOpen + $rso + $rej)),
+        ];
+    }
+}
+
+if (!function_exists('osp_farmer_line_map')) {
+    /**
+     * Farmer order product lines, keyed "psono|productid":
+     *   dispatched = the line is marked Dispatched / FullDispatch in the sales order
+     *   cancelled  = the product was cancelled from the provisional / sales order
+     *                and no active line of the same product is left
+     */
+    function osp_farmer_line_map(mysqli $krfconn): array
+    {
+        $map = [];
+        $add = function ($pso, $pid, $key, $val) use (&$map) {
+            $k = trim((string)$pso) . '|' . (int)$pid;
+            if (!isset($map[$k])) $map[$k] = ['dispatched' => false, 'cancel' => false, 'active' => false];
+            if ($val) $map[$k][$key] = true;
+        };
+
+        $res = $krfconn->query("
+            SELECT psono, product_id,
+                MAX((tedit IS NULL OR tedit = '') AND LOWER(TRIM(COALESCE(status, ''))) IN ('dispatched', 'fulldispatch')) AS disp,
+                MAX(LOWER(TRIM(COALESCE(status, ''))) IN ('cancelled', 'cancel') OR ((tedit IS NULL OR tedit = '') AND COALESCE(quantity, 0) = 0)) AS canc,
+                MAX((tedit IS NULL OR tedit = '') AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'cancel') AND COALESCE(quantity, 0) > 0) AS act
+            FROM krf_sales_order_items
+            WHERE NULLIF(TRIM(psono), '') IS NOT NULL
+            GROUP BY psono, product_id
+        ");
+        if ($res) {
+            while ($r = $res->fetch_assoc()) {
+                $add($r['psono'], $r['product_id'], 'dispatched', (int)$r['disp'] === 1);
+                $add($r['psono'], $r['product_id'], 'cancel', (int)$r['canc'] === 1);
+                $add($r['psono'], $r['product_id'], 'active', (int)$r['act'] === 1);
+            }
+        }
+
+        $res = $krfconn->query("
+            SELECT psono, product_id,
+                MAX(LOWER(TRIM(COALESCE(status, ''))) IN ('cancelled', 'cancel')) AS canc,
+                MAX((tedit IS NULL OR tedit = '') AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'cancel') AND COALESCE(quantity, 0) > 0) AS act
+            FROM krf_provisional_sales_order_items
+            WHERE NULLIF(TRIM(psono), '') IS NOT NULL
+            GROUP BY psono, product_id
+        ");
+        if ($res) {
+            while ($r = $res->fetch_assoc()) {
+                $add($r['psono'], $r['product_id'], 'cancel', (int)$r['canc'] === 1);
+                $add($r['psono'], $r['product_id'], 'active', (int)$r['act'] === 1);
+            }
+        }
+
+        foreach ($map as $k => $v) {
+            $map[$k]['cancelled'] = $v['cancel'] && !$v['active'];
+        }
+        return $map;
+    }
+}
+
+// -------------------------------------------------------------------------
 // AJAX ENDPOINTS FOR OPEN STOCK DATA
 // -------------------------------------------------------------------------
 if (isset($_REQUEST['ajax_action'])) {
@@ -122,7 +230,8 @@ if (isset($_REQUEST['ajax_action'])) {
         }
 
         // A. Primary Query: Production Stock Orders (Active, Non-Dispatched, Non-Cancelled, or All for selected product)
-        $qry = "
+        // $osBaseSelect is reused below for the farmer surplus / cancelled orders.
+        $osBaseSelect = "
             SELECT
                 stk.id AS stksno,
                 stk.projectid,
@@ -143,6 +252,7 @@ if (isset($_REQUEST['ajax_action'])) {
                 COALESCE(cl.is_trader, 0) AS is_trader,
                 COALESCE(cl.client_name, '') AS client_name,
                 COALESCE(c.confirmed_allocated, 0) AS confirmed_allocated,
+                COALESCE(c.confirmed_dispatched, 0) AS confirmed_dispatched,
                 COALESCE(c.unconfirmed_allocated, 0) AS unconfirmed_allocated,
                 COALESCE(soi.soi_dispatchedqty, 0) AS soi_dispatchedqty,
                 COALESCE(soi.soi_status, '') AS soi_status,
@@ -179,12 +289,22 @@ if (isset($_REQUEST['ajax_action'])) {
                     ) AS confirmed_allocated,
                     SUM(
                         CASE
+                            WHEN LOWER(TRIM(COALESCE(confirmstatus, ''))) = 'confirmed'
+                            THEN CASE
+                                     WHEN LOWER(TRIM(COALESCE(status, ''))) IN ('dispatched', 'fulldispatch') THEN COALESCE(consumed_qty, 0)
+                                     ELSE LEAST(COALESCE(consumed_qty, 0), COALESCE(dispatchedqty, 0))
+                                 END
+                            ELSE 0
+                        END
+                    ) AS confirmed_dispatched,
+                    SUM(
+                        CASE
                             WHEN LOWER(TRIM(COALESCE(confirmstatus, ''))) NOT IN ('confirmed', 'cancel', 'cancelled')
                             THEN COALESCE(consumed_qty, 0)
                             ELSE 0
                         END
                     ) AS unconfirmed_allocated
-                FROM krf_productionorder_consumed 
+                FROM krf_productionorder_consumed
                 WHERE LOWER(TRIM(COALESCE(status, ''))) IN ('pending', 'allocated', 'dispatched', 'fulldispatch', 'partialdispatch', 'readytoload', 'readytodispatch', 'loaded')
                   AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'cancel')
                   AND (tedit IS NULL OR tedit = '')
@@ -210,6 +330,8 @@ if (isset($_REQUEST['ajax_action'])) {
             ) AS so ON NULLIF(TRIM(stk.psono), '') IS NOT NULL AND so.psono = stk.psono AND so.projectid = stk.projectid
             LEFT JOIN product_master AS p
                 ON p.ProductID = stk.productid
+        ";
+        $qry = $osBaseSelect . "
             WHERE (stk.projectid = {$projectid} OR '{$projectid}' = '0' OR stk.projectid = '17')
               {$prodWhere}
               {$traderWhereA}
@@ -217,10 +339,13 @@ if (isset($_REQUEST['ajax_action'])) {
             ORDER BY p.ProductName ASC, stk.expected_delivery_date ASC, stk.id ASC
         ";
 
-        $result = $krfconn->query($qry);
-        if ($result) {
+        $addOrderRows = function ($result, string $stockType = '', string $reason = '') use (&$returnarray, &$emittedStockNos) {
+            if (!$result) return;
             while ($row = $result->fetch_assoc()) {
                 $stkNo = trim((string)($row['stockorder_no'] ?? ''));
+                if ($stkNo !== '' && isset($emittedStockNos[$stkNo])) {
+                    continue; // already listed
+                }
                 if ($stkNo !== '') {
                     $emittedStockNos[$stkNo] = true;
                 }
@@ -230,6 +355,7 @@ if (isset($_REQUEST['ajax_action'])) {
                 $row['soi_dispatchedqty'] = (int)($row['soi_dispatchedqty'] ?? 0);
                 $row['ordreadytosaleqty'] = (int)$row['ordreadytosaleqty'];
                 $row['confirmed_allocated'] = (int)$row['confirmed_allocated'];
+                $row['confirmed_dispatched'] = (int)($row['confirmed_dispatched'] ?? 0);
                 $row['unconfirmed_allocated'] = (int)$row['unconfirmed_allocated'];
                 $row['base_availableqty'] = (int)$row['base_availableqty'];
                 $row['availableqty'] = (int)$row['availableqty'];
@@ -238,301 +364,79 @@ if (isset($_REQUEST['ajax_action'])) {
                 if (empty($row['client_name']) && $row['clientid'] === 'C00001') {
                     $row['client_name'] = 'Karjee Farms';
                 }
+                if ($stockType !== '') {
+                    $row['stock_type'] = $stockType;
+                }
+                $row['reason'] = $reason;
                 $returnarray[] = $row;
             }
-        }
+        };
 
-        // B. Client Production Order Surplus Stock (Post-Dispatch for Non-Trader Clients - only if not "Only Trader")
+        $addOrderRows($krfconn->query($qry));
+
+        // B + C. Farmer orders whose own product line was dispatched ("Surplus After Dispatched")
+        //        or cancelled from the provisional / sales order ("Surplus due to Client Order Cancelled").
+        //        The line is matched on the farmer's own psono + productid. Orders not already listed
+        //        above (e.g. production order status remove / dispatched) are fetched with the same
+        //        query, so they get the same balance rule. (Only if not "Only Trader".)
+        $farmerLineMap = osp_farmer_line_map($krfconn);
         if ($filterTrader !== 'trader') {
-            $surplusCandWhere = ($filterProduct !== 'all' && (int)$filterProduct > 0)
+            $extraProdWhere = ($filterProduct !== 'all' && (int)$filterProduct > 0)
                 ? " AND stk.productid = " . (int)$filterProduct
                 : "";
 
-            $surplusCandQry = "
-                SELECT DISTINCT stk.stockorder_no
+            $candRes = $krfconn->query("
+                SELECT stk.stockorder_no, stk.psono, stk.productid, stk.workingstatus, stk.quantity, stk.dispatchqty,
+                       COALESCE(so.so_status, '') AS so_status
                 FROM krf_production_stockorder stk
-                LEFT JOIN krf_client_master cl 
+                LEFT JOIN krf_client_master cl
                     ON cl.projectid = stk.projectid AND cl.client_id = stk.clientid
-                LEFT JOIN krf_sales_order so 
-                    ON so.psono = stk.psono AND so.projectid = stk.projectid
-                LEFT JOIN krf_sales_order_items soi
-                    ON soi.stockorder_no = stk.stockorder_no
+                LEFT JOIN (
+                    SELECT psono, projectid, MAX(status) AS so_status
+                    FROM krf_sales_order
+                    WHERE NULLIF(TRIM(psono), '') IS NOT NULL
+                    GROUP BY psono, projectid
+                ) so ON so.psono = stk.psono AND so.projectid = stk.projectid
                 WHERE (stk.projectid = {$projectid} OR '{$projectid}' = '0' OR stk.projectid = '17')
-                  {$surplusCandWhere}
+                  {$extraProdWhere}
                   AND stk.clientid != 'C00001'
                   AND COALESCE(cl.is_trader, 0) != 1
-                  AND stk.quantity > 0
-                  AND (
-                      LOWER(TRIM(COALESCE(stk.workingstatus, ''))) = 'final dispatch'
-                      OR (stk.dispatchqty > 0 AND stk.dispatchqty >= stk.quantity)
-                      OR LOWER(TRIM(COALESCE(soi.status, ''))) IN ('fulldispatch', 'fulldispatched')
-                      OR (soi.dispatchedqty > 0 AND soi.dispatchedqty >= soi.quantity)
-                      OR LOWER(REPLACE(TRIM(COALESCE(so.status, '')), ' ', '')) IN ('fulldispatch', 'fulldispatched')
-                  )
-            ";
-            $surplusCandRes = $krfconn->query($surplusCandQry);
-            $surplusCandList = [];
-            if ($surplusCandRes) {
-                while ($cRow = $surplusCandRes->fetch_assoc()) {
-                    $cStk = trim((string)$cRow['stockorder_no']);
-                    if ($cStk !== '' && !isset($emittedStockNos[$cStk])) {
-                        $surplusCandList[] = "'" . $krfconn->real_escape_string($cStk) . "'";
-                    }
-                }
-            }
-
-            if (!empty($surplusCandList)) {
-                $candIn = implode(',', array_unique($surplusCandList));
-                $surplusQry = "
-                    SELECT
-                        stk.id AS stksno,
-                        stk.projectid,
-                        stk.clientid,
-                        stk.productid,
-                        stk.sowinglocationid,
-                        p.ProductName AS productname,
-                        stk.stockorder_no,
-                        stk.psono,
-                        DATE_FORMAT(stk.expected_delivery_date, '%d-%m-%Y') AS displaydate,
-                        stk.expected_delivery_date,
-                        stk.sowingstatus,
-                        stk.workingstatus,
-                        COALESCE(cl.is_trader, 0) AS is_trader,
-                        cl.client_name,
-                        COALESCE(ph.physical_readytosale_qty, 0) AS total_readytosale_qty,
-                        0 AS readytosale_qty,
-                        COALESCE(ph.physical_readytosale_qty, 0) AS stkqty,
-                        0 AS ordreadytosaleqty,
-                        COALESCE(c.confirmed_allocated, 0) AS confirmed_allocated,
-                        COALESCE(c.unconfirmed_allocated, 0) AS unconfirmed_allocated,
-                        (COALESCE(ph.physical_readytosale_qty, 0) - COALESCE(c.confirmed_allocated, 0)) AS base_availableqty,
-                        (COALESCE(ph.physical_readytosale_qty, 0) - COALESCE(c.confirmed_allocated, 0)) AS availableqty,
-                        'client_surplus' AS stock_type,
-                        'Surplus After Dispatched' AS reason
-                    FROM krf_production_stockorder AS stk
-                    LEFT JOIN krf_sales_order AS so
-                        ON so.psono = stk.psono AND so.projectid = stk.projectid
-                    INNER JOIN (
-                        SELECT
-                            stockorder_no,
-                            psono,
-                            SUM(GREATEST(0, COALESCE(NULLIF(CAST(qtypertray AS SIGNED), 0), 126) - COALESCE(failurecount, 0))) AS physical_readytosale_qty
-                        FROM krf_polyhouse_plant_details
-                        WHERE stockorder_no IN ({$candIn})
-                          AND LOWER(REPLACE(TRIM(COALESCE(status, '')), ' ', '')) = 'readytosale'
-                        GROUP BY stockorder_no, psono
-                        HAVING physical_readytosale_qty > 0
-                    ) AS ph
-                        ON ph.stockorder_no = stk.stockorder_no
-                    LEFT JOIN (
-                        SELECT
-                            c.stockorderno,
-                            SUM(CASE WHEN LOWER(TRIM(COALESCE(c.confirmstatus, ''))) = 'confirmed' THEN COALESCE(c.consumed_qty, 0) ELSE 0 END) AS confirmed_allocated,
-                            SUM(CASE WHEN LOWER(TRIM(COALESCE(c.confirmstatus, ''))) NOT IN ('confirmed', 'cancel', 'cancelled') THEN COALESCE(consumed_qty, 0) ELSE 0 END) AS unconfirmed_allocated
-                        FROM krf_productionorder_consumed c
-                        JOIN krf_production_stockorder s ON s.stockorder_no = c.stockorderno
-                        WHERE c.stockorderno IN ({$candIn})
-                          AND (c.psono != s.psono OR s.psono IS NULL OR s.psono = '')
-                          AND LOWER(TRIM(COALESCE(c.status, ''))) IN ('pending', 'allocated', 'dispatched', 'fulldispatch', 'partialdispatch', 'readytoload', 'readytodispatch', 'loaded')
-                          AND LOWER(TRIM(COALESCE(c.status, ''))) NOT IN ('cancelled', 'cancel')
-                          AND (c.tedit IS NULL OR c.tedit = '')
-                        GROUP BY c.stockorderno
-                    ) AS c
-                        ON c.stockorderno = stk.stockorder_no
-                    LEFT JOIN product_master AS p ON p.ProductID = stk.productid
-                    LEFT JOIN krf_client_master AS cl ON cl.projectid = stk.projectid AND cl.client_id = stk.clientid
-                    WHERE stk.stockorder_no IN ({$candIn})
-                    HAVING availableqty > 0
-                    ORDER BY p.ProductName ASC, stk.expected_delivery_date ASC
-                ";
-                $surplusResult = $krfconn->query($surplusQry);
-                if ($surplusResult) {
-                    while ($sRow = $surplusResult->fetch_assoc()) {
-                        $sStk = trim((string)($sRow['stockorder_no'] ?? ''));
-                        if ($sStk !== '' && isset($emittedStockNos[$sStk])) {
-                            continue; // Prevent duplicate
-                        }
-                        if ($sStk !== '') {
-                            $emittedStockNos[$sStk] = true;
-                        }
-                        $sRow['stksno'] = (int)$sRow['stksno'];
-                        $sRow['stkqty'] = (int)$sRow['stkqty'];
-                        $sRow['ordreadytosaleqty'] = 0;
-                        $sRow['confirmed_allocated'] = (int)$sRow['confirmed_allocated'];
-                        $sRow['unconfirmed_allocated'] = (int)$sRow['unconfirmed_allocated'];
-                        $sRow['base_availableqty'] = (int)$sRow['base_availableqty'];
-                        $sRow['availableqty'] = (int)$sRow['availableqty'];
-                        $sRow['is_trader'] = (int)$sRow['is_trader'];
-                        $returnarray[] = $sRow;
-                    }
-                }
-            }
-
-            // C. Cancelled Order Items from Provisional / Final Sales Order where Sowing Started (only if not "Only Trader")
-            $canProdWhereP = ($filterProduct !== 'all' && (int)$filterProduct > 0)
-                ? " AND product_id = " . (int)$filterProduct
-                : "";
-            $canProdWhereS = ($filterProduct !== 'all' && (int)$filterProduct > 0)
-                ? " AND product_id = " . (int)$filterProduct
-                : "";
-
-            $cItemsQry = "
-                SELECT DISTINCT c.stockorder_no, c.psono, c.product_id, c.product_name
-                FROM (
-                    SELECT stockorder_no, psono, product_id, product_name
-                    FROM krf_sales_order_items
-                    WHERE (LOWER(TRIM(status)) IN ('cancelled', 'cancel') OR quantity = 0)
-                      AND stockorder_no != '' {$canProdWhereS}
-                    UNION
-                    SELECT stockorder_no, psono, product_id, product_name
-                    FROM krf_provisional_sales_order_items
-                    WHERE LOWER(TRIM(status)) IN ('cancelled', 'cancel')
-                      AND stockorder_no != '' {$canProdWhereP}
-                ) c
-                INNER JOIN (
-                    SELECT DISTINCT stockorder_no 
-                    FROM krf_polyhouse_sowingplant_details 
-                    WHERE stockorder_no != ''
-                ) sp ON sp.stockorder_no = c.stockorder_no
-            ";
-            $cRes = $krfconn->query($cItemsQry);
-            $candItems = [];
-            $candStocks = [];
-            if ($cRes) {
-                while ($r = $cRes->fetch_assoc()) {
-                    $stk = trim($r['stockorder_no']);
-                    if (empty($stk) || isset($emittedStockNos[$stk])) {
-                        continue; // Skip if already included in Open Stock
-                    }
-                    $candItems[$stk] = $r;
-                    $candStocks[] = "'" . $krfconn->real_escape_string($stk) . "'";
-                }
-            }
-
-            if (!empty($candStocks)) {
-                $candIn = implode(',', array_unique($candStocks));
-
-                // Batch 1: Physical plants in polyhouse
-                $pltMap = [];
-                $pltRes = $krfconn->query("
-                    SELECT stockorder_no, SUM(GREATEST(0, COALESCE(NULLIF(CAST(qtypertray AS SIGNED), 0), 126) - COALESCE(failurecount, 0))) as phys_qty
-                    FROM krf_polyhouse_plant_details
-                    WHERE stockorder_no IN ({$candIn})
-                      AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('tray dead', 'dead', 'removed')
-                    GROUP BY stockorder_no
-                ");
-                if ($pltRes) {
-                    while ($pr = $pltRes->fetch_assoc()) {
-                        $pltMap[trim($pr['stockorder_no'])] = (int)$pr['phys_qty'];
-                    }
-                }
-
-                // Batch 2: Sowing plants fallback if not yet moved to polyhouse
-                $sowMap = [];
-                $sowRes = $krfconn->query("
-                    SELECT stockorder_no, SUM(CASE WHEN LOWER(TRIM(COALESCE(status, ''))) NOT IN ('dead', 'removed') THEN CAST(totalsowingqty AS UNSIGNED) ELSE 0 END) as sow_qty
-                    FROM krf_polyhouse_sowingplant_details
-                    WHERE stockorder_no IN ({$candIn})
-                    GROUP BY stockorder_no
-                ");
-                if ($sowRes) {
-                    while ($sr = $sowRes->fetch_assoc()) {
-                        $sowMap[trim($sr['stockorder_no'])] = (int)$sr['sow_qty'];
-                    }
-                }
-
-                // Batch 3: Allocations in krf_productionorder_consumed
-                $allocMap = [];
-                $allocRes = $krfconn->query("
-                    SELECT stockorderno,
-                        SUM(CASE WHEN LOWER(TRIM(COALESCE(confirmstatus, ''))) = 'confirmed' THEN COALESCE(consumed_qty, 0) ELSE 0 END) AS conf_alloc,
-                        SUM(CASE WHEN LOWER(TRIM(COALESCE(confirmstatus, ''))) NOT IN ('confirmed', 'cancel', 'cancelled') THEN COALESCE(consumed_qty, 0) ELSE 0 END) AS unconf_alloc
-                    FROM krf_productionorder_consumed
-                    WHERE stockorderno IN ({$candIn})
-                      AND LOWER(TRIM(COALESCE(status, ''))) IN ('pending', 'allocated', 'dispatched', 'fulldispatch', 'partialdispatch', 'readytoload', 'readytodispatch', 'loaded')
-                      AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'cancel')
-                      AND (tedit IS NULL OR tedit = '')
-                    GROUP BY stockorderno
-                ");
-                if ($allocRes) {
-                    while ($ar = $allocRes->fetch_assoc()) {
-                        $allocMap[trim($ar['stockorderno'])] = [
-                            'conf' => (int)$ar['conf_alloc'],
-                            'unconf' => (int)$ar['unconf_alloc']
-                        ];
-                    }
-                }
-
-                // Batch 4: Metadata from krf_production_stockorder & client master
-                $metaMap = [];
-                $metaRes = $krfconn->query("
-                    SELECT stk.id as stksno, stk.stockorder_no, stk.expected_delivery_date, stk.sowinglocationid, stk.clientid, cl.client_name, cl.is_trader, stk.sowingstatus, stk.workingstatus
-                    FROM krf_production_stockorder stk
-                    LEFT JOIN krf_client_master cl ON cl.projectid = stk.projectid AND cl.client_id = stk.clientid
-                    WHERE stk.stockorder_no IN ({$candIn})
-                ");
-                if ($metaRes) {
-                    while ($mr = $metaRes->fetch_assoc()) {
-                        $metaMap[trim($mr['stockorder_no'])] = $mr;
-                    }
-                }
-
-                foreach ($candItems as $stkNo => $item) {
-                    if (isset($emittedStockNos[$stkNo])) {
+                  AND NULLIF(TRIM(stk.psono), '') IS NOT NULL
+            ");
+            $surplusCand = [];
+            $cancelCand = [];
+            if ($candRes) {
+                while ($cr = $candRes->fetch_assoc()) {
+                    $cStk = trim((string)$cr['stockorder_no']);
+                    if ($cStk === '' || isset($emittedStockNos[$cStk])) continue;
+                    $line = $farmerLineMap[trim((string)$cr['psono']) . '|' . (int)$cr['productid']] ?? null;
+                    $esc = "'" . $krfconn->real_escape_string($cStk) . "'";
+                    if ($line && $line['cancelled']) {
+                        $cancelCand[$cStk] = $esc;
                         continue;
                     }
-                    $availPlants = $pltMap[$stkNo] ?? 0;
-                    if ($availPlants <= 0) {
-                        $availPlants = $sowMap[$stkNo] ?? 0;
+                    $soSt = strtolower(str_replace(' ', '', trim((string)$cr['so_status'])));
+                    if (($line && $line['dispatched'])
+                        || strtolower(trim((string)$cr['workingstatus'])) === 'final dispatch'
+                        || ((int)$cr['dispatchqty'] > 0 && (int)$cr['dispatchqty'] >= (int)$cr['quantity'])
+                        || in_array($soSt, ['fulldispatch', 'fulldispatched'], true)) {
+                        $surplusCand[$cStk] = $esc;
                     }
-                    if ($availPlants <= 0) continue;
-
-                    $confAlloc = $allocMap[$stkNo]['conf'] ?? 0;
-                    $unconfAlloc = $allocMap[$stkNo]['unconf'] ?? 0;
-                    $netAvail = $availPlants - $confAlloc;
-                    if ($netAvail <= 0) continue;
-
-                    $meta = $metaMap[$stkNo] ?? [];
-                    $cid = trim((string)($meta['clientid'] ?? ''));
-                    if ($cid === 'C00001' || isset($emittedStockNos[$stkNo])) {
-                        continue; // Skip Karjee Farm internal stock or already present orders
-                    }
-                    $clientName = trim($meta['client_name'] ?? '');
-                    if (empty($clientName) && !empty($meta['clientid'])) {
-                        $clientName = $meta['clientid'];
-                    }
-
-                    $pId = (int)($item['product_id'] ?? 0);
-                    $pso = trim($item['psono'] ?? '');
-
-                    $returnarray[] = [
-                        'stksno' => (int)($meta['stksno'] ?? 0),
-                        'projectid' => $projectid,
-                        'clientid' => $meta['clientid'] ?? '',
-                        'productid' => $pId,
-                        'sowinglocationid' => $meta['sowinglocationid'] ?? '',
-                        'productname' => $item['product_name'] ?? '',
-                        'stockorder_no' => $stkNo,
-                        'psono' => $pso,
-                        'displaydate' => !empty($meta['expected_delivery_date']) ? date('d-m-Y', strtotime($meta['expected_delivery_date'])) : '',
-                        'expected_delivery_date' => $meta['expected_delivery_date'] ?? '',
-                        'stkqty' => $availPlants,
-                        'ordreadytosaleqty' => 0,
-                        'is_trader' => (int)($meta['is_trader'] ?? 0),
-                        'confirmed_allocated' => $confAlloc,
-                        'unconfirmed_allocated' => $unconfAlloc,
-                        'base_availableqty' => $netAvail,
-                        'total_readytosale_qty' => $availPlants,
-                        'readytosale_qty' => 0,
-                        'availableqty' => $netAvail,
-                        'stock_type' => 'cancelled_order_stock',
-                        'reason' => 'Surplus due to Client Order Cancelled',
-                        'client_name' => $clientName,
-                        'sowingstatus' => $meta['sowingstatus'] ?? '',
-                        'workingstatus' => $meta['workingstatus'] ?? ''
-                    ];
-                    $emittedStockNos[$stkNo] = true;
                 }
+            }
+            if (!empty($cancelCand)) {
+                $addOrderRows(
+                    $krfconn->query($osBaseSelect . " WHERE stk.stockorder_no IN (" . implode(',', $cancelCand) . ")"),
+                    'cancelled_order_stock',
+                    'Surplus due to Client Order Cancelled'
+                );
+            }
+            if (!empty($surplusCand)) {
+                $addOrderRows(
+                    $krfconn->query($osBaseSelect . " WHERE stk.stockorder_no IN (" . implode(',', $surplusCand) . ")"),
+                    'client_surplus',
+                    'Surplus After Dispatched'
+                );
             }
         }
 
@@ -576,6 +480,7 @@ if (isset($_REQUEST['ajax_action'])) {
 
         $plantStats = [];
         $orderLocMap = [];
+        $pendingSowMap = [];
         if (!empty($stockOrderNos)) {
             $soList = implode(',', array_unique($stockOrderNos));
 
@@ -614,6 +519,9 @@ if (isset($_REQUEST['ajax_action'])) {
                         'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting', 
                         'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale'
                     ) THEN 1 ELSE 0 END) AS rejected_moved_trays,
+                    SUM(CASE WHEN LOWER(TRIM(COALESCE(status, ''))) = 'final dispatch'
+                        THEN GREATEST(0, COALESCE(CAST(qtypertray AS SIGNED), 126) - COALESCE(failurecount, 0)) ELSE 0 END) AS fd_plants,
+                    SUM(CASE WHEN LOWER(TRIM(COALESCE(status, ''))) = 'final dispatch' THEN 1 ELSE 0 END) AS fd_trays,
                     SUM(COALESCE(CAST(dispatchqty AS SIGNED), 0)) AS total_disp_qty
                 FROM krf_polyhouse_plant_details
                 WHERE (projectid = {$projectid} OR '{$projectid}' = '0' OR projectid = '17')
@@ -630,12 +538,16 @@ if (isset($_REQUEST['ajax_action'])) {
                         'total_trays'           => (int)$spRow['total_trays'],
                         'rejected_moved_plants' => (int)$spRow['rejected_moved_plants'],
                         'rejected_moved_trays'  => (int)$spRow['rejected_moved_trays'],
+                        'fd_plants'             => (int)$spRow['fd_plants'],
+                        'fd_trays'              => (int)$spRow['fd_trays'],
                         'total_disp_qty'        => (int)$spRow['total_disp_qty']
                     ];
                 }
             }
 
             // 2. Active Polyhouse Beds & Locations for LOCATION / POLYHOUSE column
+            //    Only trays still in the polyhouse: dispatched trays and Rej. / Moved trays
+            //    (open sale, removed, tray dead...) are shown apart, from $phSummaryMap.
             $plSql = "
                 SELECT
                     stockorder_no,
@@ -647,7 +559,11 @@ if (isset($_REQUEST['ajax_action'])) {
                 WHERE (projectid = {$projectid} OR '{$projectid}' = '0' OR projectid = '17')
                   AND stockorder_no IN ({$soList})
                   AND (tedit IS NULL OR tedit = '')
-                  AND LOWER(TRIM(status)) NOT IN ('removed', 'cancelled')
+                  AND LOWER(TRIM(COALESCE(status, ''))) NOT IN (
+                      'cancelled', 'final dispatch',
+                      'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting',
+                      'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale'
+                  )
                 GROUP BY stockorder_no, locationid, polyhouseid
             ";
             $plRes = $krfconn->query($plSql);
@@ -728,6 +644,35 @@ if (isset($_REQUEST['ajax_action'])) {
                     }
                 }
             }
+
+            // C. Trays still waiting in sowing / germination (not yet in polyhouse) = plants incomplete
+            $pendingSowMap = [];
+            $pendRes = $krfconn->query("
+                SELECT stockorder_no, COUNT(*) AS trays
+                FROM krf_polyhouse_sowingplant_details
+                WHERE stockorder_no IN ({$soList})
+                  AND status IN ('Sowing', 'Tray Received At Germination', 'Tray Allocated To Polyhouse')
+                GROUP BY stockorder_no
+            ");
+            if ($pendRes) {
+                while ($pr = $pendRes->fetch_assoc()) {
+                    $pendingSowMap[trim((string)$pr['stockorder_no'])] = (int)$pr['trays'];
+                }
+            }
+            $pendRes = $krfconn->query("
+                SELECT stockorderno AS stockorder_no, SUM(COALESCE(traycountinbox, 0)) AS trays
+                FROM krf_polyhouse_germinated_boxes
+                WHERE stockorderno IN ({$soList})
+                  AND status IN ('Allocated', 'ReceivedAfterSowing')
+                  AND (tedit IS NULL OR tedit = '')
+                GROUP BY stockorderno
+            ");
+            if ($pendRes) {
+                while ($pr = $pendRes->fetch_assoc()) {
+                    $k = trim((string)$pr['stockorder_no']);
+                    $pendingSowMap[$k] = ($pendingSowMap[$k] ?? 0) + (int)$pr['trays'];
+                }
+            }
         }
 
         // ==========================================
@@ -755,11 +700,14 @@ if (isset($_REQUEST['ajax_action'])) {
                 FROM krf_polyhouse_plant_details
                 WHERE (projectid = {$projectid} OR '{$projectid}' = '0' OR projectid = '17')
                   AND stockorder_no IN ({$rsoListStr})
+                  AND (tedit IS NULL OR tedit = '')
                   AND LOWER(TRIM(status)) NOT IN ('polyhouse', 'readytosale')
                   AND LOWER(TRIM(COALESCE(status, ''))) NOT IN (
-                      'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting', 
+                      'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting',
                       'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale'
                   )
+                  -- dispatched trays are not in Polyhouse plants; allocated / loaded trays sit in Conf. Alloc
+                  AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('final dispatch', 'allocated', 'loaded')
                   AND (dispd_agst_psono IS NULL OR TRIM(dispd_agst_psono) = '')
                   AND movementremark IS NOT NULL AND TRIM(movementremark) <> ''
                 GROUP BY stockorder_no
@@ -772,47 +720,74 @@ if (isset($_REQUEST['ajax_action'])) {
             }
         }
 
-        // Map farmer orders whose client order was fulfilled / consumed / delivered with another production order
+        // Farmer orders supplied from another production order (label only, no effect on Balance):
+        //  - "Delivered with order no X": the farmer's product was (partly) dispatched from batch X
+        //  - "Allocated to order no X":   no allocation left on the farmer's own batch, the farmer waits on batch X
+        //  An open allocation on another batch while the farmer was dispatched / is allocated on its own
+        //  batch gets no label (e.g. KFP1921: dispatched from itself, a stale 2,000 left on an RSO batch).
+        //  Archived (tedit) and cancelled allocation rows are ignored.
         $fulfilledOtherMap = [];
-        $farmerPsonos = [];
+        $farmerLines = [];   // "psono|productid" => own stockorder_no
         foreach ($returnarray as $r) {
             $cid = $r['clientid'] ?? '';
             $pso = trim($r['psono'] ?? '');
             $isTr = ((int)($r['is_trader'] ?? 0) === 1 || $cid === 'C00001');
             if (!$isTr && !empty($pso)) {
-                $farmerPsonos[$pso] = [
-                    'stockorder_no' => trim($r['stockorder_no'] ?? ''),
-                    'product_id'    => (int)($r['productid'] ?? 0)
-                ];
+                $farmerLines[$pso . '|' . (int)($r['productid'] ?? 0)] = trim($r['stockorder_no'] ?? '');
             }
         }
 
-        if (!empty($farmerPsonos)) {
-            $psoInList = "'" . implode("','", array_map(function($p) use ($krfconn) { return $krfconn->real_escape_string($p); }, array_keys($farmerPsonos))) . "'";
+        if (!empty($farmerLines)) {
+            $psoKeys = [];
+            foreach (array_keys($farmerLines) as $lk) {
+                $psoKeys[substr($lk, 0, strrpos($lk, '|'))] = true;
+            }
+            $psoInList = "'" . implode("','", array_map(function($p) use ($krfconn) { return $krfconn->real_escape_string($p); }, array_keys($psoKeys))) . "'";
             $fRes = $krfconn->query("
-                SELECT pc.psono, pc.stockorderno, pc.product_id, pc.consumed_qty, pc.confirmstatus, pc.status
+                SELECT pc.psono, pc.stockorderno, pc.product_id, pc.consumed_qty, pc.dispatchedqty, pc.status
                 FROM krf_productionorder_consumed pc
                 WHERE pc.psono IN ({$psoInList})
                   AND LOWER(TRIM(COALESCE(pc.status, ''))) IN ('pending', 'allocated', 'dispatched', 'fulldispatch', 'partialdispatch', 'readytoload', 'readytodispatch', 'loaded')
-                  AND LOWER(TRIM(COALESCE(pc.status, ''))) NOT IN ('cancelled', 'cancel')
+                  AND LOWER(TRIM(COALESCE(pc.confirmstatus, ''))) NOT IN ('cancelled', 'cancel')
+                  AND (pc.tedit IS NULL OR pc.tedit = '')
                 ORDER BY CASE WHEN pc.stockorderno LIKE 'KFP%' THEN 1 ELSE 2 END, pc.id ASC
             ");
+            $byLine = [];
             if ($fRes) {
                 while ($fr = $fRes->fetch_assoc()) {
-                    $p = trim($fr['psono']);
-                    $origStock = $farmerPsonos[$p]['stockorder_no'] ?? '';
-                    $origProd  = $farmerPsonos[$p]['product_id'] ?? 0;
-                    if ($origStock !== '' && $origStock !== trim($fr['stockorderno']) && (int)$fr['product_id'] === $origProd) {
-                        $stkCandidate = trim($fr['stockorderno']);
-                        if (!isset($fulfilledOtherMap[$origStock]) || strpos($stkCandidate, 'KFP') === 0) {
-                            $fulfilledOtherMap[$origStock] = [
-                                'fulfilled_by' => $stkCandidate,
-                                'consumed_qty' => (float)$fr['consumed_qty'],
-                                'status'       => trim($fr['status'])
-                            ];
-                        }
+                    $lk = trim($fr['psono']) . '|' . (int)$fr['product_id'];
+                    if (!isset($farmerLines[$lk])) continue;
+                    $own = $farmerLines[$lk];
+                    $stk = trim($fr['stockorderno']);
+                    $st  = strtolower(trim((string)$fr['status']));
+                    $isDisp = in_array($st, ['dispatched', 'fulldispatch', 'partialdispatch'], true) || (int)$fr['dispatchedqty'] > 0;
+                    if (!isset($byLine[$lk])) $byLine[$lk] = ['own' => false, 'disp' => null, 'open' => null];
+                    if ($stk === $own) {
+                        $byLine[$lk]['own'] = true;
+                    } elseif ($isDisp) {
+                        if ($byLine[$lk]['disp'] === null) $byLine[$lk]['disp'] = ['stk' => $stk, 'qty' => (float)$fr['consumed_qty'], 'status' => trim($fr['status'])];
+                    } else {
+                        if ($byLine[$lk]['open'] === null) $byLine[$lk]['open'] = ['stk' => $stk, 'qty' => (float)$fr['consumed_qty'], 'status' => trim($fr['status'])];
                     }
                 }
+            }
+            foreach ($byLine as $lk => $v) {
+                $own = $farmerLines[$lk];
+                if ($v['disp'] !== null) {
+                    $pick = $v['disp'];
+                    $text = 'Delivered with';
+                } elseif (!$v['own'] && $v['open'] !== null) {
+                    $pick = $v['open'];
+                    $text = 'Allocated to';
+                } else {
+                    continue;
+                }
+                $fulfilledOtherMap[$own] = [
+                    'fulfilled_by' => $pick['stk'],
+                    'consumed_qty' => $pick['qty'],
+                    'status'       => $pick['status'],
+                    'text'         => $text
+                ];
             }
         }
 
@@ -850,44 +825,119 @@ if (isset($_REQUEST['ajax_action'])) {
             $rItem['sowing_plants'] = $sowCavityVal;
 
             $orderQty = (int)($rItem['stkqty'] ?? 0);
-            $confAlloc = (int)($rItem['confirmed_allocated'] ?? 0);
+            $confAllAlloc = (int)($rItem['confirmed_allocated'] ?? 0);
+            $confDispAlloc = (int)($rItem['confirmed_dispatched'] ?? 0);
             $isTrader = ((int)($rItem['is_trader'] ?? 0) === 1 || ($rItem['clientid'] ?? '') === 'C00001');
+            $fdPlants = $sumInfo ? (int)($sumInfo['fd_plants'] ?? 0) : 0;
+            $fdTrays = $sumInfo ? (int)($sumInfo['fd_trays'] ?? 0) : 0;
 
+            // Farmer's own product line (psono + productid): cancelled / dispatched?
+            $farmerLine = (!$isTrader && trim((string)($rItem['psono'] ?? '')) !== '')
+                ? ($farmerLineMap[trim((string)$rItem['psono']) . '|' . (int)($rItem['productid'] ?? 0)] ?? null)
+                : null;
+            $isClientCancelled = $farmerLine ? (bool)$farmerLine['cancelled'] : false;
+            $isLineDispatched = $farmerLine ? (bool)$farmerLine['dispatched'] : false;
+
+            // "Delivered with / Allocated to order no X" is shown as information only; the allocations on
+            // this batch are still subtracted. The working status is kept as it is (delivery check uses it).
             $isDeliveredWithOther = isset($fulfilledOtherMap[$so]);
             $rItem['is_delivered_with_other'] = $isDeliveredWithOther;
             $rItem['fulfilled_by_stockorder'] = $isDeliveredWithOther ? $fulfilledOtherMap[$so]['fulfilled_by'] : '';
+            $rItem['fulfilled_by_text']       = $isDeliveredWithOther ? $fulfilledOtherMap[$so]['text'] : '';
             $rItem['is_free_to_allocate']     = $isDeliveredWithOther;
 
-            if ($isDeliveredWithOther) {
-                // Client order was fulfilled with other production order -> this production order is free to allocate to other!
-                $confAlloc = 0;
-                $rItem['confirmed_allocated'] = 0;
-                $rItem['workingstatus'] = 'Delivered with other order';
-            }
-
             if (!$isTrader && $orderQty == 0) {
-                $orderQty = $confAlloc;
+                $orderQty = $confAllAlloc;
                 $rItem['stkqty'] = $orderQty;
             }
 
-            // Aprox Physical Stock formula: PH. PLANTS - (REJ. / MOVED + CONF. ALLOC + RSO-MOVEMENT)
-            $aproxPhys = max(0, $totPhPlantsVal - ($rejMvQty + $confAlloc + $rsoMvQty));
-            $rItem['aprox_physical_stock'] = $aproxPhys;
+            // Plants incomplete: sowing not finished, or trays still in sowing / germination
+            $sowStatLower = strtolower(trim((string)($rItem['sowingstatus'] ?? '')));
+            $pendingTrays = (int)($pendingSowMap[$so] ?? 0);
+            $isIncomplete = $pendingTrays > 0 || in_array($sowStatLower, ['pending', 'start'], true);
 
-            // Balance calculation:
-            if ($isTrader) {
-                $bal = max(0, $orderQty - ($confAlloc + $rsoMvQty + $rejMvQty));
-            } else {
-                // For client order with surplus in polyhouse: available balance for open stock is the surplus plants!
-                if ($totPhPlantsVal > 0) {
-                    $bal = $aproxPhys;
+            $sowingStarted = $totPhPlantsVal > 0 || $sowTraysVal > 0 || $pendingTrays > 0
+                || in_array($sowStatLower, ['start', 'sowed', 'done'], true);
+
+            // Delivery Status Determination
+            $orderStat = strtolower(trim((string)($rItem['order_status'] ?? $rItem['status'] ?? '')));
+            $workStatLower = strtolower(trim((string)($rItem['workingstatus'] ?? '')));
+            $soiStatLower = strtolower(trim((string)($rItem['soi_status'] ?? '')));
+            $soStatLower = strtolower(trim((string)($rItem['so_status'] ?? '')));
+            $stkDisp = (int)($rItem['dispatchqty'] ?? 0);
+            $soiDisp = (int)($rItem['soi_dispatchedqty'] ?? 0);
+            $totDisp = max($stkDisp, $soiDisp, $phDispQty);
+
+            $deliveryStatus = 'Not Delivered';
+            $isDelivered = false;
+
+            if ($isClientCancelled) {
+                // Rule 2: product cancelled from the farmer's provisional / sales order -> open stock to sale
+                $deliveryStatus = $sowingStarted ? 'Client Order Cancelled' : 'Cancelled';
+            } elseif (in_array($orderStat, ['cancelled', 'cancel', 'remove', 'removed']) || in_array($workStatLower, ['cancelled', 'cancel', 'remove', 'removed'])) {
+                $deliveryStatus = 'Cancelled';
+            } elseif ($workStatLower === 'final dispatch') {
+                $deliveryStatus = 'Delivered';
+                $isDelivered = true;
+            } elseif ($isTrader) {
+                if ($orderQty > 0 && $stkDisp >= $orderQty) {
+                    $deliveryStatus = 'Delivered';
+                    $isDelivered = true;
+                } elseif ($totDisp > 0) {
+                    $deliveryStatus = 'Partial Delivered';
+                } elseif ($totPhPlantsVal > 0) {
+                    $deliveryStatus = 'In Polyhouse';
+                } elseif ($sowTraysVal > 0) {
+                    $deliveryStatus = 'In Sowing';
                 } else {
-                    // For client order pending sowing or not yet placed in polyhouse beds, no surplus balance available for open sale
-                    $bal = 0;
+                    $deliveryStatus = 'Pending Sowing';
+                }
+            } else {
+                // Farmer order (own product line marked dispatched = delivered)
+                if (($orderQty > 0 && $totDisp >= $orderQty) || $isLineDispatched || in_array($soiStatLower, ['fulldispatch', 'fulldispatched']) || in_array($soStatLower, ['fulldispatch', 'fulldispatched'])) {
+                    $deliveryStatus = 'Delivered';
+                    $isDelivered = true;
+                } elseif ($totDisp > 0) {
+                    $deliveryStatus = 'Partial Delivered';
+                } elseif ($totPhPlantsVal > 0) {
+                    $deliveryStatus = 'In Polyhouse';
+                } elseif ($sowTraysVal > 0) {
+                    $deliveryStatus = 'In Sowing';
+                } else {
+                    $deliveryStatus = 'Pending Sowing';
                 }
             }
-            $rItem['base_availableqty'] = $bal;
-            $rItem['availableqty'] = $bal;
+
+            $calc = osp_compute_balance([
+                'order_qty'  => $orderQty,
+                'ph_all'     => $totPhPlantsVal,
+                'fd_plants'  => $fdPlants,
+                'rej'        => $rejMvQty,
+                'rso'        => $rsoMvQty,
+                'conf_all'   => $confAllAlloc,
+                'conf_disp'  => $confDispAlloc,
+                'incomplete' => $isIncomplete,
+                'delivered'  => $isDelivered,   // a dispatched order: only the plants left
+            ]);
+            $bal = $calc['balance'];
+            $aproxPhys = $calc['aprox'];
+
+            // Cancelled farmer order that was never sown: nothing to sell
+            if ($isClientCancelled && !$sowingStarted) {
+                $bal = 0;
+                $aproxPhys = 0;
+            }
+
+            $rItem['confirmed_total']       = $confAllAlloc;          // all confirmed (incl. dispatched)
+            $rItem['confirmed_dispatched']  = min($confAllAlloc, $confDispAlloc);
+            $rItem['confirmed_allocated']   = $calc['conf_open'];     // still to dispatch (used in Balance)
+            $rItem['dispatched_plants']     = $fdPlants;
+            $rItem['dispatched_trays']      = $fdTrays;
+            $rItem['pending_sowing_trays']  = $pendingTrays;
+            $rItem['balance_basis']         = $calc['basis'];         // 'plants' | 'order_qty'
+            $rItem['aprox_physical_stock']  = $aproxPhys;
+            $rItem['base_availableqty']     = $bal;
+            $rItem['availableqty']          = $bal;
 
             $stats = $plantStats[$so] ?? [];
             $locNames = [];
@@ -930,9 +980,23 @@ if (isset($_REQUEST['ajax_action'])) {
             $sowStat = strtolower(trim((string)($rItem['sowingstatus'] ?? '')));
             $workStat = strtolower(trim((string)($rItem['workingstatus'] ?? '')));
 
+            // Trays no longer in the polyhouse, shown on their own line under the polyhouse trays
+            $outParts = [];
+            if ($rejMvTrays > 0) {
+                $outParts[] = 'Rej. / Moved: ' . number_format($rejMvTrays) . ' Trays (' . number_format($rejMvQty) . ' Plants)';
+            }
+            if ($fdTrays > 0) {
+                $outParts[] = 'Dispatched: ' . number_format($fdTrays) . ' Trays (' . number_format($fdPlants) . ' Plants)';
+            }
+            $rItem['polyhouse_extra'] = implode(' | ', $outParts);
+
             if (!empty($polyhouseDetails)) {
                 $rItem['polyhouse_status_label'] = '';
                 $rItem['polyhouse_details'] = implode('<br>', $polyhouseDetails);
+            } elseif ($totPhTraysVal > 0) {
+                // Every tray of this batch was dispatched or moved: nothing left in the polyhouse
+                $rItem['polyhouse_status_label'] = '';
+                $rItem['polyhouse_details'] = '';
             } elseif ($sowTraysVal > 0) {
                 $rItem['polyhouse_status_label'] = 'In Sowing';
                 $rItem['polyhouse_details'] = '<div class="small text-secondary mt-0.5" style="font-size:0.75rem;"><span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle me-1" style="font-size:0.68rem; font-weight:600;"><i class="fa fa-seedling me-1"></i>Sowing</span> <strong>' . number_format($sowTraysVal) . ' Trays</strong> (' . number_format($sowCavityVal) . ' Plants)</div>';
@@ -946,62 +1010,39 @@ if (isset($_REQUEST['ajax_action'])) {
 
             $rItem['locationname'] = !empty($locNames) ? implode(', ', $locNames) : 'N/A';
             
-            // Total plants strictly reflects plants physically present in polyhouse!
-            $rItem['total_plants'] = $totPhPlantsVal;
-            $rItem['total_trays'] = $totPhTraysVal;
+            // Total plants = plants still in the polyhouse (dispatched trays not counted)
+            $rItem['total_plants'] = $calc['ph_plants'];
+            $rItem['total_trays'] = max(0, $totPhTraysVal - $fdTrays);
             $rItem['rejected_moved_plants'] = $rejMvQty;
             $rItem['rejected_moved_trays'] = $rejMvTrays;
 
-            // Delivery Status Determination
-            $orderStat = strtolower(trim((string)($rItem['order_status'] ?? $rItem['status'] ?? '')));
-            $workStatLower = strtolower(trim((string)($rItem['workingstatus'] ?? '')));
-            $soiStatLower = strtolower(trim((string)($rItem['soi_status'] ?? '')));
-            $soStatLower = strtolower(trim((string)($rItem['so_status'] ?? '')));
-            $stkDisp = (int)($rItem['dispatchqty'] ?? 0);
-            $soiDisp = (int)($rItem['soi_dispatchedqty'] ?? 0);
-            $totDisp = max($stkDisp, $soiDisp, $phDispQty);
-
-            $deliveryStatus = 'Not Delivered';
-            $isDelivered = false;
-
-            if (in_array($orderStat, ['cancelled', 'cancel', 'remove', 'removed']) || in_array($workStatLower, ['cancelled', 'cancel', 'remove', 'removed'])) {
-                $deliveryStatus = 'Cancelled';
-            } elseif ($workStatLower === 'final dispatch') {
-                $deliveryStatus = 'Delivered';
-                $isDelivered = true;
-            } elseif ($isTrader) {
-                if ($orderQty > 0 && $stkDisp >= $orderQty) {
-                    $deliveryStatus = 'Delivered';
-                    $isDelivered = true;
-                } elseif ($totDisp > 0) {
-                    $deliveryStatus = 'Partial Delivered';
-                } elseif ($totPhPlantsVal > 0) {
-                    $deliveryStatus = 'In Polyhouse';
-                } elseif ($sowTraysVal > 0) {
-                    $deliveryStatus = 'In Sowing';
-                } else {
-                    $deliveryStatus = 'Pending Sowing';
-                }
-            } else {
-                // Farmer order
-                if (($orderQty > 0 && $totDisp >= $orderQty) || in_array($soiStatLower, ['fulldispatch', 'fulldispatched']) || in_array($soStatLower, ['fulldispatch', 'fulldispatched'])) {
-                    $deliveryStatus = 'Delivered';
-                    $isDelivered = true;
-                } elseif ($totDisp > 0) {
-                    $deliveryStatus = 'Partial Delivered';
-                } elseif ($totPhPlantsVal > 0) {
-                    $deliveryStatus = 'In Polyhouse';
-                } elseif ($sowTraysVal > 0) {
-                    $deliveryStatus = 'In Sowing';
-                } else {
-                    $deliveryStatus = 'Pending Sowing';
-                }
-            }
 
             $rItem['delivery_status'] = $deliveryStatus;
             $rItem['is_delivered'] = $isDelivered;
 
-            $isOpenStock = (!$isDelivered && $deliveryStatus !== 'Cancelled' && ($totPhPlantsVal > 0 || $sowTraysVal > 0 || ($isTrader && $bal > 0)));
+            if ($deliveryStatus === 'Cancelled') {
+                // Cancelled / removed production order: not for sale
+                $bal = 0;
+                $rItem['base_availableqty'] = 0;
+                $rItem['availableqty'] = 0;
+                $isOpenStock = false;
+            } elseif ($isClientCancelled) {
+                // Rule 2: farmer cancelled the product, sowing started -> whole balance is open stock
+                $isOpenStock = $bal > 0;
+                $rItem['stock_type'] = 'cancelled_order_stock';
+                $rItem['reason'] = 'Surplus due to Client Order Cancelled';
+            } elseif ($isDelivered) {
+                // Rule 3: order dispatched -> plants left over are "Surplus After Dispatched"
+                $isOpenStock = $bal > 0;
+                if ($isOpenStock) {
+                    if (!$isTrader) {
+                        $rItem['stock_type'] = 'client_surplus';
+                    }
+                    $rItem['reason'] = 'Surplus After Dispatched';
+                }
+            } else {
+                $isOpenStock = ($totPhPlantsVal > 0 || $sowTraysVal > 0 || $pendingTrays > 0 || $bal > 0);
+            }
             $rItem['is_open_stock'] = $isOpenStock;
 
             // Optional filter by location name if specified
@@ -1154,6 +1195,7 @@ if (isset($_REQUEST['ajax_action'])) {
                   'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting', 
                   'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale'
               )
+              AND LOWER(TRIM(COALESCE(p.status, ''))) NOT IN ('final dispatch', 'allocated', 'loaded')
               AND (p.dispd_agst_psono IS NULL OR TRIM(p.dispd_agst_psono) = '')
               AND p.movementremark IS NOT NULL AND TRIM(p.movementremark) <> ''
               AND (p.tedit IS NULL OR p.tedit = '')
@@ -1612,17 +1654,39 @@ if (isset($_REQUEST['ajax_action'])) {
         }
 
         // 2. Polyhouse Summary & Beds
+        $ospRejList = "'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting', 'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale'";
+        $ospPlantSql = "GREATEST(0, COALESCE(CAST(qtypertray AS SIGNED), 126) - COALESCE(failurecount, 0))";
+        $ospStSql = "LOWER(TRIM(COALESCE(status, '')))";
         $phRes = $krfconn->query("
-            SELECT 
+            SELECT
                 COUNT(*) as total_trays,
-                SUM(GREATEST(0, COALESCE(CAST(qtypertray AS SIGNED), 126) - COALESCE(failurecount, 0))) as total_plants
+                SUM({$ospPlantSql}) as total_plants,
+                SUM(CASE WHEN {$ospStSql} = 'final dispatch' THEN {$ospPlantSql} ELSE 0 END) AS fd_plants,
+                SUM(CASE WHEN {$ospStSql} = 'final dispatch' THEN 1 ELSE 0 END) AS fd_trays,
+                SUM(CASE WHEN {$ospStSql} IN ({$ospRejList}) THEN {$ospPlantSql} ELSE 0 END) AS rej_plants,
+                SUM(CASE WHEN {$ospStSql} NOT IN ('polyhouse', 'readytosale', 'final dispatch', 'allocated', 'loaded', {$ospRejList})
+                          AND (dispd_agst_psono IS NULL OR TRIM(dispd_agst_psono) = '')
+                          AND movementremark IS NOT NULL AND TRIM(movementremark) <> ''
+                         THEN {$ospPlantSql} ELSE 0 END) AS rso_plants
             FROM krf_polyhouse_plant_details
             WHERE stockorder_no = '{$escSo}'
               AND (tedit IS NULL OR tedit = '')
         ");
         $phSum = $phRes ? $phRes->fetch_assoc() : [];
-        $totPhPlants = (int)($phSum['total_plants'] ?? 0);
-        $totPhTrays = (int)($phSum['total_trays'] ?? 0);
+        $phAllPlants = (int)($phSum['total_plants'] ?? 0);
+        $fdPlantsOne = (int)($phSum['fd_plants'] ?? 0);
+        $rejPlantsOne = (int)($phSum['rej_plants'] ?? 0);
+        $isRsoOne = (strncasecmp($stockOrderNo, 'RSO-', 4) === 0 || strncasecmp($stockOrderNo, 'SO-', 3) === 0);
+        $rsoPlantsOne = $isRsoOne ? (int)($phSum['rso_plants'] ?? 0) : 0;
+        $totPhPlants = max(0, $phAllPlants - $fdPlantsOne);                       // still in polyhouse
+        $totPhTrays = max(0, (int)($phSum['total_trays'] ?? 0) - (int)($phSum['fd_trays'] ?? 0));
+
+        // Trays still waiting in sowing / germination
+        $pendTraysOne = 0;
+        $pr1 = $krfconn->query("SELECT COUNT(*) AS n FROM krf_polyhouse_sowingplant_details WHERE stockorder_no = '{$escSo}' AND status IN ('Sowing', 'Tray Received At Germination', 'Tray Allocated To Polyhouse')");
+        if ($pr1 && $r1 = $pr1->fetch_assoc()) $pendTraysOne += (int)$r1['n'];
+        $pr2 = $krfconn->query("SELECT SUM(COALESCE(traycountinbox, 0)) AS n FROM krf_polyhouse_germinated_boxes WHERE stockorderno = '{$escSo}' AND status IN ('Allocated', 'ReceivedAfterSowing') AND (tedit IS NULL OR tedit = '')");
+        if ($pr2 && $r2 = $pr2->fetch_assoc()) $pendTraysOne += (int)$r2['n'];
 
         // Beds Breakdown
         $bedRes = $krfconn->query("
@@ -1668,15 +1732,17 @@ if (isset($_REQUEST['ajax_action'])) {
         ");
         $allocations = [];
         $totConfAlloc = 0;
+        $totConfDisp = 0;
         if ($allocRes) {
             while ($ar = $allocRes->fetch_assoc()) {
                 $q = (float)($ar['consumed_qty'] ?? 0);
-                if (strtolower(trim($ar['confirmstatus'] ?? '')) === 'confirmed') {
-                    $totConfAlloc += $q;
-                }
-                $ar['consumed_qty'] = $q;
                 $cSt = strtolower(trim((string)($ar['consumed_status'] ?? '')));
                 $dispQ = (float)($ar['dispatchedqty'] ?? 0);
+                if (strtolower(trim($ar['confirmstatus'] ?? '')) === 'confirmed') {
+                    $totConfAlloc += $q;
+                    $totConfDisp += in_array($cSt, ['dispatched', 'fulldispatch'], true) ? $q : min($q, $dispQ);
+                }
+                $ar['consumed_qty'] = $q;
                 if ($cSt === 'dispatched' || $cSt === 'fulldispatch' || ($dispQ > 0 && $dispQ >= $q)) {
                     $ar['dispatch_status'] = 'Dispatched';
                     $ar['dispatch_badge_class'] = 'bg-success text-white';
@@ -1693,8 +1759,23 @@ if (isset($_REQUEST['ajax_action'])) {
 
         $orderQty = (int)($stk['quantity'] ?? 0);
         $isTrader = ((int)($stk['is_trader'] ?? 0) === 1 || ($stk['clientid'] ?? '') === 'C00001');
-        $bal = $isTrader ? max(0, $orderQty - $totConfAlloc) : max(0, $totPhPlants - $totConfAlloc);
-        $aproxPhys = max(0, $totPhPlants - $totConfAlloc);
+        if (!$isTrader && $orderQty == 0) {
+            $orderQty = (int)$totConfAlloc;
+        }
+        // Same balance rule as the main table
+        $calcOne = osp_compute_balance([
+            'order_qty'  => $orderQty,
+            'ph_all'     => $phAllPlants,
+            'fd_plants'  => $fdPlantsOne,
+            'rej'        => $rejPlantsOne,
+            'rso'        => $rsoPlantsOne,
+            'conf_all'   => (int)round($totConfAlloc),
+            'conf_disp'  => (int)round($totConfDisp),
+            'incomplete' => $pendTraysOne > 0 || in_array(strtolower(trim((string)($stk['sowingstatus'] ?? ''))), ['pending', 'start'], true),
+        ]);
+        $bal = $calcOne['balance'];
+        $aproxPhys = $calcOne['aprox'];
+        $totConfAlloc = $calcOne['conf_open'];   // confirmed, still to dispatch
 
         // Fetch original order info if orig_stockorder_no is provided
         $origOrderInfo = null;
@@ -1741,6 +1822,10 @@ if (isset($_REQUEST['ajax_action'])) {
                 'ph_plants'            => $totPhPlants,
                 'ph_trays'             => $totPhTrays,
                 'conf_alloc'           => $totConfAlloc,
+                'rejected_moved'       => $rejPlantsOne,
+                'rso_movement'         => $rsoPlantsOne,
+                'dispatched_plants'    => $fdPlantsOne,
+                'balance_basis'        => $calcOne['basis'],
                 'balance'              => $bal,
                 'aprox_physical_stock' => $aproxPhys
             ],
@@ -2363,6 +2448,7 @@ if (isset($_REQUEST['ajax_action'])) {
         <select id="selectStockTypeFilter" class="form-select">
           <option value="all">-- All Sources --</option>
           <option value="internal_stock">Karjee Farm Open Stock</option>
+          <option value="farmer_production_stock">Farmer Order Stock</option>
           <option value="client_surplus">Surplus After Dispatched</option>
           <option value="cancelled_order_stock">Surplus due to Client Order Cancelled</option>
         </select>
@@ -2491,13 +2577,13 @@ if (isset($_REQUEST['ajax_action'])) {
             <th style="min-width: 140px; text-align: left;">LOCATION</th>
             <th class="text-center" style="min-width: 135px; white-space: nowrap;">READY DATE RANGE</th>
             <th class="text-center" style="min-width: 95px; white-space: nowrap;">ORDER QTY</th>
-            <th class="text-center text-primary" style="min-width: 95px; white-space: nowrap;">PH. PLANTS</th>
+            <th class="text-center text-primary" style="min-width: 95px; white-space: nowrap;" title="Plants still in the polyhouse (dispatched trays are not counted)">PH. PLANTS</th>
             <th class="text-center" style="min-width: 100px; white-space: nowrap; color: #d97706;">REJ. / MOVED</th>
-            <th class="text-center" style="min-width: 95px; white-space: nowrap;">CONF. ALLOC</th>
+            <th class="text-center" style="min-width: 95px; white-space: nowrap;" title="Confirmed allocation still to be dispatched">CONF. ALLOC</th>
             <th class="text-center" style="min-width: 105px; white-space: nowrap;">UNCONF. ALLOC</th>
             <th class="text-center" style="min-width: 110px; white-space: nowrap; color: #6f42c1;">RSO-MOVEMENT</th>
-            <th class="text-center text-success" style="min-width: 110px; white-space: nowrap;">BALANCE</th>
-            <th class="text-center" style="min-width: 120px; white-space: nowrap; color: #0f766e;">APROX PHYSICAL STOCK</th>
+            <th class="text-center text-success" style="min-width: 110px; white-space: nowrap;" title="Balance = PH. Plants - (Conf. Alloc + RSO-Movement + Rej./Moved). If plants are not showing yet or sowing is incomplete, the Order Qty is used in place of PH. Plants.">BALANCE</th>
+            <th class="text-center" style="min-width: 120px; white-space: nowrap; color: #0f766e;" title="PH. Plants - (Conf. Alloc + RSO-Movement + Rej./Moved), always from the plants">APROX PHYSICAL STOCK</th>
           </tr>
         </thead>
         <tbody class="align-middle">
@@ -3224,9 +3310,10 @@ $(document).ready(function() {
     productOrder.forEach(pid => {
       const group = productGroups[pid];
 
-      // Helper: get net available physical balance (strictly as per PH. PLANTS / Aprox Physical Stock)
+      // Helper: running balance follows BALANCE (plants, or order qty while plants are not showing / incomplete).
+      // Only open stock rows add to it.
       const getItemPhysicalBal = (item) => {
-        return Number(item.aprox_physical_stock || 0);
+        return item.is_open_stock ? Number(item.availableqty || 0) : 0;
       };
 
       // Calculate Opening Balance totals (ready before filterFrom, only active open stock)
@@ -3613,13 +3700,13 @@ $(document).ready(function() {
                       <th style="min-width: 180px; text-align: left;">LOCATION / POLYHOUSE</th>
                       <th class="text-center" style="min-width: 125px;">EXPECTED READY DATE</th>
                       <th class="text-center" style="min-width: 90px;">ORDER QTY</th>
-                      <th class="text-center text-primary" style="min-width: 95px; white-space: nowrap;">PH. PLANTS</th>
+                      <th class="text-center text-primary" style="min-width: 95px; white-space: nowrap;" title="Plants still in the polyhouse (dispatched trays are not counted)">PH. PLANTS</th>
                       <th class="text-center" style="min-width: 100px; color: #d97706; white-space: nowrap;">REJ. / MOVED</th>
-                      <th class="text-center" style="min-width: 90px;">CONF. ALLOC</th>
+                      <th class="text-center" style="min-width: 90px;" title="Confirmed allocation still to be dispatched">CONF. ALLOC</th>
                       <th class="text-center" style="min-width: 95px;">UNCONF. ALLOC</th>
                       <th class="text-center" style="min-width: 105px; color: #6f42c1;">RSO-MOVEMENT</th>
-                      <th class="text-center text-success" style="min-width: 110px;">BALANCE</th>
-                      <th class="text-center text-primary" style="min-width: 105px; white-space: nowrap; background: #e0f2fe;" title="Cumulative Running Balance: based on Net Available Physical Stock (Aprox Physical Stock) when plants exist in Polyhouse, or Order Qty Balance when pending sowing (PH Plants = 0)">RUNNING BAL</th>
+                      <th class="text-center text-success" style="min-width: 110px;" title="Balance = PH. Plants - (Conf. Alloc + RSO-Movement + Rej./Moved). If plants are not showing yet or sowing is incomplete, the Order Qty is used in place of PH. Plants.">BALANCE</th>
+                      <th class="text-center text-primary" style="min-width: 105px; white-space: nowrap; background: #e0f2fe;" title="Cumulative Running Balance of the open stock rows (same as BALANCE: plants, or Order Qty while plants are not showing / sowing is incomplete)">RUNNING BAL</th>
                       <th class="text-center" style="min-width: 120px; white-space: nowrap; color: #0f766e;">APROX PHYSICAL STOCK</th>
                     </tr>
                   </thead>
@@ -3720,6 +3807,12 @@ $(document).ready(function() {
           <i class="fa fa-clock me-1"></i>Pending Sowing
         </span>
       `;
+    } else if (dStat === 'client order cancelled') {
+      deliveryBadge = `
+        <span class="badge bg-danger-subtle text-danger border border-danger-subtle px-1.5 py-0.5" style="font-size:0.68rem; font-weight:600;" title="Farmer cancelled this product after sowing - plants are open for sale">
+          <i class="fa fa-ban me-1"></i>Client Cancelled
+        </span>
+      `;
     } else if (dStat === 'cancelled') {
       deliveryBadge = `
         <span class="badge bg-danger-subtle text-danger border border-danger-subtle px-1.5 py-0.5" style="font-size:0.68rem; font-weight:600;" title="Order Cancelled / Removed">
@@ -3766,6 +3859,18 @@ $(document).ready(function() {
       polyhouseHtml = `
         <div class="small text-muted" style="font-size:0.75rem;">
           ${item.total_trays} Trays (${Number(item.total_plants || 0).toLocaleString()} Plants)
+        </div>
+      `;
+    }
+    // All trays dispatched / moved: say so instead of showing the old sowing trays
+    if (!item.polyhouse_details && item.polyhouse_extra) {
+      polyhouseHtml = '<div class="small text-muted" style="font-size:0.75rem;">No trays left in polyhouse</div>';
+    }
+    // Trays no longer in the polyhouse (Rej. / Moved, Dispatched) on their own line
+    if (item.polyhouse_extra) {
+      polyhouseHtml += `
+        <div class="text-muted mt-0.5" style="font-size:0.7rem;">
+          <i class="fa fa-right-from-bracket me-1"></i>${escapeHtml(item.polyhouse_extra)}
         </div>
       `;
     }
@@ -3855,7 +3960,7 @@ $(document).ready(function() {
                       data-clientname="${escapeHtml(item.client_name || item.clientid || '')}"
                       data-orig-psono="${escapeHtml(item.psono || '')}"
                       title="Click to view details of production stock order ${escapeHtml(item.fulfilled_by_stockorder || '')}">
-                  <i class="fa fa-truck-ramp-box me-1"></i>Delivered with order no ${escapeHtml(item.fulfilled_by_stockorder || '')} <i class="fa fa-external-link-alt ms-1" style="font-size: 0.6rem;"></i>
+                  <i class="fa fa-truck-ramp-box me-1"></i>${escapeHtml(item.fulfilled_by_text || 'Delivered with')} order no ${escapeHtml(item.fulfilled_by_stockorder || '')} <i class="fa fa-external-link-alt ms-1" style="font-size: 0.6rem;"></i>
                 </span>
               </div>
               ${(item.client_name || item.clientid) ? `
@@ -3925,7 +4030,7 @@ $(document).ready(function() {
           ` : `<span class="text-muted fw-semibold">0</span>`}
         </td>
         <td class="text-center">
-          ${Number(item.confirmed_allocated || 0) > 0 ? `
+          ${Number(item.confirmed_total || item.confirmed_allocated || 0) > 0 ? `
             <span class="badge bg-primary text-white px-2 py-1 view-stock-alloc-btn"
                   style="cursor: pointer; font-size: 0.82rem; font-weight: 600; box-shadow: 0 1px 3px rgba(13,110,253,0.25);"
                   data-stockorderno="${escapeHtml(item.stockorder_no || '')}"
@@ -3933,8 +4038,8 @@ $(document).ready(function() {
                   data-productname="${escapeHtml(item.productname || '')}"
                   data-type="confirmed"
                   data-qty="${item.confirmed_allocated}"
-                  title="Click to view Confirmed Allocations (${item.confirmed_allocated})">
-              <i class="fa fa-users me-1" style="font-size: 0.72rem;"></i>${Number(item.confirmed_allocated).toLocaleString()}
+                  title="Still to dispatch: ${Number(item.confirmed_allocated || 0).toLocaleString()} (total confirmed ${Number(item.confirmed_total || 0).toLocaleString()}, already dispatched ${Number(item.confirmed_dispatched || 0).toLocaleString()}). Click to view Confirmed Allocations.">
+              <i class="fa fa-users me-1" style="font-size: 0.72rem;"></i>${Number(item.confirmed_allocated || 0).toLocaleString()}
             </span>
           ` : `<span class="text-muted fw-semibold">0</span>`}
         </td>
@@ -3967,6 +4072,14 @@ $(document).ready(function() {
         </td>
         <td class="text-center fw-bold text-success text-nowrap" data-availableqty="${item.availableqty || 0}">
           <span class="balance-display-val">${Number(item.availableqty || 0).toLocaleString()}</span>
+          ${item.balance_basis === 'order_qty' ? `
+            <div class="mt-0.5">
+              <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle px-1 py-0.5" style="font-size: 0.62rem; font-weight: 600;"
+                    title="Plants not showing yet or sowing incomplete${Number(item.pending_sowing_trays || 0) > 0 ? ' (' + Number(item.pending_sowing_trays).toLocaleString() + ' trays still in sowing / germination)' : ''}: Order Qty used in place of PH. Plants">
+                <i class="fa fa-clipboard-list me-1"></i>By Order Qty
+              </span>
+            </div>
+          ` : ''}
           ${(loginRoleId <= 3 && isOpenStock && Number(item.total_plants || 0) > 0) ? `
             <button type="button" class="btn btn-sm btn-outline-success border-0 p-1 ms-1 edit-balance-btn"
                     style="line-height: 1; vertical-align: middle; border-radius: 4px;"

@@ -38,7 +38,7 @@ tr.osr-var.open .osr-caret { transform: rotate(90deg); }
 .osr-table td.osr-dead { color: #b71c1c; }
 .osr-tsub { font-size: 11px; font-weight: 600; opacity: .9; }
 .osr-fshort { font-size: 11px; font-weight: 600; color: #ffcdd2; }
-.osr-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.osr-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .osr-tiles .proc-tile { padding: 7px 10px; gap: 6px; }
 .osr-tiles .proc-tile .lbl { font-size: 12.5px; line-height: 1.2; }
 .osr-tiles .proc-tile .val { font-size: 16px; }

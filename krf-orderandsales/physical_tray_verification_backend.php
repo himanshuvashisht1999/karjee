@@ -139,13 +139,16 @@ if (empty($projectid)) {
             $trayInfo = $res;
             $trayInfo['verified_by_name'] = 'N/A';
             $trayInfo['is_verified'] = false;
+            $trayInfo['verified_today'] = false;
             $trayInfo['verified_at_formatted'] = '';
-            
+
             $verifyVal = trim($res['bed_verify'] ?? '');
             if (!empty($verifyVal) && $verifyVal !== '0000-00-00 00:00:00' && $verifyVal !== '0000-00-00') {
                 $trayInfo['is_verified'] = true;
                 $verifyTimestamp = strtotime($res['bed_verifyat'] ?? $res['bed_verify']);
                 $trayInfo['verified_at_formatted'] = $verifyTimestamp ? date('d-M-Y H:i', $verifyTimestamp) : $verifyVal;
+                // The screen asks before re-verifying only when the last verify was today.
+                $trayInfo['verified_today'] = $verifyTimestamp && date('Y-m-d', $verifyTimestamp) === date('Y-m-d');
                 
                 if (!empty($res['bed_verifyby'])) {
                     $tableName = 'login_user_master';

@@ -758,6 +758,50 @@ if (!isset($prefix) || empty($prefix)) {
       .table-container-app {
         min-width: 740px !important;
       }
+
+      /* Tray confirmation popups on mobile: open at the top of the screen and show
+         the buttons right under the title, so they are never pushed below the screen. */
+      .swal2-container.swal2-center > .swal2-popup.swal-mobile-actions-top {
+        grid-row: 1 / 4; /* span SweetAlert's 3-row grid so "start" means the top of the screen */
+        align-self: start;
+      }
+      .swal2-popup.swal-mobile-actions-top {
+        width: 100% !important;
+        margin-top: env(safe-area-inset-top, 0px) !important;
+        padding: 10px 10px 12px !important;
+      }
+      .swal-mobile-actions-top .swal2-icon {
+        order: -3;
+        font-size: 8px !important; /* all icon sizes are in em, so this shrinks the whole icon */
+        margin: 4px auto 2px !important;
+      }
+      .swal-mobile-actions-top .swal2-title {
+        order: -2;
+        font-size: 1.2rem !important;
+        padding: 4px 6px 0 !important;
+      }
+      .swal-mobile-actions-top .swal2-actions {
+        order: -1;
+        width: 100%;
+        flex-wrap: nowrap;
+        gap: 8px;
+        margin: 10px 0 8px !important;
+        padding: 0 !important;
+      }
+      .swal-mobile-actions-top .swal2-actions .swal2-styled {
+        flex: 1 1 0;
+        margin: 0 !important;
+        padding: 10px 8px !important;
+        font-size: 0.85rem !important;
+        white-space: normal;
+      }
+      .swal-mobile-actions-top .swal2-html-container {
+        margin: 0 !important;
+        padding: 0 2px !important;
+      }
+      .swal-mobile-actions-top .swal2-html-container .table {
+        font-size: 0.8rem !important;
+      }
     }
 
     /* Sticky Bottom Mobile Bar */
@@ -1528,7 +1572,8 @@ $(document).ready(function() {
           cancelButtonColor: '#64748b',
           confirmButtonText: '<i class="fa fa-rotate-right me-1"></i> Yes, Re-verify Again',
           cancelButtonText: '<i class="fa fa-times me-1"></i> Keep As Is',
-          allowOutsideClick: false
+          allowOutsideClick: false,
+          customClass: { popup: 'swal-mobile-actions-top' }
         }).then((result) => {
           isWarningModalActive = false;
           if (result.isConfirmed) {
@@ -1558,6 +1603,7 @@ $(document).ready(function() {
         let origPolyId = '';
         let origPolyName = 'N/A';
         let isAlreadyVerifiedInDb = false;
+        let isVerifiedToday = false;
         let verifiedAt = '';
         let verifiedBy = 'N/A';
 
@@ -1570,6 +1616,7 @@ $(document).ready(function() {
           currentLoc = origPolyName + ' / ' + (origBed || 'No Bed');
 
           isAlreadyVerifiedInDb = Boolean(res.data.is_verified);
+          isVerifiedToday = Boolean(res.data.verified_today);
           verifiedAt = res.data.verified_at_formatted || res.data.bed_verify || '';
           verifiedBy = res.data.verified_by_name || res.data.bed_verifyby || 'N/A';
         } else if (res.status === 'not_found_moved') {
@@ -1586,8 +1633,9 @@ $(document).ready(function() {
         const isDiffPoly = (origPolyId !== '' && origPolyId !== '0' && String(origPolyId) !== String(targetPolyId));
         const isAnotherPolyhouseOrBed = hasExistingLoc && (isDiffBed || isDiffPoly);
 
-        // CASE 1: Tray ALREADY VERIFIED with the SAME BED -> Show warning modal & offer Re-verify
-        if (isAlreadyVerifiedInDb && !isAnotherPolyhouseOrBed) {
+        // CASE 1: Tray ALREADY VERIFIED TODAY in the SAME BED -> Show warning modal & offer Re-verify
+        // (verified on an earlier day in the same bed -> no prompt, handled like CASE 3 below)
+        if (isAlreadyVerifiedInDb && isVerifiedToday && !isAnotherPolyhouseOrBed) {
           triggerHaptic('duplicate');
           isWarningModalActive = true;
 
@@ -1616,7 +1664,8 @@ $(document).ready(function() {
             cancelButtonColor: '#64748b',
             confirmButtonText: '<i class="fa fa-rotate-right me-1"></i> Yes, Re-verify Tray',
             cancelButtonText: '<i class="fa fa-times me-1"></i> Keep As Verified',
-            allowOutsideClick: false
+            allowOutsideClick: false,
+            customClass: { popup: 'swal-mobile-actions-top' }
           }).then((result) => {
             isWarningModalActive = false;
             if (result.isConfirmed) {
@@ -1666,7 +1715,8 @@ $(document).ready(function() {
             cancelButtonColor: '#64748b',
             confirmButtonText: '<i class="fa fa-arrow-right-arrow-left me-1"></i> Yes, Move & Verify',
             cancelButtonText: '<i class="fa fa-times me-1"></i> Cancel (Do Not Move)',
-            allowOutsideClick: false
+            allowOutsideClick: false,
+            customClass: { popup: 'swal-mobile-actions-top' }
           }).then((result) => {
             isWarningModalActive = false;
             if (result.isConfirmed) {
@@ -1680,7 +1730,8 @@ $(document).ready(function() {
           return;
         }
 
-        // CASE 3: Tray is NOT yet verified (bed_verify is null or bed_verify = '')
+        // CASE 3: Tray is NOT yet verified (bed_verify is null or bed_verify = ''),
+        // or was verified on an earlier day in the same bed.
         // Verify it WITHOUT ANY PROMPT! (If location was different, warning text still displays in table row)
         addTrayToGrid(barcode, pName, batch, currentLoc, targetBed, origBed, 'pending', '', isAnotherPolyhouseOrBed, origPolyName);
         if ($('#chkAutoVerify').is(':checked')) {

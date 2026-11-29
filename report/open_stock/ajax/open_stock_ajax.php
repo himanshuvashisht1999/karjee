@@ -1,8 +1,17 @@
 <?php
 /**
- * Report > Open Stock - JSON (read only).
- *   list : one row per batch with total plants and what farmers still wait for;
- *          the page adds them up per crop and variety.
+ * Report > Open Stock - JSON (read only). Only polyhouse trays (krf_polyhouse_plant_details) count.
+ *
+ *   Total plants  = plants in the polyhouse now: plants per tray - failure count, for trays in
+ *                   OS_REPORT_STATUSES (tedit blank).
+ *                   Grafted products: root trays only (scion trays would count each plant twice).
+ *   Farmer orders = krf_productionorder_consumed rows still waiting, on batches that have counted trays
+ *                   (Karjee's own orders are not there). Skipped: Cancelled rows, and orders whose psono
+ *                   is in krf_polyhouse_plant_details.dispd_agst_psono (trays dispatched against it).
+ *                   Waiting = consumed_qty - dispatchedqty (user, 2026-11-29).
+ *   Open for sale = Total - Farmer orders (worked out on the page).
+ *
+ *   list : one row per batch + product, with its numbers per farm location.
  */
 ob_start();
 error_reporting(E_ALL);
@@ -10,6 +19,9 @@ ini_set('display_errors', '0');
 
 require_once dirname(__DIR__, 3) . '/connection.php';
 require_once dirname(__DIR__, 2) . '/functions/stock_functions.php';
+
+/** Tray statuses counted in Total plants (user, 2026-11-29). Names that do not exist in the data are harmless. */
+const OS_REPORT_STATUSES = ['ReadyToAllocated', 'Allocated', 'Polyhouse', 'Readytosale', 'OpenStock', 'Loading', 'Grafted'];
 
 function osr_json(array $data, int $code = 200): void
 {
@@ -34,53 +46,83 @@ $action = $_POST['action'] ?? $_GET['action'] ?? '';
 
 try {
     if ($action === 'list') {
-        // Plants still to be sown: only orders whose planned sowing date is in the chosen range;
-        // no dates = only plants already sown
-        $isDate = function ($v) { return is_string($v) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $v) && strtotime($v) !== false; };
-        $from = trim((string)($_POST['sow_from'] ?? ''));
-        $to = trim((string)($_POST['sow_to'] ?? ''));
-        if ($from === '' && $to === '') {
-            $sowRange = false;
-        } else {
-            if ($from !== '' && !$isDate($from)) osr_json(['ok' => false, 'message' => 'Please pick a valid From date.'], 400);
-            if ($to !== '' && !$isDate($to)) osr_json(['ok' => false, 'message' => 'Please pick a valid To date.'], 400);
-            $sowRange = ['from' => $from !== '' ? $from : '1900-01-01', 'to' => $to !== '' ? $to : '2999-12-31'];
-            if ($sowRange['from'] > $sowRange['to']) osr_json(['ok' => false, 'message' => 'From date is after To date.'], 400);
-        }
+        $pid = (int)$projectid;
+        $products = os_products($krfconn);
+
+        // Farm location names
+        $locNames = [];
         /** @var mysqli $hrmconn */
-        $locPlants = os_batch_location_plants($krfconn, isset($hrmconn) ? $hrmconn : null, $projectid);
+        if (isset($hrmconn) && $hrmconn instanceof mysqli) {
+            $res = $hrmconn->query("SELECT LocationId, LocationName FROM hrm_AttendanceLocationMaster");
+            while ($res && $r = $res->fetch_assoc()) $locNames[(string)$r['LocationId']] = $r['LocationName'];
+        }
+        $locName = function ($id) use ($locNames) {
+            $id = (string)$id;
+            return $id === '' ? 'Location not set' : ($locNames[$id] ?? $id);
+        };
+
+        // 1. Plants per batch + product + location
+        $statuses = os_in_list(OS_REPORT_STATUSES);
+        $net = "GREATEST(CAST(IFNULL(NULLIF(p.qtypertray,''),0) AS SIGNED) - IFNULL(p.failurecount,0), 0)";
+        $sql = "SELECT p.stockorder_no AS so, p.productid, IFNULL(p.locationid,'') AS loc,
+                       SUM({$net}) AS total
+                FROM krf_polyhouse_plant_details p
+                WHERE " . os_live_row('p') . " AND p.projectid = '{$pid}'
+                  AND p.status IN ({$statuses})
+                  AND NOT (p.roottype = 'Scion'
+                           AND p.productid IN (SELECT ProductID FROM product_master WHERE IsGrafted = 'Grafted'))
+                GROUP BY p.stockorder_no, p.productid, loc";
+        $res = $krfconn->query($sql);
+        if (!$res) throw new RuntimeException($krfconn->error);
+        $batches = [];   // so => [productid => [loc => [total]]]
+        while ($r = $res->fetch_assoc()) {
+            if ((int)$r['total'] <= 0) continue;
+            $batches[$r['so']][(string)$r['productid']][$locName($r['loc'])] = ['total' => (int)$r['total']];
+        }
+
+        // 2. Farmer orders per batch + product (only batches that have counted trays)
+        $orders = [];   // so => [productid => qty]
+        $res = $krfconn->query("SELECT COALESCE(NULLIF(c.allocated_stockorderno,''), c.stockorderno) AS so,
+                                       c.product_id,
+                                       SUM(GREATEST(ROUND(IFNULL(c.consumed_qty,0)) - IFNULL(c.dispatchedqty,0), 0)) AS qty
+                                FROM krf_productionorder_consumed c
+                                WHERE " . os_live_row('c') . " AND c.projectid = '{$pid}'
+                                  AND LOWER(IFNULL(c.status,'')) <> 'cancelled'
+                                  -- trays were dispatched against this order: it is dispatched
+                                  AND IFNULL(c.psono,'') NOT IN (SELECT DISTINCT d.dispd_agst_psono FROM krf_polyhouse_plant_details d
+                                                      WHERE IFNULL(d.dispd_agst_psono,'') <> '')
+                                GROUP BY so, c.product_id");
+        if (!$res) throw new RuntimeException($krfconn->error);
+        while ($r = $res->fetch_assoc()) {
+            $so = (string)$r['so'];
+            if (!isset($batches[$so]) || (int)$r['qty'] <= 0) continue;
+            $prod = (string)$r['product_id'];
+            if (!isset($batches[$so][$prod])) {
+                // Order product differs from the trays' product: give it to the batch's biggest product
+                $sizes = array_map(function ($l) { return array_sum(array_column($l, 'total')); }, $batches[$so]);
+                arsort($sizes);
+                $prod = (string)key($sizes);
+            }
+            $orders[$so][$prod] = ($orders[$so][$prod] ?? 0) + (int)$r['qty'];
+        }
+
+        // 3. Rows; an order is for the whole batch, so it is shared over locations by their plants
         $rows = [];
-        foreach (os_compute_batches($krfconn, $projectid, '', $sowRange) as $r) {
-            // Per location: live, dead and dispatched plants are shared out by where the batch's trays
-            // are / were; farmer orders still waiting are shared out by live plants (an order is for the
-            // whole batch, not for one location). The page shows:
-            //   Total = live + dead + dispatched, Farmer orders = waiting + dispatched,
-            //   Open for sale = Total - Dead - Farmer orders (= live - waiting)
-            $so = $r['batch'];
-            $grown = (int)$r['live'] - (int)$r['planned'];
-            $wLive = $locPlants['live'][$so] ?? [];
-            $fallback = $wLive ?: ($locPlants['lost'][$so] ?? []) ?: ($locPlants['disp'][$so] ?? []) ?: ['Location not set' => 1];
-            $live = $grown > 0 ? os_share($grown, $wLive ?: $fallback) : [];
-            if ((int)$r['planned'] > 0) $live['To sow (not sown yet)'] = (int)$r['planned'];
-            $dead = (int)$r['lost'] > 0 ? os_share((int)$r['lost'], ($locPlants['lost'][$so] ?? []) ?: $fallback) : [];
-            $disp = (int)$r['dispatched'] > 0 ? os_share((int)$r['dispatched'], ($locPlants['disp'][$so] ?? []) ?: $fallback) : [];
-            $wait = [];
-            if ((int)$r['need'] > 0) {
-                $wait = array_sum($live) > 0 ? os_share((int)$r['need'], $live) : ['Orders not sown yet' => (int)$r['need']];
+        foreach ($batches as $so => $prods) {
+            foreach ($prods as $prod => $locs) {
+                $p = $products[$prod] ?? ['name' => 'Product ' . $prod, 'crop' => 'Other', 'variety' => 'Product ' . $prod, 'grafted' => false];
+                $ord = (int)($orders[$so][$prod] ?? 0);
+                $share = $ord > 0 ? os_share($ord, array_map(function ($l) { return $l['total']; }, $locs)) : [];
+                $out = [];
+                foreach ($locs as $l => $n) {
+                    $out[] = ['loc' => $l, 'total' => $n['total'], 'orders' => $share[$l] ?? 0];
+                }
+                $rows[] = [
+                    'batch' => (string)$so, 'productid' => $prod, 'product' => $p['name'],
+                    'crop' => $p['crop'], 'variety' => $p['variety'], 'type' => $p['grafted'] ? 'Grafted' : 'Non-grafted',
+                    'locs' => $out,
+                ];
             }
-            $locs = [];
-            foreach (array_unique(array_merge(array_keys($live), array_keys($dead), array_keys($disp), array_keys($wait))) as $l) {
-                $locs[] = ['loc' => $l, 'live' => $live[$l] ?? 0, 'dead' => $dead[$l] ?? 0, 'disp' => $disp[$l] ?? 0, 'wait' => $wait[$l] ?? 0];
-            }
-            $rows[] = [
-                'batch' => $r['batch'], 'productid' => $r['productid'], 'product' => $r['product'],
-                'crop' => $r['crop'], 'variety' => $r['variety'], 'type' => $r['type'],
-                'kind' => $r['kind'], 'client' => $r['client'], 'sown_on' => $r['sown_on'], 'sow_plan' => $r['sow_plan'] ?? '',
-                'planned' => (int)$r['planned'],                 // not sown yet (due within 30 days)
-                'grown' => (int)$r['live'] - (int)$r['planned'], // sown and alive
-                'orders' => (int)$r['need'],                     // farmers still waiting
-                'locs' => $locs,
-            ];
         }
         osr_json(['ok' => true, 'rows' => $rows, 'at' => date('d M Y, h:i A')]);
     }

@@ -259,7 +259,7 @@ include('header.php');
         </div>
         <div class="card-body p-0">
             <div class="row px-3 pt-3">
-                <div class="col-12 d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <div class="d-none col-12 d-flex flex-wrap align-items-center justify-content-between gap-2">
                     <div class="d-flex flex-wrap gap-2">
                         <span class="badge bg-soft-success border text-dark px-3 py-2">
                             <i class="ti ti-calendar-event me-1"></i> Full Day Required Hours: <span id="fulldayhours" class="fw-bold text-primary">0</span>

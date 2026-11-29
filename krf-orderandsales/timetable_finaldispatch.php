@@ -1755,47 +1755,85 @@ if (file_exists($logoPath)) {
                         </div>
                     </div>
 
-                    <!-- Closure Action Options -->
-                    <div class="card shadow-sm border-0 mb-3 bg-white">
+                    <!-- 1. Quantity Revision Section -->
+                    <div class="card shadow-sm border mb-3 bg-white" style="border-radius: 8px;">
                         <div class="card-body p-3">
-                            <label class="form-label fw-bold text-dark mb-2">
-                                <i class="fa fa-tasks text-primary me-1"></i> Select Order Closure / Revision Action:
+                            <label class="form-label fw-bold text-dark mb-2 d-flex align-items-center gap-2">
+                                <i class="fa fa-calculator text-primary"></i> <span>1. Set Final / Revised Order Quantity:</span>
                             </label>
                             
-                            <div class="form-check mb-2 p-2.5 rounded border bg-light-subtle">
-                                <input class="form-check-input ms-1" type="radio" name="cpq_closure_action" id="cpq_action_revise" value="revise_order_qty" checked>
-                                <label class="form-check-label ms-2 w-100" for="cpq_action_revise">
-                                    <strong class="text-dark">Revise Total Order Quantity</strong>
-                                    <div class="mt-2 d-flex align-items-center flex-wrap gap-2">
-                                        <span class="small fw-semibold text-secondary">New Order Quantity:</span>
-                                        <input type="number" id="cpq_custom_new_qty" class="form-control form-control-sm text-center fw-bold" style="width: 140px; border: 1.5px solid #2563eb;" min="0" value="0">
-                                        <span class="small text-muted">Plants</span>
-                                        <button type="button" class="btn btn-outline-secondary btn-sm py-0.5 px-2" id="cpq_btn_set_fulfilled" title="Set to already fulfilled / dispatched quantity">
-                                            <i class="fa fa-check me-1"></i>Set to Fulfilled (<span id="cpq_btn_fulfilled_val">0</span>)
-                                        </button>
-                                        <button type="button" class="btn btn-outline-danger btn-sm py-0.5 px-2" id="cpq_btn_set_zero" title="Cancel the entire remaining order">
-                                            <i class="fa fa-ban me-1"></i>Cancel All (0)
-                                        </button>
-                                    </div>
-                                    <div class="small mt-2 p-1.5 rounded bg-white border text-muted" id="cpq_calc_summary">
-                                        Booked Order: <b id="cpq_summary_orig" class="text-dark">0</b> | 
-                                        Revised Order: <b id="cpq_summary_revised" class="text-primary">0</b> | 
-                                        Dropped / Cancelled: <b id="cpq_summary_dropped" class="text-danger">0</b> Plants
-                                    </div>
-                                    <div class="text-muted small mt-1" style="font-size: 11px;">
-                                        Updates the sales order line item to the revised quantity. Dropped plants are removed, order amounts recalculate, and pending balance adjusts accordingly.
-                                    </div>
-                                </label>
+                            <div class="d-flex align-items-center flex-wrap gap-2 mb-2" id="cpq_revise_inputs_wrap">
+                                <span class="small fw-semibold text-secondary">Order Quantity:</span>
+                                <div class="input-group input-group-sm" style="width: auto; max-width: 170px;">
+                                    <input type="number" id="cpq_custom_new_qty" class="form-control form-control-sm text-center fw-bold fs-6" style="border: 1.5px solid #2563eb; background-color: #ffffff;" min="0" value="0">
+                                    <span class="input-group-text bg-light text-muted small fw-semibold px-2">Plants</span>
+                                </div>
+                                <button type="button" class="btn btn-outline-success btn-sm py-1 px-2.5" id="cpq_btn_set_fulfilled" title="Set to already fulfilled / dispatched quantity">
+                                    <i class="fa fa-check me-1"></i>Set to Fulfilled (<span id="cpq_btn_fulfilled_val">0</span>)
+                                </button>
+                                <button type="button" class="btn btn-outline-primary btn-sm py-1 px-2.5" id="cpq_btn_set_orig" title="Keep original booked quantity">
+                                    <i class="fa fa-undo me-1"></i>Keep Original (<span id="cpq_btn_orig_val">0</span>)
+                                </button>
+                                <button type="button" class="btn btn-outline-danger btn-sm py-1 px-2.5" id="cpq_btn_set_zero" title="Cancel entire order item">
+                                    <i class="fa fa-ban me-1"></i>Cancel All (0)
+                                </button>
                             </div>
 
-                            <div class="form-check mb-2 p-2 rounded border bg-light-subtle">
-                                <input class="form-check-input ms-1" type="radio" name="cpq_closure_action" id="cpq_action_cancel" value="cancel_remainder">
-                                <label class="form-check-label ms-2" for="cpq_action_cancel">
-                                    <strong class="text-dark">Cancel Remaining Balance (<span id="cpq_pending_label2">0</span> Plants) with Remark</strong>
-                                    <div class="text-muted small">
-                                        Retains the original booked order quantity, but marks the unfulfilled pending balance as cancelled/closed with audit remarks.
+                            <div class="small p-2 rounded bg-light border text-muted" id="cpq_calc_summary" style="border-color: #e2e8f0; font-size: 12.5px;">
+                                Booked Order: <b id="cpq_summary_orig" class="text-dark">0</b> | 
+                                New Order Qty: <b id="cpq_summary_revised" class="text-primary">0</b> | 
+                                Dropped / Cancelled: <b id="cpq_summary_dropped" class="text-danger">0</b> Plants
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 2. Action Selection Options -->
+                    <div class="card shadow-sm border mb-3 bg-white" style="border-radius: 8px;">
+                        <div class="card-body p-3">
+                            <label class="form-label fw-bold text-dark mb-2.5 d-flex align-items-center gap-2">
+                                <i class="fa fa-tasks text-success"></i> <span>2. Select Order Closure / Update Action:</span>
+                            </label>
+                            
+                            <!-- Option 1: Full Dispatched -->
+                            <div class="cpq-action-card mb-2.5 p-3 rounded border" id="card_action_full_dispatch" style="background-color: #f0fdf4; border: 1.5px solid #22c55e; cursor: pointer; transition: all 0.2s ease;">
+                                <div class="d-flex align-items-start" style="gap: 14px;">
+                                    <div style="flex-shrink: 0; padding-top: 3px;">
+                                        <input type="radio" name="cpq_closure_action" id="cpq_action_full_dispatch" value="full_dispatch" checked
+                                               style="width: 20px; height: 20px; cursor: pointer; accent-color: #16a34a; margin: 0; display: block;">
                                     </div>
-                                </label>
+                                    <div style="flex-grow: 1; min-width: 0;">
+                                        <div class="d-flex align-items-center gap-2 mb-1">
+                                            <label for="cpq_action_full_dispatch" class="fw-bold text-success mb-0" style="cursor: pointer; font-size: 14px; user-select: none;">
+                                                Full Dispatched (Close Order Item & Mark SO FullDispatch)
+                                            </label>
+                                            <span class="badge bg-success" style="font-size: 11px;">Recommended</span>
+                                        </div>
+                                        <div class="text-muted small" style="font-size: 11.5px; line-height: 1.4;">
+                                            <i class="fa fa-info-circle text-success me-1"></i>Updates item quantity to the entered quantity, marks order item & Sales Order status as <b>FullDispatch</b>, closes remaining pending balance, and finishes the order item.
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Option 2: Only Qty Edit and Save -->
+                            <div class="cpq-action-card p-3 rounded border" id="card_action_qty_edit" style="background-color: #ffffff; border: 1.5px solid #e2e8f0; cursor: pointer; transition: all 0.2s ease;">
+                                <div class="d-flex align-items-start" style="gap: 14px;">
+                                    <div style="flex-shrink: 0; padding-top: 3px;">
+                                        <input type="radio" name="cpq_closure_action" id="cpq_action_qty_edit" value="qty_edit_only"
+                                               style="width: 20px; height: 20px; cursor: pointer; accent-color: #2563eb; margin: 0; display: block;">
+                                    </div>
+                                    <div style="flex-grow: 1; min-width: 0;">
+                                        <div class="d-flex align-items-center gap-2 mb-1">
+                                            <label for="cpq_action_qty_edit" class="fw-bold text-dark mb-0" style="cursor: pointer; font-size: 14px; user-select: none;">
+                                                Only Qty Edit and Save (Keep Active)
+                                            </label>
+                                            <span class="badge bg-primary" style="font-size: 11px;">Edit Qty</span>
+                                        </div>
+                                        <div class="text-muted small" style="font-size: 11.5px; line-height: 1.4;">
+                                            <i class="fa fa-info-circle text-primary me-1"></i>Updates the order quantity and recalculates totals in Sales Order & Provisional Order, but keeps this order active for future allocations and dispatches.
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -2048,7 +2086,7 @@ if (file_exists($logoPath)) {
                                         <th class="text-end" style="min-width: 95px;" title="Ready to Allocate Available Balance">Avail Bal</th>
                                         <th class="text-center" style="width: 140px; min-width: 130px; text-align: center;">Allocating Qty</th>
                                         <th class="text-center" style="width: 125px; min-width: 115px; text-align: center;">Extra Plant</th>
-                                        <th style="min-width: 110px;">Polyhouse &amp; Bed</th>
+                                        <th style="min-width: 110px; display: none;">Polyhouse &amp; Bed</th>
                                         <th style="min-width: 220px;"><i class="fa fa-th-large text-success me-1"></i>Allocated Bed</th>
                                         <th>Delivery Due</th>
                                     </tr>
@@ -2121,6 +2159,51 @@ if (file_exists($logoPath)) {
                         <i class="fa fa-file-invoice me-1"></i> Confirm &amp; Prepare Invoice <i class="fa fa-arrow-right ms-1"></i>
                     </button>
                 </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal: Allocated Orders against Production Stock Order -->
+<div class="modal fade" id="batchAllocatedOrdersModal" tabindex="-1" aria-labelledby="batchAllocatedOrdersModalLabel" aria-hidden="true" style="z-index: 1075;">
+    <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content border-0 shadow-lg">
+            <div class="modal-header py-2.5 px-3 bg-light border-bottom d-flex justify-content-between align-items-center">
+                <div class="d-flex align-items-center gap-2">
+                    <div class="rounded-circle bg-warning bg-opacity-25 text-warning-emphasis p-1.5 d-flex align-items-center justify-content-center" style="width: 32px; height: 32px;">
+                        <i class="fa fa-exchange-alt"></i>
+                    </div>
+                    <div>
+                        <h6 class="modal-title fw-bold text-dark mb-0" id="batchAllocatedOrdersModalLabel">Allocated Orders</h6>
+                        <span class="text-secondary small" id="batchAllocatedOrdersModalSubtitle" style="font-size: 11px;">Production Stock Order Allocation Details</span>
+                    </div>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" data-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body p-3">
+                <div class="table-responsive rounded-2 border bg-white shadow-xs">
+                    <table class="table table-hover table-sm align-middle mb-0" style="font-size: 12px;">
+                        <thead class="table-light">
+                            <tr class="text-uppercase text-secondary" style="font-size: 11px;">
+                                <th style="width: 40px;" class="text-center">#</th>
+                                <th>Client / Farmer Name</th>
+                                <th>Order / Sales No</th>
+                                <th class="text-end">Client Order Qty</th>
+                                <th class="text-end">Allocated Qty</th>
+                            </tr>
+                        </thead>
+                        <tbody id="batchAllocatedOrdersTableBody">
+                            <!-- Populated dynamically -->
+                        </tbody>
+                        <tfoot class="table-light fw-bold" id="batchAllocatedOrdersTableFoot">
+                            <!-- Totals populated dynamically -->
+                        </tfoot>
+                    </table>
+                </div>
+            </div>
+            <div class="modal-footer py-2 px-3 bg-light border-top d-flex justify-content-between align-items-center">
+                <div class="small text-muted" id="batchAllocatedOrdersModalNote"></div>
+                <button type="button" class="btn btn-secondary btn-sm px-3" data-bs-dismiss="modal" data-dismiss="modal">Close</button>
             </div>
         </div>
     </div>
@@ -4877,10 +4960,13 @@ $(document).ready(function() {
             } else if (row.has_partial_pending == 1 || (row.is_partial_tranche == 1 && parseInt(row.original_total_order_qty || 0) > parseInt(row.fulfilled_qty || row.allocated_qty || row.reserved_qty || 0))) {
                 let currentAllocQty = parseInt(row.fulfilled_qty || row.allocated_qty || row.reserved_qty || row.order_qty || 0);
                 let origOrderTotal = parseInt(row.original_total_order_qty || row.order_qty || 0);
+                let isDispatchedTranche = (row.dispatch_status_code === 'dispatched' || parseInt(row.dispatched_plant_qty || 0) > 0);
+                let trancheLabel = isDispatchedTranche ? 'Partially Dispatched' : 'Partially Allocated';
+                let trancheIcon = isDispatchedTranche ? 'fa-truck' : 'fa-truck-loading';
                 partialBadgeHtml = `
                     <div class="mb-1">
                         <span class="badge bg-info-subtle text-info-emphasis border border-info px-2 py-0.5 shadow-2xs" style="font-size: 11px;">
-                            <i class="fa fa-truck-loading me-1"></i>Partially Allocated (${currentAllocQty.toLocaleString()} Plants of ${origOrderTotal.toLocaleString()} Order)
+                            <i class="fa ${trancheIcon} me-1"></i>${trancheLabel} (${currentAllocQty.toLocaleString()} Plants of ${origOrderTotal.toLocaleString()} Order)
                         </span>
                     </div>
                 `;
@@ -5668,7 +5754,7 @@ $(document).ready(function() {
                                             <th class="text-end" style="min-width: 95px;" title="Ready to Allocate Available Balance">Avail Bal</th>
                                             <th class="text-center" style="width: 140px; min-width: 130px; text-align: center;">Allocating Qty</th>
                                             <th class="text-center" style="width: 125px; min-width: 115px; text-align: center;">Extra Plant</th>
-                                            <th style="min-width: 110px;">Polyhouse &amp; Bed</th>
+                                            <th style="min-width: 110px; display: none;">Polyhouse &amp; Bed</th>
                                             <th style="min-width: 220px;"><i class="fa fa-th-large text-success me-1"></i>Allocated Bed</th>
                                             <th>Delivery Due</th>
                                         </tr>
@@ -6862,30 +6948,16 @@ $(document).ready(function() {
             let allocClientHtml = '';
             if (isSwap) {
                 if (item.allocated_orders_details && Array.isArray(item.allocated_orders_details) && item.allocated_orders_details.length > 0) {
-                    let detailsHtml = item.allocated_orders_details.map(od => {
-                        let orderBadge = od.order_no ? `<span class="badge bg-white text-primary border font-monospace px-1 py-0 shadow-2xs" style="font-size: 9.5px;" title="Order No">${escapeHtml(od.order_no)}</span>` : '';
-                        let ordQtyFormatted = parseInt(od.order_qty || 0).toLocaleString();
-                        let allocQtyFormatted = parseInt(od.alloc_qty || 0).toLocaleString();
-                        let qtyInfo = `<div class="d-flex align-items-center gap-1 text-secondary mt-0.5" style="font-size: 9.5px;">
-                            <span>Ord: <b class="text-dark font-monospace">${ordQtyFormatted}</b></span>
-                            <span class="text-muted">|</span>
-                            <span>Alloc: <b class="text-success font-monospace">${allocQtyFormatted}</b></span>
-                        </div>`;
-                        return `<div class="p-1 rounded bg-white bg-opacity-80 border border-warning-subtle mb-1" style="line-height: 1.25;">
-                            <div class="d-flex align-items-center flex-wrap gap-1">
-                                <span class="fw-bold text-dark" style="font-size: 10px;">${escapeHtml(od.client_name)}</span>
-                                ${orderBadge}
-                            </div>
-                            ${qtyInfo}
-                        </div>`;
-                    }).join('');
-
+                    let orderCount = item.allocated_orders_details.length;
                     allocClientHtml = `
-                        <div class="mt-1 p-1.5 rounded-2 bg-warning-subtle border border-warning shadow-2xs text-wrap text-start" style="max-width: 250px;" title="${escapeHtml(item.allocated_to_clients || '')}">
-                            <div class="text-warning-emphasis fw-bold mb-1 d-flex align-items-center" style="font-size: 10px;">
-                                <i class="fa fa-exchange-alt me-1"></i> Allocated Orders (${item.allocated_orders_details.length}):
-                            </div>
-                            ${detailsHtml}
+                        <div class="mt-1">
+                            <button type="button" class="btn btn-sm btn-outline-warning text-dark border-warning px-2 py-0.5 btn-view-batch-allocated-orders d-inline-flex align-items-center gap-1 shadow-2xs" 
+                                data-stockno="${sNo}" 
+                                style="font-size: 10px; cursor: pointer; border-radius: 4px; background-color: #fffbeb;" 
+                                title="Click to view ${orderCount} allocated orders against production stock order ${sNo}">
+                                <i class="fa fa-exchange-alt text-warning-emphasis"></i> 
+                                <span class="fw-bold">Allocated Orders (${orderCount})</span>
+                            </button>
                         </div>
                     `;
                 } else {
@@ -6950,18 +7022,32 @@ $(document).ready(function() {
                 traderOrFarmerBadge = `<div class="mt-1"><span class="badge bg-warning-subtle text-warning-emphasis border border-warning px-1.5 py-0.5" style="font-size: 9.5px;" title="Farmer Dedicated Batch: 1-to-1 Switch Only"><i class="fa fa-user-lock me-1 text-warning-emphasis"></i>Farmer Batch (${escapeHtml(fOwner)} - 1-to-1 Switch)</span></div>`;
             }
 
-            // Sanitize bed numbers string (filter out batch numbers and placeholders)
-            let cleanBedNumbers = (item.bed_numbers || '')
-                .split(',')
-                .map(s => s.trim())
+            // Sanitize bed numbers string (filter out batch numbers, JSON strings and placeholders)
+            let rawBedStr = item.bed_numbers || '';
+            let bedTokens = [];
+            if (rawBedStr.includes('{') || rawBedStr.includes('[')) {
+                let mBeds = rawBedStr.match(/"bed_name"\s*:\s*"([^"]+)"/g);
+                if (mBeds) {
+                    mBeds.forEach(m => {
+                        let sub = m.match(/"bed_name"\s*:\s*"([^"]+)"/);
+                        if (sub && sub[1]) bedTokens.push(sub[1].trim());
+                    });
+                }
+            } else {
+                bedTokens = rawBedStr.split(',').map(s => s.trim());
+            }
+
+            let cleanBedNumbers = bedTokens
                 .filter(b => {
                     if (!b) return false;
+                    if (b.includes('{') || b.includes('}') || b.includes('[') || b.includes(']') || b.includes('"') || b.includes(':')) return false;
                     if (sNo && b.toLowerCase() === sNo.toLowerCase()) return false;
                     if (item.psono && b.toLowerCase() === item.psono.toLowerCase()) return false;
                     if (/^(RSO|KFP|KF-PS|PSO|KF-|SO-|PO-|BATCH-)/i.test(b)) return false;
                     if (['n/a', 'na', 'none', '-', 'bed', 'null', 'undefined', 'karjee'].includes(b.toLowerCase())) return false;
                     return true;
                 })
+                .filter((v, i, a) => a.indexOf(v) === i)
                 .join(', ');
 
             // Sanitize available_beds (filter out batch numbers and placeholders)
@@ -7118,7 +7204,7 @@ $(document).ready(function() {
                                 title="${isBatchDisabled ? escapeHtml(disabledReason) : (availQty <= 0 ? 'No plants available in this batch (0 Bal)' : (isShiftedYes ? 'Extra plants only apply for non-shifted trays' : 'Extra plants for this batch'))}">
                         </div>
                     </td>
-                    <td class="small align-middle" style="min-width: 110px;">
+                    <td class="small align-middle" style="min-width: 110px; display: none;">
                         <div class="fw-bold text-dark">${item.polyhouse_locations || 'N/A'}</div>
                         ${cleanBedNumbers ? `<div class="text-secondary mt-0.5" style="font-size: 11px;"><i class="fa fa-th-large me-1 text-primary" style="font-size: 10px;"></i><b>Bed:</b> ${escapeHtml(cleanBedNumbers)}</div>` : ''}
                     </td>
@@ -7869,6 +7955,70 @@ $(document).ready(function() {
         // Keep both toggles in sync
         $("#modal_allow_all_products_toggle, #growth_modal_allow_all_products_toggle").prop("checked", isAll);
         loadAvailableStockOrdersForModal(currentModalProductId, isAll, currentSelectedStockOrder, currentModalDeliveryDate);
+    });
+
+    // Click on Allocated Orders badge to open modal with details
+    $(document).on("click", ".btn-view-batch-allocated-orders", function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        let sNo = $(this).data("stockno");
+        if (!sNo) return;
+
+        let found = (Array.isArray(cachedAvailableStockOrders) ? cachedAvailableStockOrders : []).find(s => s.stockorder_no === sNo);
+        if (!found) {
+            Swal.fire({
+                icon: 'info',
+                title: 'No Details Found',
+                text: `Could not find details for batch ${sNo}.`
+            });
+            return;
+        }
+
+        let details = found.allocated_orders_details || [];
+        $("#batchAllocatedOrdersModalLabel").html(`Allocated Orders for Batch <span class="badge bg-primary font-monospace ms-1">${escapeHtml(sNo)}</span>`);
+        $("#batchAllocatedOrdersModalSubtitle").html(`<b>Product:</b> ${escapeHtml(found.clean_product_name || found.product_name || '-')} | <b>Total Assigned:</b> ${parseInt(found.assigned_qty || 0).toLocaleString()} Plants`);
+
+        let tbodyHtml = '';
+        let totOrdQty = 0;
+        let totAllocQty = 0;
+
+        if (details.length === 0) {
+            tbodyHtml = `<tr><td colspan="5" class="text-center py-4 text-muted"><i class="fa fa-info-circle me-1"></i> No allocated orders found for this batch.</td></tr>`;
+        } else {
+            details.forEach((od, idx) => {
+                let oQty = parseInt(od.order_qty || 0);
+                let aQty = parseInt(od.alloc_qty || 0);
+                totOrdQty += oQty;
+                totAllocQty += aQty;
+
+                let orderBadge = od.order_no ? `<span class="badge bg-light text-primary border font-monospace px-1.5 py-0.5 shadow-2xs">${escapeHtml(od.order_no)}</span>` : '-';
+                tbodyHtml += `
+                    <tr>
+                        <td class="text-center text-muted fw-bold">${idx + 1}</td>
+                        <td class="fw-bold text-dark">${escapeHtml(od.client_name || '-')}</td>
+                        <td>${orderBadge}</td>
+                        <td class="text-end font-monospace">${oQty.toLocaleString()}</td>
+                        <td class="text-end font-monospace text-success fw-bold">${aQty.toLocaleString()}</td>
+                    </tr>
+                `;
+            });
+        }
+
+        $("#batchAllocatedOrdersTableBody").html(tbodyHtml);
+        if (details.length > 0) {
+            $("#batchAllocatedOrdersTableFoot").html(`
+                <tr>
+                    <td colspan="3" class="text-end text-uppercase">Total:</td>
+                    <td class="text-end font-monospace">${totOrdQty.toLocaleString()}</td>
+                    <td class="text-end font-monospace text-success">${totAllocQty.toLocaleString()}</td>
+                </tr>
+            `).removeClass("d-none");
+        } else {
+            $("#batchAllocatedOrdersTableFoot").addClass("d-none");
+        }
+
+        $("#batchAllocatedOrdersModalNote").text(`Showing ${details.length} allocated order(s)`);
+        $("#batchAllocatedOrdersModal").modal("show");
     });
 
     // Save Allocation Handler
@@ -9457,17 +9607,20 @@ $(document).ready(function() {
         $("#cpq_pending_label2").text(totalPendingQty.toLocaleString());
 
         // Initialize custom revised quantity input
-        $("#cpq_custom_new_qty").attr("max", totalOrderQty).val(fulfilledQty);
+        let initialQty = (fulfilledQty > 0) ? fulfilledQty : totalOrderQty;
+        $("#cpq_custom_new_qty").attr("max", totalOrderQty).val(initialQty);
         $("#cpq_btn_fulfilled_val").text(fulfilledQty.toLocaleString());
+        $("#cpq_btn_orig_val").text(totalOrderQty.toLocaleString());
         $("#cpq_summary_orig").text(totalOrderQty.toLocaleString());
-        $("#cpq_summary_revised").text(fulfilledQty.toLocaleString());
-        $("#cpq_summary_dropped").text(Math.max(0, totalOrderQty - fulfilledQty).toLocaleString());
+        $("#cpq_summary_revised").text(initialQty.toLocaleString());
+        $("#cpq_summary_dropped").text(Math.max(0, totalOrderQty - initialQty).toLocaleString());
 
-        // Default radio to revise_order_qty
-        $("#cpq_action_revise").prop("checked", true);
+        // Default to Full Dispatched
+        $("#cpq_action_full_dispatch").prop("checked", true).trigger("change");
+
         $("#cpq_remark").val("");
         $("#cpq_remark_error").hide();
-        $("#btn_save_close_pending_qty").prop("disabled", false).html('<i class="fa fa-check-circle me-1"></i> Update & Close Pending Qty');
+        $("#btn_save_close_pending_qty").prop("disabled", false).html('<i class="fa fa-check-circle me-1"></i> Update & Save Order');
 
         // Show Modal safely
         showClosePendingQtyModal();
@@ -9478,12 +9631,49 @@ $(document).ready(function() {
         hideClosePendingQtyModal();
     });
 
+    // Close Pending Qty - Radio Toggle & Card Selection Highlighting
+    $(document).on("change", "input[name='cpq_closure_action']", function() {
+        let action = $(this).val();
+        if (action === "full_dispatch") {
+            $("#card_action_full_dispatch").css({
+                "background-color": "#f0fdf4",
+                "border-color": "#22c55e",
+                "box-shadow": "0 2px 6px rgba(34,197,94,0.12)"
+            });
+            $("#card_action_qty_edit").css({
+                "background-color": "#ffffff",
+                "border-color": "#e2e8f0",
+                "box-shadow": "none"
+            });
+        } else {
+            $("#card_action_qty_edit").css({
+                "background-color": "#eff6ff",
+                "border-color": "#3b82f6",
+                "box-shadow": "0 2px 6px rgba(59,130,246,0.12)"
+            });
+            $("#card_action_full_dispatch").css({
+                "background-color": "#ffffff",
+                "border-color": "#e2e8f0",
+                "box-shadow": "none"
+            });
+        }
+    });
+
+    // Click anywhere on card (outside inputs/buttons) selects that option
+    $(document).on("click", ".cpq-action-card", function(e) {
+        if ($(e.target).closest("input, button, a").length === 0) {
+            let $radio = $(this).find("input[name='cpq_closure_action']");
+            if (!$radio.prop("checked")) {
+                $radio.prop("checked", true).trigger("change");
+            }
+        }
+    });
+
     // Dynamic calculation handlers for Close Pending Qty Modal
     $(document).on("input change", "#cpq_custom_new_qty", function() {
         let max = parseInt($(this).attr("max")) || 0;
         let val = parseInt($(this).val());
         if (isNaN(val) || val < 0) val = 0;
-        if (val > max) { val = max; $(this).val(val); }
         let dropped = Math.max(0, max - val);
         $("#cpq_summary_revised").text(val.toLocaleString());
         $("#cpq_summary_dropped").text(dropped.toLocaleString());
@@ -9492,6 +9682,11 @@ $(document).ready(function() {
     $(document).on("click", "#cpq_btn_set_fulfilled", function() {
         let fVal = parseInt($("#cpq_fulfilled_qty").val()) || 0;
         $("#cpq_custom_new_qty").val(fVal).trigger("change");
+    });
+
+    $(document).on("click", "#cpq_btn_set_orig", function() {
+        let origVal = parseInt($("#cpq_modal_order_qty").text().replace(/,/g, '')) || 0;
+        $("#cpq_custom_new_qty").val(origVal).trigger("change");
     });
 
     $(document).on("click", "#cpq_btn_set_zero", function() {
@@ -9515,12 +9710,16 @@ $(document).ready(function() {
     $(document).on("click", "#btn_save_close_pending_qty", function() {
         let soiId = $("#cpq_soi_id").val();
         let psono = $("#cpq_psono").val();
+        let sono = $("#cpq_sono").val();
         let productId = $("#cpq_product_id").val();
-        let closureAction = $("input[name='cpq_closure_action']:checked").val() || 'revise_order_qty';
+        let productName = $("#cpq_modal_product_name").text() || 'Order Item';
         let remark = $.trim($("#cpq_remark").val());
         let projectid = $("#cpq_projectid").val() || $("body").data("projectid") || 0;
         let customNewQty = parseInt($("#cpq_custom_new_qty").val());
         if (isNaN(customNewQty) || customNewQty < 0) customNewQty = 0;
+        let totalOrderQty = parseInt($("#cpq_modal_order_qty").text().replace(/,/g, '')) || 0;
+        let fulfilledQty = parseInt($("#cpq_fulfilled_qty").val()) || 0;
+        let pendingQty = parseInt($("#cpq_pending_qty").val()) || 0;
 
         if (!remark || remark.length < 3) {
             $("#cpq_remark_error").slideDown();
@@ -9528,7 +9727,7 @@ $(document).ready(function() {
             Swal.fire({
                 icon: 'warning',
                 title: 'Mandatory Remark Required',
-                text: 'Please enter a valid reason / remark (minimum 3 characters) explaining why this pending quantity is not required.',
+                text: 'Please enter a valid reason / remark (minimum 3 characters) explaining why this order is being updated/closed.',
                 confirmButtonColor: '#e11d48',
                 willOpen: () => {
                     $(document).off('focusin.bs.modal');
@@ -9538,38 +9737,66 @@ $(document).ready(function() {
         }
         $("#cpq_remark_error").hide();
 
-        let totalOrderQty = parseInt($("#cpq_modal_order_qty").text().replace(/,/g, '')) || 0;
-        let droppedQty = Math.max(0, totalOrderQty - customNewQty);
+        let selectedAction = $("input[name='cpq_closure_action']:checked").val() || 'full_dispatch';
+        let isFullDispSelected = (selectedAction === 'full_dispatch');
 
-        let confirmTitle = closureAction === 'revise_order_qty' ? "Revise Sales Order Quantity?" : "Cancel Remaining Balance?";
-        let confirmText = closureAction === 'revise_order_qty'
-            ? `This action will revise the booked order quantity from ${totalOrderQty.toLocaleString()} to ${customNewQty.toLocaleString()} plants (cancelling / dropping ${droppedQty.toLocaleString()} plants), recalculate order totals, and record your remark. Proceed?`
-            : `This action will keep the original order quantity, set the unfulfilled pending balance to 0, and record your closure remark. Proceed?`;
+        let confirmHtml = `
+            <div class="text-start" style="font-size: 13.5px;">
+                <div class="p-2 mb-2 rounded bg-light border">
+                    <div><b>Product:</b> ${escapeHtml(productName)}</div>
+                    <div><b>Booked Qty:</b> ${totalOrderQty.toLocaleString()} Plants &rarr; <b>New Qty:</b> <span class="text-primary fw-bold">${customNewQty.toLocaleString()} Plants</span></div>
+                </div>
+                <p class="mb-2 fw-bold text-dark">Please choose how you want to submit this update:</p>
+                <div class="p-2 mb-2 rounded border" style="background-color: #f0fdf4; border-color: #86efac !important;">
+                    <div class="d-flex align-items-center gap-1.5 mb-0.5">
+                        <i class="fa fa-truck text-success"></i>
+                        <b class="text-success">Full Dispatched:</b>
+                    </div>
+                    <div class="small text-muted">Sets order item quantity to <b>${customNewQty.toLocaleString()} plants</b>, marks item & Sales Order status as <b>FullDispatch</b>, and closes pending balance.</div>
+                </div>
+                <div class="p-2 rounded border" style="background-color: #eff6ff; border-color: #93c5fd !important;">
+                    <div class="d-flex align-items-center gap-1.5 mb-0.5">
+                        <i class="fa fa-edit text-primary"></i>
+                        <b class="text-primary">Only Qty Edit and Save:</b>
+                    </div>
+                    <div class="small text-muted">Sets order item quantity to <b>${customNewQty.toLocaleString()} plants</b> and recalculates order amounts, but keeps the order active.</div>
+                </div>
+            </div>
+        `;
 
         Swal.fire({
-            title: confirmTitle,
-            text: confirmText,
-            icon: "warning",
+            title: 'Confirm Order Action',
+            html: confirmHtml,
+            icon: 'question',
             showCancelButton: true,
-            confirmButtonColor: "#be123c",
-            cancelButtonColor: "#6c757d",
-            confirmButtonText: "<i class='fa fa-check me-1'></i> Yes, Update & Close",
-            cancelButtonText: "Cancel",
-            focusCancel: true,
+            showDenyButton: true,
+            confirmButtonText: '<i class="fa fa-truck me-1"></i> Full Dispatched',
+            denyButtonText: '<i class="fa fa-save me-1"></i> Only Qty Edit & Save',
+            cancelButtonText: 'Cancel',
+            confirmButtonColor: '#16a34a',
+            denyButtonColor: '#2563eb',
+            cancelButtonColor: '#6c757d',
+            focusConfirm: isFullDispSelected,
+            focusDeny: !isFullDispSelected,
             willOpen: () => {
                 $(document).off('focusin.bs.modal');
             },
             didOpen: () => {
                 $(document).off('focusin.bs.modal');
             }
-        }).then((res) => {
-            if (!res.isConfirmed) return;
+        }).then((result) => {
+            if (result.isConfirmed) {
+                // User confirmed "Full Dispatched"
+                submitClosePendingQty('full_dispatch');
+            } else if (result.isDenied) {
+                // User chose "Only Qty Edit & Save"
+                submitClosePendingQty('qty_edit_only');
+            }
+        });
 
+        function submitClosePendingQty(actionToSubmit) {
             let $btn = $("#btn_save_close_pending_qty");
             $btn.prop("disabled", true).html('<i class="fa fa-spinner fa-spin me-1"></i> Updating...');
-
-            let fulfilledQty = $("#cpq_fulfilled_qty").val() || 0;
-            let pendingQty = $("#cpq_pending_qty").val() || 0;
 
             $.ajax({
                 url: "modal/finaldispatch_modal.php?action=ClosePendingOrderQty",
@@ -9577,17 +9804,19 @@ $(document).ready(function() {
                 data: {
                     soi_id: soiId,
                     psono: psono,
+                    sono: sono,
                     product_id: productId,
-                    closure_action: closureAction,
+                    closure_action: actionToSubmit,
                     custom_new_qty: customNewQty,
                     remark: remark,
                     fulfilled_qty: fulfilledQty,
                     pending_qty: pendingQty,
-                    projectid: projectid
+                    projectid: projectid,
+                    loginroleid: (parseInt(CURRENT_APP_LOGINROLEID || $("body").data("loginroleid") || 99))
                 },
                 dataType: "json",
                 success: function(resp) {
-                    $btn.prop("disabled", false).html('<i class="fa fa-check-circle me-1"></i> Update & Close Pending Qty');
+                    $btn.prop("disabled", false).html('<i class="fa fa-check-circle me-1"></i> Update & Save Order');
                     if (resp && resp.status === 'success') {
                         // Close modal safely
                         hideClosePendingQtyModal();
@@ -9595,7 +9824,7 @@ $(document).ready(function() {
                         Swal.fire({
                             icon: 'success',
                             title: 'Order Updated Successfully',
-                            text: resp.message || 'Pending quantity was closed and order remarks updated successfully.',
+                            text: resp.message || 'Order quantity and status were updated successfully.',
                             confirmButtonColor: '#059669'
                         }).then(() => {
                             // Reload timetable data and KPI counters
@@ -9603,7 +9832,7 @@ $(document).ready(function() {
                             loadFinalDispatchSchedule(currentWeek);
                         });
                     } else {
-                        let errMsg = resp && resp.message ? resp.message : "Failed to update pending quantity closure.";
+                        let errMsg = resp && resp.message ? resp.message : "Failed to update order.";
                         Swal.fire({
                             icon: "error",
                             title: "Update Failed",
@@ -9616,7 +9845,7 @@ $(document).ready(function() {
                     }
                 },
                 error: function(xhr, status, err) {
-                    $btn.prop("disabled", false).html('<i class="fa fa-check-circle me-1"></i> Update & Close Pending Qty');
+                    $btn.prop("disabled", false).html('<i class="fa fa-check-circle me-1"></i> Update & Save Order');
                     let errMsg = "An error occurred while communicating with the server.";
                     if (xhr && xhr.responseJSON && xhr.responseJSON.message) errMsg = xhr.responseJSON.message;
                     Swal.fire({
@@ -9630,7 +9859,7 @@ $(document).ready(function() {
                     });
                 }
             });
-        });
+        }
     });
 
     // Global state for current invoice modal
@@ -13882,15 +14111,17 @@ $(document).ready(function() {
                 let amt = parseFloat(p.advanceamount || 0);
                 let disc = parseFloat(p.otherdiscount || 0);
                 let roundoff = parseFloat(p.roundoffamount || 0);
+                // part of this payment already used by an earlier invoice of the same order
+                let usedEarlier = parseFloat(p.used_by_earlier_invoices || 0);
                 totalDiscount += disc;
                 totalRoundoff += roundoff;
-                let effectiveSettled = amt + disc;
+                let effectiveSettled = Math.max(0, amt + disc - usedEarlier);
                 totalPaid += effectiveSettled;
                 let ver = (p.verification || '').toString().toLowerCase().trim();
                 if (ver === 'verified') {
                     verifiedPaid += effectiveSettled;
-                } else {
-                    unverifiedAmount += amt;
+                } else if (amt - usedEarlier > 0.01) {
+                    unverifiedAmount += amt - usedEarlier;
                     unverifiedCount++;
                 }
             });
@@ -13904,6 +14135,8 @@ $(document).ready(function() {
         unverifiedAmount = Math.round(unverifiedAmount * 100) / 100;
         let hasUnverified = (unverifiedCount > 0 && unverifiedAmount > 0.01);
         let balance = Math.round(Math.max(0, grandTotal - totalPaid) * 100) / 100;
+        // Source of Payment = Credit (pay later): invoice may be saved with the balance still pending
+        let givenOnCredit = payments.some(p => (p.sourceofpayment || '').toString().toLowerCase().trim() === 'credit');
 
         // Update Header Badges
         $("#dinv_pay_psono_badge").text(psono || 'N/A');
@@ -13913,6 +14146,11 @@ $(document).ready(function() {
         $("#dinv_metric_grand_total").text(`₹ ${grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
         
         let totalSettledText = `₹ ${totalPaid.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        let usedEarlierTotal = payments.reduce((s, p) => s + (parseFloat(p.used_by_earlier_invoices || 0)), 0);
+        if (usedEarlierTotal > 0.009) {
+            let earlierNos = (d.earlier_invoices || []).filter(x => parseFloat(x.covered || 0) > 0).map(x => x.invoiceno).join(', ');
+            totalSettledText += `<div class="small fw-semibold text-secondary mt-0.5" style="font-size: 11px;"><i class="fa fa-file-invoice me-1"></i>After ₹ ${usedEarlierTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} used by earlier invoice ${escapeHtml(earlierNos)}</div>`;
+        }
         if (totalDiscount > 0) {
             totalSettledText += `<div class="small fw-semibold text-info mt-0.5" style="font-size: 11px;"><i class="fa fa-tag me-1"></i>Discount: ₹ ${totalDiscount.toFixed(2)}</div>`;
         }
@@ -14029,6 +14267,36 @@ $(document).ready(function() {
                 .addClass("btn-outline-primary")
                 .html('<i class="fa fa-file-pdf me-1"></i> Preview Invoice (PDF)');
             $("#dinv_footer_balance_status").html('<span class="badge bg-success-subtle text-success border border-success-subtle px-2.5 py-1.5 font-monospace"><i class="fa fa-check-circle me-1"></i> All Payments Verified (₹ 0.00 Due) - Ready to Save</span>');
+        } else if (givenOnCredit) {
+            // GIVEN ON CREDIT -> READY TO SAVE INVOICE, BALANCE STAYS PENDING (client pays later)
+            window._isDispatchInvoiceReadyToSave = true;
+            $("#dinv_balance_label").text("Balance Amount (Given on Credit)");
+            $("#dinv_balance_card_container")
+                .removeClass("bg-success-subtle border-success-subtle text-success bg-danger-subtle border-danger-subtle text-danger")
+                .addClass("bg-warning-subtle border-warning-subtle text-dark");
+            $("#dinv_metric_balance_amount")
+                .removeClass("text-success text-danger")
+                .addClass("text-warning-emphasis")
+                .html(`₹ ${balance.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} <span class="d-block fw-semibold" style="font-size: 11px;"><i class="fa fa-handshake me-1"></i>On Credit - client pays later</span>`);
+            $("#dinv_btn_open_receive_payment")
+                .removeClass("btn-success btn-warning text-dark")
+                .addClass("btn-primary")
+                .html(`<i class="fa fa-hand-holding-usd me-1"></i> Receive Payment (₹ ${balance.toFixed(2)} on Credit)`);
+
+            if (window._currentDinvStep === 3) {
+                $("#confirmGenerateDispatchInvoiceBtn").show();
+                $(".dinv-top-btn-confirm-save").show();
+                $(".dinv-top-btn-preview-pdf").hide();
+            } else {
+                $("#confirmGenerateDispatchInvoiceBtn").hide();
+                $(".dinv-top-btn-confirm-save").hide();
+                $(".dinv-top-btn-preview-pdf").hide();
+            }
+            $("#previewDispatchInvoicePdfBtn")
+                .removeClass("btn-info text-white")
+                .addClass("btn-outline-primary")
+                .html('<i class="fa fa-file-pdf me-1"></i> Preview Invoice (PDF)');
+            $("#dinv_footer_balance_status").html(`<span class="badge bg-warning-subtle text-dark border border-warning-subtle px-2.5 py-1.5 font-monospace"><i class="fa fa-handshake me-1"></i> Given on Credit: ₹ ${balance.toFixed(2)} pending - Ready to Save</span>`);
         } else {
             // PENDING BALANCE DUE
             window._isDispatchInvoiceReadyToSave = false;
@@ -14072,7 +14340,9 @@ $(document).ready(function() {
             let pAmt = parseFloat(p.advanceamount || 0);
             let pSource = p.sourceofpayment || 'Cash';
             let sourceBadge = '';
-            if (pSource.toLowerCase().includes('cash')) {
+            if (pSource.toLowerCase().trim() === 'credit') {
+                sourceBadge = '<span class="badge bg-warning-subtle text-dark border border-warning-subtle px-2 py-1"><i class="fa fa-handshake me-1"></i>Credit (Pay Later)</span>';
+            } else if (pSource.toLowerCase().includes('cash')) {
                 sourceBadge = '<span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1"><i class="fa fa-money-bill-wave me-1"></i>Cash</span>';
             } else if (pSource.toLowerCase().includes('cheque')) {
                 sourceBadge = '<span class="badge bg-warning-subtle text-dark border border-warning-subtle px-2 py-1"><i class="fa fa-money-check me-1"></i>Cheque</span>';
@@ -14118,6 +14388,7 @@ $(document).ready(function() {
                     <td class="text-end font-monospace">
                         <div class="fw-bold ${isVer ? 'text-success' : 'text-danger'}">₹ ${pAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                         ${amtBadges}
+                        ${parseFloat(p.used_by_earlier_invoices || 0) > 0.009 ? `<div class="small text-secondary" style="font-size: 10px;">₹ ${parseFloat(p.used_by_earlier_invoices).toFixed(2)} used by ${escapeHtml((p.used_by_invoices || []).join(', '))}</div>` : ''}
                     </td>
                     <td class="text-center">${sourceBadge}</td>
                     <td>
@@ -14172,7 +14443,9 @@ $(document).ready(function() {
                 psono: psono,
                 sono: sono,
                 clientid: clientId,
-                grand_total: grandTotal
+                grand_total: grandTotal,
+                // invoice being prepared: payments used by this order's earlier invoices are not counted again
+                dinvoiceno: $("#dinv_invoiceno").val() || currentInvoiceData?.saved_dinvoiceno || currentInvoiceData?.next_invoice_no || ''
             },
             dataType: "json",
             success: function(res) {
@@ -14181,6 +14454,8 @@ $(document).ready(function() {
                     if (currentInvoiceData) {
                         currentInvoiceData.payment_history = d.payment_history || [];
                         currentInvoiceData.total_paid_amount = parseFloat(d.total_paid_amount || 0);
+                        currentInvoiceData.used_by_earlier_invoices = parseFloat(d.used_by_earlier_invoices || 0);
+                        currentInvoiceData.earlier_invoices = d.earlier_invoices || [];
                     }
                     renderDispatchPaymentSection(currentInvoiceData);
                 }
@@ -15353,7 +15628,8 @@ $(document).ready(function() {
         let otherDiscount = 0;
         let payments = Array.isArray(currentInvoiceData?.payment_history) ? currentInvoiceData.payment_history : [];
         payments.forEach(p => {
-            let amt = (parseFloat(p.advanceamount) || 0);
+            // part already used by earlier invoices of the same order is not received for this invoice
+            let amt = Math.max(0, (parseFloat(p.advanceamount) || 0) - (parseFloat(p.used_by_earlier_invoices) || 0));
             let disc = (parseFloat(p.otherdiscount) || 0);
             otherDiscount += disc;
             let src = (p.sourceofpayment || '').toLowerCase().trim();
@@ -15492,10 +15768,12 @@ $(document).ready(function() {
         // Strict guard 2: ensure pending balance is 0 before allowing generate & save dispatch invoice (including special discount)
         let totalPaid = parseFloat(currentInvoiceData?.total_paid_amount || 0);
         if (payments.length > 0) {
-            totalPaid = payments.reduce((sum, p) => sum + (parseFloat(p.advanceamount) || 0) + (parseFloat(p.otherdiscount) || 0), 0);
+            // minus the part already used by earlier invoices of the same order
+            totalPaid = payments.reduce((sum, p) => sum + Math.max(0, (parseFloat(p.advanceamount) || 0) + (parseFloat(p.otherdiscount) || 0) - (parseFloat(p.used_by_earlier_invoices) || 0)), 0);
         }
         let balance = Math.round(Math.max(0, grandTotal - totalPaid) * 100) / 100;
-        if (balance > 0) {
+        let givenOnCredit = payments.some(p => (p.sourceofpayment || '').toString().toLowerCase().trim() === 'credit');
+        if (balance > 0 && !givenOnCredit) {
             let roleId = parseInt(CURRENT_APP_LOGINROLEID);
             if (isNaN(roleId)) {
                 roleId = parseInt($("body").data("loginroleid") || 99);
@@ -15503,7 +15781,7 @@ $(document).ready(function() {
             if (roleId < 3) {
                 Swal.fire({
                     title: "Pending Balance Due",
-                    html: `Cannot generate & save dispatch invoice while pending balance is <b>₹ ${balance.toFixed(2)}</b>.<br><br>Please clear the pending balance or auto-fill as Cash payment by adminsystem.`,
+                    html: `Cannot generate & save dispatch invoice while pending balance is <b>₹ ${balance.toFixed(2)}</b>.<br><br>Please clear the pending balance or auto-fill as Cash payment by adminsystem.<br><small class="text-muted">To give the plants on credit (pay later), open Receive Payment and choose Source of Payment = <b>Credit</b>.</small>`,
                     icon: "warning",
                     showCancelButton: true,
                     showDenyButton: true,
@@ -15523,7 +15801,7 @@ $(document).ready(function() {
             } else {
                 Swal.fire({
                     title: "Pending Balance Due",
-                    html: `Cannot generate & save dispatch invoice while pending balance is <b>₹ ${balance.toFixed(2)}</b>.<br><br>Please clear the pending balance to proceed with Dispatch Invoice.`,
+                    html: `Cannot generate & save dispatch invoice while pending balance is <b>₹ ${balance.toFixed(2)}</b>.<br><br>Please clear the pending balance to proceed with Dispatch Invoice.<br><small class="text-muted">To give the plants on credit (pay later), open Receive Payment and choose Source of Payment = <b>Credit</b>.</small>`,
                     icon: "warning",
                     showCancelButton: true,
                     confirmButtonColor: "#2563eb",

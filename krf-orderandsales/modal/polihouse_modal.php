@@ -319,37 +319,105 @@ if ($action == "saveupdatePolihouseDetails") {
 } else if ($action == "GetCultivationType") {
     echo json_encode(getCultivationTypeMaster($krfconn));
 } else if ($action == "GerminationBoxDataAfterSowing") {
-    $companyid = $_POST['companyid'];
-    $subcompanyid = $_POST['subcompanyid'];
-    $projectid = $_POST['projectid'];
-    $barcode = $_POST['qrcode'] ?? 'N/A';
+    $companyid = $_POST['companyid'] ?? '';
+    $subcompanyid = $_POST['subcompanyid'] ?? '';
+    $projectid = $_POST['projectid'] ?? '';
+    $barcode = trim($_POST['qrcode'] ?? 'N/A');
 
-    $sortby = "qrcode";
-    $sortbyvalue = $barcode;
+    try {
+        // Direct status and box record verification first
+        $chkQry = "SELECT * FROM krf_polyhouse_germinated_boxes WHERE qrcode = ? AND projectid = ? AND (tedit IS NULL OR tedit = '') LIMIT 1";
+        $chkStmt = $krfconn->prepare($chkQry);
+        if (!$chkStmt) {
+            throw new Exception("Database prepare error: " . $krfconn->error);
+        }
+        $chkStmt->bind_param("si", $barcode, $projectid);
+        $chkStmt->execute();
+        $boxRow = $chkStmt->get_result()->fetch_assoc();
+        $chkStmt->close();
 
-    $responsedata = getGerminationBoxQRCodeDetailsAfterSowing($krfconn, $projectid, '', $sortby, $sortbyvalue);
-    $response = [];
-    if (!empty($responsedata) && is_array($responsedata)) {
-        foreach ($responsedata as $reskey) {
-            $boxdata = getBoxReceivedAtPolyhouseCounts($krfconn, $projectid, $reskey['stockorderno'], $reskey['roottype']);
+        if (!$boxRow) {
+            echo json_encode([
+                'status' => 'error',
+                'error_type' => 'not_found',
+                'message' => 'No germination box found in system for QR code: ' . $barcode
+            ]);
+            exit;
+        }
 
-            // Fetch Sowing Date and Delivery Date from Stock Order
-            $sowingDate = "";
-            $deliveryDate = "";
+        // Check if box was already received in Germination Room
+        if ($boxRow['status'] === 'ReceivedAfterSowing') {
+            $recDate = !empty($boxRow['received_at']) ? date('d-M-Y H:i', strtotime($boxRow['received_at'])) : 'Earlier';
+            echo json_encode([
+                'status' => 'already_received_groom',
+                'boxid' => $boxRow['boxid'],
+                'receivedstatus' => 'ReceivedAfterSowing',
+                'received_at' => $recDate,
+                'message' => 'Box #' . $boxRow['boxid'] . ' (' . $barcode . ') has already been received in the Germination Room on ' . $recDate . '.'
+            ]);
+            exit;
+        }
+
+        // Check if box was already received at Polyhouse
+        if ($boxRow['status'] === 'ReceivedAtPolyhouse') {
+            echo json_encode([
+                'status' => 'already_received_polyhouse',
+                'boxid' => $boxRow['boxid'],
+                'receivedstatus' => 'ReceivedAtPolyhouse',
+                'message' => 'Box #' . $boxRow['boxid'] . ' (' . $barcode . ') is already received at Polyhouse.'
+            ]);
+            exit;
+        }
+
+        // Check if box was already allocated
+        if ($boxRow['status'] === 'Allocated') {
+            echo json_encode([
+                'status' => 'error',
+                'error_type' => 'already_allocated',
+                'boxid' => $boxRow['boxid'],
+                'receivedstatus' => 'Allocated',
+                'message' => 'Box #' . $boxRow['boxid'] . ' (' . $barcode . ') is already Allocated to a Polyhouse.'
+            ]);
+            exit;
+        }
+
+        // Verify status is PendingAllocation
+        if (strtolower($boxRow['status']) !== 'pendingallocation') {
+            echo json_encode([
+                'status' => 'error',
+                'error_type' => 'invalid_status',
+                'boxid' => $boxRow['boxid'],
+                'receivedstatus' => $boxRow['status'],
+                'message' => 'Box #' . $boxRow['boxid'] . ' has status "' . $boxRow['status'] . '". Only PendingAllocation boxes can be received in G-Room.'
+            ]);
+            exit;
+        }
+
+        // Box is valid and ready to be received
+        $reskey = $boxRow;
+        $boxdata = getBoxReceivedAtPolyhouseCounts($krfconn, $projectid, $reskey['stockorderno'], $reskey['roottype']);
+
+        // Fetch Sowing Date and Delivery Date from Stock Order
+        $sowingDate = "";
+        $deliveryDate = "";
+        if (!empty($reskey['stockorderno'])) {
             $orderQuery = "SELECT sowingdate, expected_delivery_date FROM krf_production_stockorder WHERE stockorder_no = ? AND projectid = ?";
-            $orderStmt = $krfconn->prepare($orderQuery);
-            $orderStmt->bind_param("si", $reskey['stockorderno'], $projectid);
-            $orderStmt->execute();
-            $orderResult = $orderStmt->get_result();
-            if ($orderRow = $orderResult->fetch_assoc()) {
-                $sowingDate = !empty($orderRow['sowingdate']) ? date('d-M-Y', strtotime($orderRow['sowingdate'])) : '';
-                $deliveryDate = !empty($orderRow['expected_delivery_date']) ? date('d-M-Y', strtotime($orderRow['expected_delivery_date'])) : '';
+            if ($orderStmt = $krfconn->prepare($orderQuery)) {
+                $orderStmt->bind_param("si", $reskey['stockorderno'], $projectid);
+                $orderStmt->execute();
+                $orderResult = $orderStmt->get_result();
+                if ($orderRow = $orderResult->fetch_assoc()) {
+                    $sowingDate = !empty($orderRow['sowingdate']) ? date('d-M-Y', strtotime($orderRow['sowingdate'])) : '';
+                    $deliveryDate = !empty($orderRow['expected_delivery_date']) ? date('d-M-Y', strtotime($orderRow['expected_delivery_date'])) : '';
+                }
+                $orderStmt->close();
             }
+        }
 
-            // Fetch sowingdate_internal from sowing details table
-            $sowingDateInternal = "";
-            $sowingIntQuery = "SELECT DISTINCT sowingdate_internal FROM krf_polyhouse_sowingplant_details WHERE germination_qrcode = ? AND projectid = ? LIMIT 1";
-            $sowingIntStmt = $krfconn->prepare($sowingIntQuery);
+        // Fetch sowingdate_internal from sowing details table
+        $sowingDateInternal = "";
+        $sowingIntQuery = "SELECT DISTINCT sowingdate_internal FROM krf_polyhouse_sowingplant_details WHERE germination_qrcode = ? AND projectid = ? LIMIT 1";
+        if ($sowingIntStmt = $krfconn->prepare($sowingIntQuery)) {
             $sowingIntStmt->bind_param("si", $reskey['qrcode'], $projectid);
             $sowingIntStmt->execute();
             $sowingIntResult = $sowingIntStmt->get_result();
@@ -357,71 +425,64 @@ if ($action == "saveupdatePolihouseDetails") {
                 $sowingDateInternal = !empty($sowingIntRow['sowingdate_internal']) ? date('d-M-Y', strtotime($sowingIntRow['sowingdate_internal'])) : '';
             }
             $sowingIntStmt->close();
-
-            $totaltrayinorder = $boxdata['total_boxes'] * $reskey['traycountinbox'];
-
-            $poldata = getPolyhouseData($krfconn, $projectid, "polyhouseid", $reskey['polyhouseid']);
-
-            $polyhousename = isset($poldata[0]['polyhousename']) ? $poldata[0]['polyhousename'] : '';
-
-            $sowinglocationid = $reskey['sowinglocationid'] ?? '';
-            if (empty($sowinglocationid) || $sowinglocationid == '0') {
-                $locQuery = "SELECT sowinglocationid FROM krf_polyhouse_sowingplant_details WHERE stockorder_no = ? AND roottype = ? AND projectid = ? AND sowinglocationid > 0 LIMIT 1";
-                if ($locStmt = $krfconn->prepare($locQuery)) {
-                    $locStmt->bind_param("ssi", $reskey['stockorderno'], $reskey['roottype'], $projectid);
-                    $locStmt->execute();
-                    $locRes = $locStmt->get_result();
-                    if ($locRow = $locRes->fetch_assoc()) {
-                        $sowinglocationid = $locRow['sowinglocationid'];
-                    }
-                    $locStmt->close();
-                }
-            }
-            if (empty($sowinglocationid) || $sowinglocationid == '0') {
-                $locQuery2 = "SELECT sowinglocationid FROM krf_polyhouse_sowingplant_header WHERE stockorderno = ? AND projectid = ? AND sowinglocationid > 0 LIMIT 1";
-                if ($locStmt2 = $krfconn->prepare($locQuery2)) {
-                    $locStmt2->bind_param("si", $reskey['stockorderno'], $projectid);
-                    $locStmt2->execute();
-                    $locRes2 = $locStmt2->get_result();
-                    if ($locRow2 = $locRes2->fetch_assoc()) {
-                        $sowinglocationid = $locRow2['sowinglocationid'];
-                    }
-                    $locStmt2->close();
-                }
-            }
-
-            $response = [
-                'receivedstatus' => $reskey['status'],
-                'boxid' => $reskey['boxid'],
-                'totalbox' => $boxdata['total_boxes'],
-                'allocatedbox' => $boxdata['allocated_boxes'],
-                'unallocatedbox' => $boxdata['unallocated_boxes'],
-                'traycountinbox' => $reskey['traycountinbox'],
-                'totaltrayinorder' => $totaltrayinorder,
-                'stockorderno' => $reskey['stockorderno'],
-                'productid' => $reskey['productid'],
-                'productname' => $reskey['productname'],
-                'polyhouseid' => $reskey['polyhouseid'],
-                'polyhousename' => $polyhousename,
-                'polyhouse_locationid' => isset($poldata[0]['locationid']) ? $poldata[0]['locationid'] : '',
-                'boxpackingdate' => $reskey['boxpackingdate'],
-                'boxopeningdate' => $reskey['boxopeningdate'],
-                'roottype' => $reskey['roottype'],
-                'sowinglocationid' => $sowinglocationid,
-                'sowingdate' => $sowingDate,
-                'sowingdate_internal' => $sowingDateInternal,
-                'deliverydate' => $deliveryDate,
-                'boxcreateddate' => !empty($reskey['created_at']) ? date('d-M-Y', strtotime($reskey['created_at'])) : '',
-                'boxpackingdatedsp' => !empty($reskey['boxpackingdate']) ? date('d-M-Y', strtotime($reskey['boxpackingdate'])) : '',
-                'boxopeningdatedsp' => !empty($reskey['boxopeningdate']) ? date('d-M-Y', strtotime($reskey['boxopeningdate'])) : ''
-            ];
         }
-        echo json_encode($response);
 
-    } else {
+        $totaltrayinorder = ($boxdata['total_boxes'] ?? 0) * ($reskey['traycountinbox'] ?? 0);
+
+        $polyhousename = '';
+        $polyhouse_locid = '';
+        if (!empty($reskey['polyhouseid'])) {
+            $poldata = getPolyhouseData($krfconn, $projectid, "polyhouseid", $reskey['polyhouseid']);
+            $polyhousename = isset($poldata[0]['polyhousename']) ? $poldata[0]['polyhousename'] : '';
+            $polyhouse_locid = isset($poldata[0]['locationid']) ? $poldata[0]['locationid'] : '';
+        }
+
+        $sowinglocationid = $reskey['sowinglocationid'] ?? '';
+        if (empty($sowinglocationid) || $sowinglocationid == '0') {
+            $locQuery = "SELECT sowinglocationid FROM krf_polyhouse_sowingplant_details WHERE stockorder_no = ? AND roottype = ? AND projectid = ? AND sowinglocationid IS NOT NULL AND sowinglocationid NOT IN ('', '0') LIMIT 1";
+            if ($locStmt = $krfconn->prepare($locQuery)) {
+                $locStmt->bind_param("ssi", $reskey['stockorderno'], $reskey['roottype'], $projectid);
+                $locStmt->execute();
+                $locRes = $locStmt->get_result();
+                if ($locRow = $locRes->fetch_assoc()) {
+                    $sowinglocationid = $locRow['sowinglocationid'];
+                }
+                $locStmt->close();
+            }
+        }
+
+        $response = [
+            'status' => 'success',
+            'receivedstatus' => $reskey['status'],
+            'boxid' => $reskey['boxid'],
+            'totalbox' => $boxdata['total_boxes'] ?? 0,
+            'allocatedbox' => $boxdata['allocated_boxes'] ?? 0,
+            'unallocatedbox' => $boxdata['unallocated_boxes'] ?? 0,
+            'traycountinbox' => $reskey['traycountinbox'],
+            'totaltrayinorder' => $totaltrayinorder,
+            'stockorderno' => $reskey['stockorderno'],
+            'productid' => $reskey['productid'],
+            'productname' => $reskey['productname'],
+            'polyhouseid' => $reskey['polyhouseid'],
+            'polyhousename' => $polyhousename,
+            'polyhouse_locationid' => $polyhouse_locid,
+            'boxpackingdate' => $reskey['boxpackingdate'],
+            'boxopeningdate' => $reskey['boxopeningdate'],
+            'roottype' => $reskey['roottype'],
+            'sowinglocationid' => $sowinglocationid,
+            'sowingdate' => $sowingDate,
+            'sowingdate_internal' => $sowingDateInternal,
+            'deliverydate' => $deliveryDate,
+            'boxcreateddate' => !empty($reskey['created_at']) ? date('d-M-Y', strtotime($reskey['created_at'])) : '',
+            'boxpackingdatedsp' => !empty($reskey['boxpackingdate']) ? date('d-M-Y', strtotime($reskey['boxpackingdate'])) : '',
+            'boxopeningdatedsp' => !empty($reskey['boxopeningdate']) ? date('d-M-Y', strtotime($reskey['boxopeningdate'])) : ''
+        ];
+        echo json_encode($response);
+    } catch (Throwable $e) {
         echo json_encode([
             'status' => 'error',
-            'message' => 'No plant data found for the given QR code.'
+            'error_type' => 'server_exception',
+            'message' => 'Server Error: ' . $e->getMessage()
         ]);
     }
 } else if ($action == "UpdateReceivedGboxatGroom") {
@@ -1532,7 +1593,7 @@ if ($action == "saveupdatePolihouseDetails") {
                 }
             }
 
-            // 3. Move trays for this box into polyhouse plant inventory
+            // 3. Move trays for this box into polyhouse plant inventory (bed_no and bedrackname left unassigned/NULL)
             $moveSql = "INSERT INTO krf_polyhouse_plant_details (
                                 psono, roottype, sowingplantid, stockorder_no, locationid,
                                 labourid, polyhouseid, projectid, lotno,
@@ -1545,7 +1606,7 @@ if ($action == "saveupdatePolihouseDetails") {
                                 s.labourid, ?, s.projectid, s.lotno,
                                 s.sowingbatchno, s.barcode, s.productid,
                                 s.productname, s.trayid, s.traycavity,
-                                ?, ?, ?,
+                                NULL, NULL, NULL,
                                 NOW(), 'Polyhouse', ?, s.remarks, s.sowing_date, s.sowingdate_internal, s.sowinglotno_internal, s.sowingbatchno, s.dispatchdate_internal, ?
                             FROM krf_polyhouse_sowingplant_details s
                             WHERE (s.germinationboxid = ? OR (s.germination_qrcode = ? AND s.germination_qrcode != '')) 
@@ -1557,18 +1618,15 @@ if ($action == "saveupdatePolihouseDetails") {
             $moveLimit = ($traycountinbox > 0) ? $traycountinbox : 100;
             $moveStmt = $krfconn->prepare($moveSql);
             $moveStmt->bind_param(
-                 "sisssssisii",
+                 "sissisii",
                  $locationid,    // ? 1 (s)
                  $polyhouseid,   // ? 2 (i)
-                 $trayposition,  // ? 3 (s)
-                 $bedrackname,   // ? 4 (s)
-                 $bedrackname,   // ? 5 (s)
-                 $targetStatus,  // ? 6 (s)
-                 $loginid,       // ? 7 (s)
-                 $bid,           // ? 8 (i)
-                 $boxQrcode,     // ? 9 (s)
-                 $projectid,     // ? 10 (i)
-                 $moveLimit      // ? 11 (i)
+                 $targetStatus,  // ? 3 (s)
+                 $loginid,       // ? 4 (s)
+                 $bid,           // ? 5 (i)
+                 $boxQrcode,     // ? 6 (s)
+                 $projectid,     // ? 7 (i)
+                 $moveLimit      // ? 8 (i)
              );
 
             $moveStmt->execute();
@@ -1619,7 +1677,7 @@ if ($action == "saveupdatePolihouseDetails") {
         $krfconn->commit();
         echo json_encode([
             "status" => "success",
-            "message" => "Allocation completed successfully. Total $totalInserted trays moved.",
+            "message" => "Total $totalInserted trays received into polyhouse successfully.",
             "data" => [
                 "allocatedtrays" => $totalInserted
             ]

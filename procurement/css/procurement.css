@@ -1,0 +1,727 @@
+/* =====================================================================
+   Procurement module: one shared design for every page.
+   Works on top of the Bootstrap 4 that header.php loads.
+   Text is black (#111827); secondary text is dark grey (#374151) so it stays easy to read.
+   ===================================================================== */
+
+.proc-page, .proc-modal {
+    --pc-text: #111827;
+    --pc-text-2: #374151;
+    --pc-text-3: #4b5563;
+    --pc-primary: #1d4ed8;
+    --pc-primary-dark: #1e40af;
+    --pc-primary-light: #eff6ff;
+    --pc-green: #047857;
+    --pc-amber: #b45309;
+    --pc-red: #b91c1c;
+    --pc-border: #e5e7eb;
+    --pc-border-2: #d1d5db;
+    --pc-bg: #f5f6f8;
+    --pc-head-bg: #f3f4f6;
+    --pc-shadow: 0 1px 2px rgba(17, 24, 39, 0.06);
+    --pc-radius: 10px;
+}
+
+.proc-page {
+    padding: 18px 20px 40px;
+    background: var(--pc-bg);
+    min-height: 100vh;
+    color: var(--pc-text);
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+    font-size: 14px;
+}
+/* The app's global styles use a thin display font and grey search boxes: keep this module plain and readable */
+.proc-page, .proc-page h1, .proc-page h2, .proc-page h3, .proc-page h4, .proc-page h5, .proc-page h6,
+.proc-page input, .proc-page select, .proc-page textarea, .proc-page button, .proc-page .btn, .proc-page table,
+.proc-modal, .proc-modal h5, .proc-modal input, .proc-modal select, .proc-modal textarea, .proc-modal .btn,
+.proc-page .select2-container, .select2-dropdown {
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif !important;
+    letter-spacing: 0 !important;
+}
+.proc-page input[type=search], .proc-page input[type=text], .proc-page input[type=number], .proc-page input[type=date],
+.proc-page select, .proc-page textarea { background-color: #fff !important; color: var(--pc-text) !important; font-weight: 400 !important; }
+.proc-page input::placeholder, .proc-modal input::placeholder, .proc-page textarea::placeholder { color: #6b7280 !important; font-weight: 400 !important; }
+.proc-page a { color: var(--pc-primary); }
+.proc-page a:hover { color: var(--pc-primary-dark); }
+.proc-page .muted, .proc-modal .muted { color: var(--pc-text-3); font-size: 12.5px; font-weight: 400; }
+.proc-page .name { font-weight: 600; color: var(--pc-text); }
+.proc-page .num, .proc-modal .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.proc-page .font-monospace { font-family: Consolas, "Courier New", monospace !important; font-size: 13px; }
+
+/* ---------- Page header ---------- */
+.proc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 16px;
+}
+.proc-head h4 {
+    margin: 0;
+    font-size: 21px !important;
+    font-weight: 700 !important;
+    color: var(--pc-text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.proc-head h4 .fa { display: none; }
+.proc-head .sub { color: var(--pc-text-2); font-size: 14px; margin-top: 3px; }
+.proc-head .head-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.proc-back { display: inline-flex; align-items: center; gap: 6px; color: var(--pc-text-2) !important; font-size: 13.5px; margin-bottom: 6px; }
+.proc-back:hover { color: var(--pc-text) !important; text-decoration: none; }
+
+/* ---------- Summary numbers ---------- */
+.proc-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.proc-tile {
+    background: #fff;
+    border: 1px solid var(--pc-border);
+    border-radius: var(--pc-radius);
+    padding: 12px 16px;
+    box-shadow: var(--pc-shadow);
+}
+.proc-tile .lbl { color: var(--pc-text-2); font-size: 13px; font-weight: 500; }
+.proc-tile .val { color: var(--pc-text); font-size: 24px; font-weight: 700; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.proc-tile.red .val { color: var(--pc-red); }
+.proc-tile.green .val { color: var(--pc-green); }
+.proc-tile.blue .val { color: var(--pc-text); }
+
+/* ---------- Cards ---------- */
+.proc-card {
+    background: #fff;
+    border: 1px solid var(--pc-border);
+    border-radius: var(--pc-radius);
+    box-shadow: var(--pc-shadow);
+    overflow: hidden;
+}
+.proc-card-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--pc-text);
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--pc-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.proc-card-body { padding: 16px; }
+
+/* Older toolbar markup (forms use it as a small title row) */
+.proc-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--pc-border);
+    background: #fff;
+    color: var(--pc-text);
+}
+.proc-toolbar strong { font-size: 15px; }
+.proc-toolbar .grow { flex: 1 1 auto; }
+
+/* ---------- Filter bar ---------- */
+.pf-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--pc-border);
+    background: #fff;
+}
+.pf-field { display: flex; flex-direction: column; gap: 4px; min-width: 150px; flex: 0 1 180px; }
+.pf-field.pf-grow { flex: 1 1 240px; min-width: 200px; }
+.pf-field.pf-date { flex: 0 1 160px; min-width: 140px; }
+.pf-field label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--pc-text);
+    margin: 0;
+}
+.pf-field .form-control {
+    height: 36px !important;
+    font-size: 14px !important;
+    color: var(--pc-text) !important;
+    border: 1px solid var(--pc-border-2);
+    border-radius: 8px;
+    padding: 6px 10px !important;
+    background-color: #fff;
+}
+.pf-field .form-control:focus { border-color: var(--pc-primary); box-shadow: 0 0 0 3px rgba(29, 78, 216, .15); }
+.pf-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; padding-bottom: 1px; }
+.pf-summary {
+    padding: 8px 16px;
+    font-size: 13px;
+    color: var(--pc-text-2);
+    background: #fafafa;
+    border-bottom: 1px solid var(--pc-border);
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+.pf-summary b { color: var(--pc-text); }
+
+/* ---------- Tables ---------- */
+.proc-table-wrap { max-height: 68vh; overflow: auto; }
+.proc-table { width: 100%; margin: 0; color: var(--pc-text); border-collapse: separate; border-spacing: 0; }
+.proc-page .proc-table thead th, .proc-modal .proc-table thead th {
+    background: var(--pc-head-bg) !important;
+    color: var(--pc-text) !important;
+    font-weight: 600;
+    font-size: 13px !important;
+    text-transform: none;
+    letter-spacing: 0;
+    padding: 10px 12px !important;
+    border-top: 0;
+    border-bottom: 1px solid var(--pc-border-2);
+    white-space: nowrap;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    vertical-align: bottom;
+}
+.proc-page .proc-table td, .proc-modal .proc-table td {
+    padding: 10px 12px !important;
+    font-size: 14px !important;
+    border-top: 0;
+    border-bottom: 1px solid var(--pc-border);
+    vertical-align: middle !important;
+    color: var(--pc-text);
+}
+.proc-table tbody tr:hover td { background: #f9fafb; }
+.proc-table tfoot td { background: #fafafa; font-weight: 700; border-top: 1px solid var(--pc-border-2); }
+.proc-table .row-actions { white-space: nowrap; text-align: right; }
+
+.proc-empty { text-align: center; color: var(--pc-text-2); padding: 40px 16px !important; font-size: 14px; }
+
+/* ---------- Status labels ---------- */
+.proc-badge {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    border: 1px solid transparent;
+}
+.proc-badge.active, .proc-badge.received, .proc-badge.posted { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+.proc-badge.inactive, .proc-badge.cancelled { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
+.proc-badge.draft { background: #f3f4f6; color: #1f2937; border-color: #d1d5db; }
+.proc-badge.approved { background: #eff6ff; color: #1e40af; border-color: #bfdbfe; }
+.proc-badge.partial { background: #fffbeb; color: #92400e; border-color: #fde68a; }
+.proc-badge.closed { background: #f5f3ff; color: #5b21b6; border-color: #ddd6fe; }
+
+/* ---------- Buttons ---------- */
+.proc-page .btn, .proc-modal .btn { border-radius: 8px; font-weight: 500; }
+.proc-page .btn-sm, .proc-modal .btn-sm { padding: 6px 12px; font-size: 13.5px; }
+.btn-proc { background: var(--pc-primary); border-color: var(--pc-primary); color: #fff !important; }
+.btn-proc:hover, .btn-proc:focus { background: var(--pc-primary-dark); border-color: var(--pc-primary-dark); color: #fff !important; }
+.proc-page .btn-light, .proc-modal .btn-light { background: #fff; border: 1px solid var(--pc-border-2); color: var(--pc-text); }
+.proc-page .btn-light:hover { background: #f3f4f6; }
+.btn-icon { padding: 4px 10px !important; font-size: 13px !important; }
+.proc-page .btn-outline-primary { color: var(--pc-primary); border-color: #93c5fd; }
+.proc-page .btn-outline-secondary { color: var(--pc-text); border-color: var(--pc-border-2); }
+.proc-page .btn-outline-secondary:hover { background: #f3f4f6; color: var(--pc-text); }
+
+/* ---------- Forms and pop-ups ---------- */
+.proc-modal .modal-header { background: #fff; color: var(--pc-text); padding: 14px 18px; border-bottom: 1px solid var(--pc-border); }
+.proc-modal .modal-header .close { color: var(--pc-text); opacity: .6; text-shadow: none; }
+.proc-modal .modal-title { font-weight: 700; font-size: 17px; color: var(--pc-text); }
+.proc-modal .modal-body { padding: 16px 18px; }
+.proc-modal .modal-footer { padding: 12px 18px; border-top: 1px solid var(--pc-border); }
+.proc-modal label, .proc-page .proc-modal label { font-size: 13px; font-weight: 600; color: var(--pc-text); margin-bottom: 4px; }
+.proc-modal label .req { color: var(--pc-red); }
+.proc-modal .form-group { margin-bottom: 12px; }
+.proc-modal .form-control { color: var(--pc-text) !important; border-color: var(--pc-border-2); border-radius: 8px; font-size: 14px !important; }
+.proc-modal .section-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--pc-text);
+    border-bottom: 1px solid var(--pc-border);
+    padding-bottom: 6px;
+    margin: 6px 0 12px;
+}
+.proc-modal .hint { color: var(--pc-text-3); font-size: 12.5px; margin-top: 3px; }
+.proc-modal .select2-container { width: 100% !important; }
+@media (min-width: 992px) { .proc-modal .modal-xl { max-width: 960px; } }
+@media (min-width: 1200px) { .proc-modal .modal-xl { max-width: 1140px; } }
+#packBody select[name="u_unit[]"] { min-width: 130px; }
+.proc-page input[type=checkbox] { width: 16px; height: 16px; margin: 0; vertical-align: middle; cursor: pointer; }
+
+/* Sticky save bar at the bottom of long forms */
+.proc-savebar {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    background: #fff;
+    border: 1px solid var(--pc-border);
+    border-radius: var(--pc-radius);
+    box-shadow: 0 -2px 8px rgba(17, 24, 39, .06);
+    padding: 10px 16px;
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+    align-items: center;
+    flex-wrap: wrap;
+}
+.proc-savebar .savebar-info { margin-right: auto; color: var(--pc-text-2); font-size: 13.5px; }
+
+/* Select2 inside the module */
+.proc-page .select2-container--default .select2-selection--single { height: 36px; border-color: var(--pc-border-2); border-radius: 8px; }
+.proc-page .select2-container--default .select2-selection--single .select2-selection__rendered { line-height: 34px; color: var(--pc-text); }
+.proc-page .select2-container--default .select2-selection--single .select2-selection__arrow { height: 34px; }
+
+/* ---------- Printable documents (PO, GRN, return, issue slip) ---------- */
+.po-doc { background: #fff; border: 1px solid var(--pc-border); border-radius: var(--pc-radius); padding: 24px; box-shadow: var(--pc-shadow); color: #111827; }
+.po-doc h2 { font-size: 20px; font-weight: 800; letter-spacing: .03em; margin: 0; color: #111827; }
+.po-doc .co-name { font-size: 18px; font-weight: 700; }
+.po-doc .box { border: 1px solid var(--pc-border); border-radius: 8px; padding: 10px 12px; height: 100%; }
+.po-doc .box .ttl { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: #374151; font-weight: 700; margin-bottom: 4px; }
+.po-doc .small, .po-doc .text-muted { color: #111827 !important; }
+.po-doc table.lines th { background: #f3f4f6; color: #111827 !important; font-size: 12.5px !important; padding: 7px 8px !important; }
+.po-doc table.lines td { font-size: 13px !important; padding: 7px 8px !important; color: #111827; }
+.po-doc table.lines td, .po-doc table.lines th { border: 1px solid var(--pc-border) !important; }
+.po-doc .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.po-doc .tot td { padding: 4px 8px !important; font-size: 13.5px !important; }
+.po-doc .tot .grand td { font-weight: 800; font-size: 15px !important; border-top: 2px solid #111827 !important; }
+.po-doc .sign { border-top: 1px solid #6b7280; padding-top: 4px; margin-top: 48px; text-align: center; font-size: 12.5px; }
+.po-hist li { margin-bottom: 10px; color: var(--pc-text); }
+.side-card { background: #fff; border: 1px solid var(--pc-border); border-radius: var(--pc-radius); padding: 14px 16px; margin-bottom: 14px; }
+.side-card h6 { font-size: 14px; font-weight: 700; margin: 0 0 10px; color: var(--pc-text); }
+
+@media print {
+    body * { visibility: hidden; }
+    [data-print], [data-print] * { visibility: visible; }
+    [data-print] { position: absolute; left: 0; top: 0; width: 100%; border: 0 !important; box-shadow: none !important; padding: 0 !important; }
+    .no-print { display: none !important; }
+    @page { size: A4; margin: 12mm; }
+}
+
+/* ---------- Inside the dashboard frame ----------
+   header.php hides its header and footer only when the URL has iframe=true, and links between pages do not
+   carry it. header.php adds the is-iframe class to <html> whenever the page is inside a frame. */
+.is-iframe .navbar-premium,
+.is-iframe .company-header-strip,
+.is-iframe .premium-footer { display: none !important; }
+
+@media (max-width: 576px) {
+    .proc-page { padding: 12px 10px 30px; }
+    .pf-field, .pf-field.pf-grow, .pf-field.pf-date { flex: 1 1 100%; }
+    .pf-actions { margin-left: 0; width: 100%; }
+}
+
+/* Codes and dates stay on one line */
+.proc-page .proc-table td.font-monospace, .proc-page .proc-table td.text-nowrap { white-space: nowrap; }
+.proc-page .proc-table td.name { min-width: 160px; }
+.proc-page .text-uppercase::placeholder, .proc-modal .text-uppercase::placeholder { text-transform: none; }
+
+/* Links styled as buttons keep the button's own text colour */
+.proc-page a.btn-light, .proc-page a.btn-outline-secondary { color: var(--pc-text) !important; }
+.proc-page a.btn-success, .proc-page a.btn-danger, .proc-page a.btn-proc { color: #fff !important; }
+.proc-page a.btn-outline-success { color: #047857 !important; }
+.proc-page a.btn-outline-success:hover { color: #fff !important; }
+.proc-page a.btn:hover { text-decoration: none; }
+.proc-page .proc-table-wrap > .proc-table { min-width: 1000px; }
+
+/* =====================================================================
+   Compact layout (one-line header, small summary boxes, tables fill the screen)
+   ===================================================================== */
+.proc-page { padding: 12px 16px 24px; }
+.proc-back { margin-bottom: 2px; font-size: 13px; }
+.proc-head { margin-bottom: 10px; gap: 10px; flex-wrap: nowrap; }
+.proc-head > div:first-child { display: flex; align-items: baseline; gap: 12px; min-width: 0; flex: 1 1 auto; }
+.proc-head h4 { font-size: 19px !important; white-space: nowrap; flex-wrap: nowrap; }
+.proc-head .sub { margin: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.proc-head .head-actions { flex: 0 0 auto; }
+
+.proc-tiles { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.proc-tile { padding: 7px 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.proc-tile .lbl { font-size: 12.5px; }
+.proc-tile .val { font-size: 18px; line-height: 1.2; }
+
+.pf-bar { padding: 10px 12px; gap: 10px; }
+.pf-field { min-width: 130px; flex: 0 1 165px; gap: 3px; }
+.pf-field.pf-grow { flex: 1 1 220px; min-width: 180px; }
+.pf-field.pf-date { flex: 0 1 150px; min-width: 135px; }
+.pf-field label { font-size: 12px; }
+.pf-field .form-control { height: 34px !important; padding: 5px 9px !important; font-size: 13.5px !important; }
+.pf-summary { padding: 6px 12px; font-size: 12.5px; }
+
+/* Tables: rows stay on one line, the table fills the rest of the screen */
+.proc-table-wrap { max-height: calc(100vh - 150px); min-height: 320px; }
+.proc-page .proc-table thead th, .proc-modal .proc-table thead th { padding: 8px 10px !important; font-size: 12.5px !important; }
+.proc-page .proc-table td, .proc-modal .proc-table td { padding: 6px 10px !important; font-size: 13.5px !important; line-height: 1.35; }
+.proc-page .proc-table-wrap .proc-table td { white-space: nowrap; }
+.proc-page .proc-table-wrap .proc-table td.wrap { white-space: normal; min-width: 220px; max-width: 380px; }
+.proc-page .proc-table td .muted { font-size: 12px; }
+.proc-page .proc-table td .inline-note { color: var(--pc-text-3); font-size: 12px; font-weight: 400; margin-left: 6px; }
+.proc-page .proc-table .btn-icon { padding: 3px 9px !important; font-size: 12.5px !important; }
+.proc-page .proc-table td.name { min-width: 0; }
+
+/* Forms */
+.proc-card-title { padding: 9px 14px; font-size: 14.5px; }
+.proc-card-body { padding: 12px 14px; }
+.proc-modal .form-group { margin-bottom: 10px; }
+.proc-savebar { padding: 8px 14px; }
+.proc-page .mb-3 { margin-bottom: 12px !important; }
+
+/* header.php makes every checkbox twice as big (transform: scale(2)); keep normal size here */
+.proc-page input[type=checkbox], .proc-modal input[type=checkbox] {
+    transform: none !important; -webkit-transform: none !important;
+    width: 17px; height: 17px; margin: 0 !important; accent-color: #1d4ed8;
+}
+
+/* ---------- Click a column heading to sort ---------- */
+.proc-table thead th.sortable { cursor: pointer; user-select: none; }
+.proc-table thead th.sortable:hover { background: #e5e7eb !important; }
+.proc-table thead th.sortable::after { content: "\2195"; color: #9ca3af; font-size: 11px; margin-left: 5px; }
+.proc-table thead th.sort-asc::after { content: "\25B2"; color: #111827; font-size: 10px; }
+.proc-table thead th.sort-desc::after { content: "\25BC"; color: #111827; font-size: 10px; }
+
+/* ---------- First column (checkbox) stays in place when the table slides sideways ---------- */
+.proc-table.sticky-first thead th:first-child,
+.proc-table.sticky-first tbody td:first-child,
+.proc-table.sticky-first tfoot td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: #fff;
+    box-shadow: inset -1px 0 0 var(--pc-border-2);
+    text-align: center;
+    width: 44px;
+    min-width: 44px;
+}
+.proc-table.sticky-first thead th:first-child { z-index: 4; background: var(--pc-head-bg) !important; }
+.proc-table.sticky-first tbody tr:hover td:first-child { background: #f9fafb; }
+.proc-table.sticky-first tfoot td:first-child { background: #fafafa; }
+.proc-page { min-height: 0; padding-bottom: 12px; }
+body:has(.proc-page) { padding-bottom: 0 !important; } /* header.php adds 100px of empty space under every page */
+
+/* =====================================================================
+   Karjee Farms theme: brand green (from the logo and karjeefarm.com), soft tints,
+   coloured summary tiles. Body text stays black for easy reading.
+   ===================================================================== */
+.proc-page, .proc-modal {
+    --pc-primary: #2e7d32;
+    --pc-primary-dark: #1b5e20;
+    --pc-primary-light: #e8f5e9;
+    --pc-green: #2e7d32;
+    --kf-deep: #14532d;
+    --kf-tint: #f2f8f2;
+    --kf-line: #cfe5d1;
+    --pc-bg: #f4f8f4;
+    --pc-head-bg: #e9f4ea;
+    --pc-border: #e3ece4;
+    --pc-shadow: 0 1px 3px rgba(20, 83, 45, .07), 0 1px 2px rgba(20, 83, 45, .04);
+}
+.proc-page { background: linear-gradient(180deg, #eef6ef 0, var(--pc-bg) 160px); }
+
+/* Page title with a leaf mark */
+.proc-head h4 { color: var(--kf-deep) !important; display: flex; align-items: center; gap: 9px; }
+.proc-head h4::before {
+    content: "\f06c"; font-family: FontAwesome; font-weight: normal; font-size: 14px;
+    width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
+    color: #fff; background: linear-gradient(135deg, #43a047, #1b5e20); box-shadow: 0 2px 6px rgba(27, 94, 32, .3);
+}
+.proc-back { color: var(--pc-primary-dark) !important; font-weight: 600; }
+
+/* Summary tiles: icon, label, number; each tile has its own soft colour */
+.proc-tile {
+    --t: #2e7d32; --t-bg: #e8f5e9;
+    border: 1px solid var(--pc-border); border-left: 4px solid var(--t);
+    background: linear-gradient(90deg, var(--t-bg) 0, #fff 70%); box-shadow: var(--pc-shadow);
+    transition: transform .15s ease, box-shadow .15s ease;
+}
+.proc-tile:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(20, 83, 45, .10); }
+.proc-tiles .proc-tile:nth-child(4n+2) { --t: #00897b; --t-bg: #e0f2f1; }
+.proc-tiles .proc-tile:nth-child(4n+3) { --t: #ef8f00; --t-bg: #fff4e0; }
+.proc-tiles .proc-tile:nth-child(4n+4) { --t: #1e88e5; --t-bg: #e3f0fc; }
+.proc-tiles .proc-tile.green { --t: #2e7d32; --t-bg: #e8f5e9; }
+.proc-tiles .proc-tile.red { --t: #d32f2f; --t-bg: #fdecea; }
+.proc-tile .val, .proc-tile.blue .val { color: var(--t) !important; }
+.proc-tile .lbl { color: #1f2937; font-weight: 600; flex: 1 1 auto; }
+.proc-tile .tile-ic {
+    flex: 0 0 auto; width: 30px; height: 30px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--t); color: #fff; font-size: 13px; box-shadow: 0 2px 5px rgba(0, 0, 0, .12);
+}
+
+/* Cards and filters */
+.proc-card { border: 1px solid var(--pc-border); box-shadow: var(--pc-shadow); border-top: 3px solid var(--pc-primary); }
+.proc-card-title { color: var(--kf-deep); background: var(--kf-tint); border-bottom-color: var(--kf-line); }
+.pf-bar { background: var(--kf-tint); border-bottom: 1px solid var(--kf-line); }
+.pf-field label { color: var(--kf-deep) !important; font-weight: 600 !important; }
+.pf-field .form-control:focus, .proc-page .form-control:focus, .proc-modal .form-control:focus {
+    border-color: #43a047 !important; box-shadow: 0 0 0 3px rgba(67, 160, 71, .18) !important;
+}
+.pf-summary b { color: var(--kf-deep); }
+
+/* Tables: green header, soft green hover */
+.proc-page .proc-table thead th, .proc-modal .proc-table thead th {
+    background: var(--pc-head-bg) !important; color: var(--kf-deep) !important;
+    border-bottom: 2px solid #a5d6a7 !important; font-weight: 700 !important;
+}
+.proc-table thead th.sortable:hover { background: #d7ecd9 !important; }
+.proc-table thead th.sort-asc::after, .proc-table thead th.sort-desc::after { color: var(--pc-primary); }
+.proc-page .proc-table tbody tr:hover > td { background: #f1f8f1 !important; }
+.proc-page .proc-table tbody tr.is-selected > td,
+.proc-page .proc-table tbody tr:has(input.chk:checked) > td { background: #e6f4e7 !important; }
+.proc-page input[type=checkbox], .proc-modal input[type=checkbox] { accent-color: #2e7d32 !important; }
+
+/* Buttons */
+.btn-proc { background: linear-gradient(135deg, #388e3c, #1b5e20) !important; border: 0 !important; box-shadow: 0 2px 6px rgba(27, 94, 32, .25); }
+.btn-proc:hover, .btn-proc:focus { background: linear-gradient(135deg, #2e7d32, #14532d) !important; box-shadow: 0 3px 10px rgba(27, 94, 32, .35); }
+.proc-page .btn-light, .proc-modal .btn-light { background: #fff; border: 1px solid #cfe0d0; color: #1f2937; }
+.proc-page .btn-light:hover, .proc-modal .btn-light:hover { background: var(--kf-tint); border-color: #a5d6a7; color: var(--kf-deep); }
+.proc-page .btn-outline-success { color: #2e7d32; border-color: #66bb6a; }
+.proc-page .btn-outline-success:hover { background: #2e7d32; border-color: #2e7d32; color: #fff !important; }
+.proc-page .btn-outline-primary { color: #b45309; border-color: #f0b35a; }
+.proc-page .btn-outline-primary:hover { background: #ef8f00; border-color: #ef8f00; color: #fff !important; }
+
+/* Status badges in brand colours */
+.proc-badge.approved { background: #e0f2f1; color: #00695c; border-color: #b2dfdb; }
+.proc-badge.closed { background: #e8f5e9; color: #1b5e20; border-color: #a5d6a7; }
+
+/* Popups: green title bar */
+.proc-modal .modal-content { border: 0; border-radius: 12px; overflow: hidden; box-shadow: 0 12px 40px rgba(20, 83, 45, .25); }
+.proc-modal .modal-header { background: linear-gradient(135deg, #2e7d32, #1b5e20) !important; border-bottom: 0 !important; }
+.proc-modal .modal-header .modal-title, .proc-modal .modal-header .close { color: #fff !important; opacity: 1; }
+
+/* Bottom save / selection bar */
+.proc-savebar { border-top: 3px solid var(--pc-primary) !important; background: #fff; box-shadow: 0 -4px 14px rgba(20, 83, 45, .08); }
+.proc-savebar .savebar-info b { color: var(--kf-deep); }
+
+/* Select2 picks */
+.select2-container--default .select2-results__option--highlighted[aria-selected] { background-color: #2e7d32 !important; }
+
+/* Order type tags: Seeds (green) / Other items (orange) */
+.type-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap; }
+.type-tag.seed { background: #e8f5e9; color: #1b5e20; border-color: #a5d6a7; }
+.type-tag.item { background: #fff4e0; color: #9a4b00; border-color: #f6cf8f; }
+.btn-proc.btn-proc-alt { background: linear-gradient(135deg, #f59e0b, #c2410c) !important; box-shadow: 0 2px 6px rgba(194, 65, 12, .25); }
+.btn-proc.btn-proc-alt:hover { background: linear-gradient(135deg, #ea8a00, #9a3412) !important; }
+.order-chip { margin-left: 4px; }
+
+/* Sr. no. column (added by proc_common.js to every list table) */
+.proc-table.has-sr tbody { counter-reset: sr; }
+.proc-table.has-sr tbody tr.sr-row { counter-increment: sr; }
+.proc-table.has-sr td.sr-col::before { content: counter(sr); }
+.proc-table th.sr-col, .proc-table td.sr-col { width: 48px; text-align: center; white-space: nowrap; }
+.proc-page .proc-table td.sr-col { color: #4b5563; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* =====================================================================
+   Darker look (2026-11-21): deep green table headers and solid, dark summary tiles.
+   ===================================================================== */
+.proc-page, .proc-modal { --pc-head-bg: #1b5e20; }
+.proc-page .proc-table thead th, .proc-modal .proc-table thead th {
+    background: #1b5e20 !important; color: #fff !important; border-bottom: 0 !important;
+    border-right: 1px solid rgba(255, 255, 255, .08);
+}
+.proc-table thead th.sortable:hover { background: #2e7d32 !important; }
+.proc-table thead th.sortable::after { color: rgba(255, 255, 255, .55); }
+.proc-table thead th.sort-asc::after, .proc-table thead th.sort-desc::after { color: #c8e6c9; }
+.proc-page .proc-table thead input[type=checkbox] { accent-color: #a5d6a7 !important; }
+
+/* Summary tiles: solid dark colour, white text */
+.proc-tile {
+    --t: #1b5e20; --t2: #2e7d32;
+    background: linear-gradient(135deg, var(--t2), var(--t)) !important;
+    border: 0 !important; border-left: 0 !important; color: #fff;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, .14) !important;
+}
+.proc-tiles .proc-tile:nth-child(4n+2) { --t: #00574b; --t2: #00796b; }
+.proc-tiles .proc-tile:nth-child(4n+3) { --t: #9a4a00; --t2: #c76a00; }
+.proc-tiles .proc-tile:nth-child(4n+4) { --t: #0d3c78; --t2: #1565c0; }
+.proc-tiles .proc-tile.green { --t: #1b5e20; --t2: #2e7d32; }
+.proc-tiles .proc-tile.red { --t: #8e1b1b; --t2: #c62828; }
+.proc-tile .lbl, .proc-tile .val, .proc-tile.blue .val { color: #fff !important; }
+.proc-tile .tile-ic { background: rgba(255, 255, 255, .2) !important; color: #fff; box-shadow: none !important; }
+.proc-tile:hover { box-shadow: 0 6px 16px rgba(0, 0, 0, .2) !important; }
+
+/* Darker accents on cards and filters */
+.proc-card { border-top-color: #1b5e20 !important; }
+.pf-bar { background: #e8f2e9 !important; }
+
+/* =====================================================================
+   Forms: dark, readable text everywhere (placeholders, hints, dropdowns, borders)
+   ===================================================================== */
+.proc-page label, .proc-modal label { color: #111827 !important; font-weight: 600 !important; }
+.proc-page .req, .proc-modal .req { color: #c62828 !important; font-weight: 700; }
+.proc-page input::placeholder, .proc-page textarea::placeholder,
+.proc-modal input::placeholder, .proc-modal textarea::placeholder {
+    color: #4b5563 !important; letter-spacing: 0 !important; font-style: normal; opacity: 1;
+}
+.proc-page .form-control, .proc-modal .form-control,
+.proc-page .select2-container--default .select2-selection--single,
+.proc-modal .select2-container--default .select2-selection--single { border-color: #b7c7b9 !important; }
+.select2-container--default .select2-selection--single .select2-selection__rendered { color: #111827 !important; }
+.select2-container--default .select2-selection--single .select2-selection__placeholder { color: #4b5563 !important; }
+.select2-results__option { color: #111827; }
+.select2-search--dropdown .select2-search__field { border-color: #43a047 !important; color: #111827 !important; }
+.proc-page .muted, .proc-modal .muted, .proc-page .hint, .proc-modal .hint,
+.proc-page .inline-note, .proc-page .savebar-info, .proc-page .text-muted, .proc-modal .text-muted { color: #374151 !important; }
+.proc-page .proc-head .sub { color: #1f2937 !important; }
+.proc-page .proc-card strong, .proc-page .proc-card-title { color: #14532d !important; }
+.proc-page td .form-control, .proc-page td .select2-selection__rendered { color: #111827 !important; font-weight: 500 !important; }
+/* The app's customcss.css draws a tick box in every dropdown option; Procurement dropdowns pick one thing, so hide it here */
+body:has(.proc-page) .select2-container--default .select2-results__option::before { display: none !important; }
+body:has(.proc-page) .select2-results__option { padding: 7px 12px !important; }
+
+/* Clickable summary cards: click to filter the list, click again to clear */
+.proc-tile.clickable { cursor: pointer; user-select: none; }
+.proc-tile.clickable:focus { outline: none; }
+.proc-tile.clickable:focus-visible { box-shadow: 0 0 0 3px #fff, 0 0 0 5px #1b5e20 !important; }
+.proc-tile.active {
+    transform: translateY(-2px);
+    box-shadow: 0 0 0 3px #fff, 0 0 0 6px var(--t2), 0 8px 18px rgba(0, 0, 0, .22) !important;
+}
+.proc-tile.active .lbl::after {
+    content: "\2713  showing"; margin-left: 8px; padding: 1px 7px; border-radius: 999px;
+    background: rgba(255, 255, 255, .22); font-size: 11px; font-weight: 700; white-space: nowrap;
+}
+
+/* Back button: sits on the same line as the page title */
+.proc-head > div:first-child { align-items: center !important; }
+.proc-page .proc-back {
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; margin: 0 !important;
+    height: 30px; padding: 0 12px; border-radius: 8px; font-size: 13px !important; font-weight: 600;
+    background: #fff; border: 1px solid #a5d6a7; color: #1b5e20 !important; text-decoration: none !important;
+    box-shadow: 0 1px 2px rgba(20, 83, 45, .08); transition: background .15s ease, color .15s ease;
+}
+.proc-page .proc-back:hover, .proc-page .proc-back:focus { background: #1b5e20; border-color: #1b5e20; color: #fff !important; }
+.proc-page .proc-back .fa { font-size: 12px; }
+
+/* Action column: heading "Action", icon buttons, stays visible when the table scrolls sideways */
+.proc-table th.row-actions, .proc-table td.row-actions { text-align: center !important; white-space: nowrap; }
+.proc-table-wrap .proc-table td.row-actions, .proc-table-wrap .proc-table th.row-actions {
+    position: sticky; right: 0; box-shadow: -8px 0 10px -8px rgba(0, 0, 0, .25);
+}
+.proc-table-wrap .proc-table td.row-actions { background: #fff; z-index: 2; }
+.proc-table-wrap .proc-table th.row-actions { z-index: 3; }
+.proc-page .proc-table tbody tr:nth-child(even) > td.row-actions { background: #fafcfa; }
+.proc-page .row-actions .btn { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.proc-page .row-actions .btn .fa { font-size: 12.5px; }
+
+/* =====================================================================
+   Detail pages (order, receipt, return, give-stock slip): document design
+   ===================================================================== */
+.po-doc {
+    position: relative; border: 0 !important; border-radius: 14px !important; overflow: hidden;
+    padding: 0 26px 24px !important; box-shadow: 0 6px 24px rgba(20, 83, 45, .12) !important;
+}
+/* Green title band: company on the left, document name and number on the right */
+.po-doc > .d-flex:first-child {
+    margin: 0 -26px 22px !important; padding: 22px 26px 20px;
+    background: linear-gradient(120deg, #14532d 0%, #1b5e20 45%, #2e7d32 100%); color: #fff;
+    position: relative;
+}
+.po-doc > .d-flex:first-child::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -4px; height: 4px;
+    background: linear-gradient(90deg, #81c784, #ffb300 60%, #ef8f00);
+}
+.po-doc > .d-flex:first-child .co-name { color: #fff; font-size: 22px; font-weight: 800; letter-spacing: .01em; }
+.po-doc > .d-flex:first-child .co-name::before {
+    content: "\f06c"; font-family: FontAwesome; font-weight: normal; margin-right: 10px; font-size: 16px;
+    display: inline-flex; width: 30px; height: 30px; align-items: center; justify-content: center; vertical-align: 3px;
+    border-radius: 8px; background: rgba(255, 255, 255, .18);
+}
+.po-doc > .d-flex:first-child .small, .po-doc > .d-flex:first-child .text-muted,
+.po-doc > .d-flex:first-child .font-monospace { color: #e8f5e9 !important; }
+.po-doc > .d-flex:first-child h2 { color: #fff; font-size: 24px; letter-spacing: .08em; }
+.po-doc > .d-flex:first-child .font-monospace {
+    display: inline-block; margin: 4px 0 2px; padding: 2px 10px; border-radius: 6px;
+    background: rgba(255, 255, 255, .16); color: #fff !important; font-size: 14px;
+}
+.po-doc > .d-flex:first-child .text-danger { color: #fff !important; background: #c62828; display: inline-block; padding: 1px 8px; border-radius: 5px; margin-top: 4px; }
+
+/* Info boxes (Vendor, Deliver to, ...) */
+.po-doc .box {
+    border: 1px solid #d7e8d8 !important; border-left: 4px solid #2e7d32 !important; border-radius: 10px !important;
+    background: linear-gradient(180deg, #f6fbf6, #fff); padding: 12px 14px !important;
+}
+.po-doc .box .ttl { color: #1b5e20 !important; font-size: 11.5px !important; letter-spacing: .08em !important; margin-bottom: 6px !important; }
+.po-doc .box .font-weight-bold { font-size: 16px; color: #111827; }
+.po-doc .box .small { line-height: 1.6; }
+
+/* Item lines */
+.po-doc table.lines { border-collapse: separate !important; border-spacing: 0; border-radius: 10px; overflow: hidden; border: 1px solid #d7e8d8 !important; }
+.po-doc table.lines th {
+    background: #1b5e20 !important; color: #fff !important; border: 0 !important;
+    text-transform: uppercase; letter-spacing: .04em; font-size: 11.5px !important; padding: 9px 10px !important;
+}
+.po-doc table.lines td { border: 0 !important; border-top: 1px solid #e3ece4 !important; padding: 9px 10px !important; vertical-align: top; }
+.po-doc table.lines tbody tr:nth-child(even) td { background: #f6fbf6; }
+.po-doc table.lines tbody tr:hover td { background: #edf7ee; }
+
+/* Totals */
+.po-doc table.tot { border: 1px solid #d7e8d8; border-radius: 10px; overflow: hidden; border-collapse: separate !important; border-spacing: 0; }
+.po-doc table.tot td { border: 0 !important; border-top: 1px solid #e3ece4 !important; padding: 7px 12px !important; }
+.po-doc table.tot tr:first-child td { border-top: 0 !important; }
+.po-doc table.tot .grand td {
+    background: linear-gradient(120deg, #1b5e20, #2e7d32) !important; color: #fff !important;
+    font-size: 16px !important; border-top: 0 !important; padding: 10px 12px !important;
+}
+
+/* Amount in words, terms */
+.po-doc .col-md-7 .small b, .po-doc .small > b:first-child { color: #1b5e20; }
+
+/* Signatures */
+.po-doc .sign { border-top: 1.5px dashed #9ca3af !important; margin-top: 56px !important; color: #374151; }
+.po-doc .sign b { color: #111827; }
+
+/* Side panel cards (deliveries, returns, history) */
+.proc-page .col-xl-3 .proc-card { border-top: 3px solid #1b5e20 !important; border-radius: 12px; }
+.proc-page .col-xl-3 .proc-card > .font-weight-bold.mb-2 {
+    display: flex; align-items: center; gap: 8px; color: #14532d; font-size: 14.5px;
+    padding-bottom: 8px; margin-bottom: 10px !important; border-bottom: 1px solid #e3ece4;
+}
+.proc-page .col-xl-3 .proc-card > .font-weight-bold.mb-2::before {
+    content: "\f017"; font-family: FontAwesome; font-weight: normal; width: 24px; height: 24px; border-radius: 6px;
+    display: inline-flex; align-items: center; justify-content: center; background: #e8f5e9; color: #1b5e20; font-size: 12px;
+}
+.proc-page .col-xl-3 ul.list-unstyled:not(.po-hist) li {
+    padding: 7px 9px; border-radius: 8px; background: #f6fbf6; border: 1px solid #e3ece4; margin-bottom: 6px !important;
+}
+/* "What happened" as a timeline */
+.po-hist { position: relative; padding-left: 18px !important; }
+.po-hist::before { content: ""; position: absolute; left: 5px; top: 4px; bottom: 4px; width: 2px; background: #c8e6c9; }
+.po-hist li { position: relative; margin-bottom: 14px !important; }
+.po-hist li::before {
+    content: ""; position: absolute; left: -17px; top: 4px; width: 10px; height: 10px; border-radius: 50%;
+    background: #2e7d32; box-shadow: 0 0 0 3px #e8f5e9;
+}
+.po-hist li .proc-badge { font-size: 10.5px; padding: 1px 7px; }
+
+/* Print: keep the colours, fit the page */
+@media print {
+    .po-doc, .po-doc * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    .po-doc { padding: 0 0 12px !important; border-radius: 0 !important; overflow: visible; }
+    .po-doc > .d-flex:first-child { margin: 0 0 18px !important; border-radius: 8px; }
+    .po-doc table.lines tbody tr:hover td { background: inherit; }
+}
+
+/* Detail pages: compact title band and boxes (less height, same look) */
+.po-doc > .d-flex:first-child { padding: 10px 22px 10px !important; margin-bottom: 18px !important; align-items: center !important; }
+.po-doc > .d-flex:first-child .co-name { font-size: 17px !important; line-height: 1.2; }
+.po-doc > .d-flex:first-child .co-name::before { width: 24px; height: 24px; font-size: 13px; margin-right: 8px; vertical-align: 1px; }
+.po-doc > .d-flex:first-child .co-name + .small, .po-doc > .d-flex:first-child .co-name + .text-muted { font-size: 11.5px; margin-top: 1px; }
+.po-doc > .d-flex:first-child .text-right { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 10px; }
+.po-doc > .d-flex:first-child h2 { font-size: 17px !important; margin: 0 !important; width: 100%; text-align: right; }
+.po-doc > .d-flex:first-child .text-right .font-monospace { margin: 0 !important; font-size: 12.5px !important; padding: 1px 8px; }
+.po-doc > .d-flex:first-child .text-right .small { font-size: 11.5px; }
+.po-doc { padding: 0 22px 18px !important; }
+.po-doc > .d-flex:first-child { margin-left: -22px !important; margin-right: -22px !important; }
+.po-doc .row.mb-3 { margin-bottom: 10px !important; }
+.po-doc .box { padding: 8px 12px !important; }
+.po-doc .box .ttl { margin-bottom: 2px !important; }
+.po-doc .box .font-weight-bold { font-size: 14.5px; }
+.po-doc .box .small { line-height: 1.45; }
+.po-doc table.lines th { padding: 7px 10px !important; }
+.po-doc table.lines td { padding: 7px 10px !important; }
+.po-doc .sign { margin-top: 36px !important; }

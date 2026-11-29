@@ -62,6 +62,8 @@ SELECT
     a.CheckOutAddress,
     a.CheckOutLat,
     a.CheckOutLng,
+    a.CheckInPhoto,
+    a.CheckOutPhoto,
     e.InTime,
     e.OutTime
 FROM hrm_EmployeeAttendance a
@@ -98,6 +100,14 @@ function attDistanceKm($lat1, $lng1, $lat2, $lng2)
 }
 
 // Saved office name if present; otherwise nearest office from GPS (same 0.8 km range as the punch screen)
+// Punch selfie path as saved by the punch API ("/../attachementfile/...") -> path relative to payroll/
+function attPhotoPath($path)
+{
+    $path = trim((string)$path);
+    if ($path === '' || strpos($path, 'attachementfile/') === false) return '';
+    return substr($path, strpos($path, 'attachementfile/'));
+}
+
 function attPunchPlace($address, $lat, $lng, $officeLocations)
 {
     if (!empty($address)) return $address;
@@ -161,7 +171,9 @@ while ($row = $res->fetch_assoc()) {
         "inLat"          => $row['CheckInLat'],
         "inLng"          => $row['CheckInLng'],
         "outLat"         => $row['CheckOutLat'],
-        "outLng"         => $row['CheckOutLng']
+        "outLng"         => $row['CheckOutLng'],
+        "inPhoto"        => attPhotoPath($row['CheckInPhoto']),
+        "outPhoto"       => attPhotoPath($row['CheckOutPhoto'])
     ];
 
     $markedIds[$row['EmployeeID']] = true;

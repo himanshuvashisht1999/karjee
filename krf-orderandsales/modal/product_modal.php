@@ -1079,19 +1079,20 @@ if ($action == "ProductListFrommaster") {
         $curdate = date('Y-m-d');
         $teditText = substr("Cancelled by " . $userForUpdate . " on " . $now . " - Reason: " . $remark, 0, 255);
 
-        // Fetch product_id and stockorder_no for the selected items
+        // Fetch product_id, expecteddeliverydate, and stockorder_no for the selected items
         $inClause = implode(',', $itemIds);
-        $itemsRes = $krfconn->query("SELECT id, psono, product_id, stockorder_no, projectid FROM krf_provisional_sales_order_items WHERE id IN ($inClause)");
-        $productIds = [];
-        $stockOrderNos = [];
+        $itemsRes = $krfconn->query("SELECT id, psono, product_id, expecteddeliverydate, stockorder_no, projectid FROM krf_provisional_sales_order_items WHERE id IN ($inClause)");
+        $cancelledItemsList = [];
         if ($itemsRes) {
             while ($row = $itemsRes->fetch_assoc()) {
-                if (!empty($row['product_id'])) {
-                    $productIds[] = trim($row['product_id']);
-                }
-                if (!empty($row['stockorder_no'])) {
-                    $stockOrderNos[] = trim($row['stockorder_no']);
-                }
+                $cancelledItemsList[] = [
+                    'id' => $row['id'],
+                    'psono' => trim($row['psono'] ?? ''),
+                    'product_id' => trim($row['product_id'] ?? ''),
+                    'expecteddeliverydate' => trim((string)($row['expecteddeliverydate'] ?? '')),
+                    'stockorder_no' => trim((string)($row['stockorder_no'] ?? '')),
+                    'projectid' => intval($row['projectid'] ?? 0)
+                ];
                 if (empty($psono) && !empty($row['psono'])) {
                     $psono = trim($row['psono']);
                 }
@@ -1100,8 +1101,6 @@ if ($action == "ProductListFrommaster") {
                 }
             }
         }
-        $productIds = array_unique(array_filter($productIds));
-        $stockOrderNos = array_unique(array_filter($stockOrderNos));
 
         // 1. Update krf_provisional_sales_order_items: status='Cancelled', remark, updatedat, updatedby (tedit not updated)
         $stmtItem = $krfconn->prepare("UPDATE krf_provisional_sales_order_items SET status = 'Cancelled', remark = IF(remark IS NULL OR remark = '', ?, CONCAT(remark, ' | Cancelled: ', ?)), updatedat = ?, updatedby = ? WHERE id IN ($inClause)");
@@ -1109,77 +1108,111 @@ if ($action == "ProductListFrommaster") {
         $res = $stmtItem->execute();
         $stmtItem->close();
 
-        // If productIds and psono are available, update linked tables for these products
-        if (!empty($psono) && !empty($productIds)) {
+        // If items are available, update linked tables matching psono, product_id, and expecteddeliverydate
+        if (!empty($cancelledItemsList)) {
             $escPsono = $krfconn->real_escape_string($psono);
             $escRemark = $krfconn->real_escape_string($remark);
             $escUser = $krfconn->real_escape_string($userForUpdate);
-            $escProdIds = implode("','", array_map([$krfconn, 'real_escape_string'], $productIds));
-
-            $stockCondConsumed = "";
-            $stockCondStock = "";
-            $stockCondSales = "";
-            if (!empty($stockOrderNos)) {
-                $escStockNos = implode("','", array_map([$krfconn, 'real_escape_string'], $stockOrderNos));
-                $stockCondConsumed = " OR stockorderno IN ('$escStockNos')";
-                $stockCondStock = " OR stockorder_no IN ('$escStockNos')";
-                $stockCondSales = " OR stockorder_no IN ('$escStockNos')";
-            }
 
             // Check if client is a trader (is_trader = 1)
             $isTraderClient = false;
-            $chkTrader = $krfconn->query("
-                SELECT cm.is_trader 
-                FROM krf_provisional_sales_order pso 
-                LEFT JOIN krf_client_master cm ON cm.client_id = pso.clientid 
-                WHERE pso.psono = '$escPsono' 
-                LIMIT 1
-            ");
-            if ($chkTrader && $tRow = $chkTrader->fetch_assoc()) {
-                $isTraderClient = (!empty($tRow['is_trader']) && intval($tRow['is_trader']) === 1);
+            if (!empty($psono)) {
+                $chkTrader = $krfconn->query("
+                    SELECT cm.is_trader 
+                    FROM krf_provisional_sales_order pso 
+                    LEFT JOIN krf_client_master cm ON cm.client_id = pso.clientid 
+                    WHERE pso.psono = '$escPsono' 
+                    LIMIT 1
+                ");
+                if ($chkTrader && $tRow = $chkTrader->fetch_assoc()) {
+                    $isTraderClient = (!empty($tRow['is_trader']) && intval($tRow['is_trader']) === 1);
+                }
             }
 
-            // 2. Update krf_productionorder_consumed as per provisional order (psono) and productid
-            $krfconn->query("UPDATE krf_productionorder_consumed 
-                SET confirmstatus = 'cancelled', 
-                    status = 'Cancelled', 
-                    remark = IF(remark IS NULL OR remark = '', '$escRemark', CONCAT(remark, ' | Cancelled: ', '$escRemark')), 
-                    updated_at = NOW() 
-                WHERE psono = '$escPsono' AND (product_id IN ('$escProdIds')$stockCondConsumed)");
+            foreach ($cancelledItemsList as $cItem) {
+                $itPso = !empty($cItem['psono']) ? $krfconn->real_escape_string($cItem['psono']) : $escPsono;
+                $itPid = $krfconn->real_escape_string($cItem['product_id']);
+                $itDate = $krfconn->real_escape_string($cItem['expecteddeliverydate']);
+                $itStk = $krfconn->real_escape_string($cItem['stockorder_no']);
 
-            // 3. Update krf_production_stockorder as per psono and productid (skipped if client is Trader)
-            if (!$isTraderClient) {
-                $krfconn->query("UPDATE krf_production_stockorder 
+                if (empty($itPso) || empty($itPid)) continue;
+
+                // Collect any additional linked stock orders for this specific delivery date line item
+                $itStockOrders = [];
+                if (!empty($itStk)) {
+                    $itStockOrders[] = "'$itStk'";
+                }
+                if (!empty($itDate)) {
+                    $stkQ = $krfconn->query("SELECT DISTINCT stockorder_no FROM krf_production_stockorder 
+                                            WHERE psono = '$itPso' AND CAST(productid AS CHAR) = '$itPid' 
+                                            AND expected_delivery_date = '$itDate' 
+                                            AND stockorder_no IS NOT NULL AND stockorder_no != ''");
+                    if ($stkQ) {
+                        while ($stkR = $stkQ->fetch_assoc()) {
+                            $val = "'" . $krfconn->real_escape_string($stkR['stockorder_no']) . "'";
+                            if (!in_array($val, $itStockOrders)) {
+                                $itStockOrders[] = $val;
+                            }
+                        }
+                    }
+                }
+
+                // 2. Update krf_sales_order_items (matched on psono, product_id, and deliverydate)
+                $soiDateCond = !empty($itDate) 
+                    ? " AND (deliverydate = '$itDate'" . (!empty($itStockOrders) ? " OR stockorder_no IN (" . implode(',', $itStockOrders) . ")" : "") . ")" 
+                    : (!empty($itStockOrders) ? " AND stockorder_no IN (" . implode(',', $itStockOrders) . ")" : "");
+                $krfconn->query("UPDATE krf_sales_order_items 
                     SET status = 'Cancelled', 
-                        workingstatus = 'Cancelled', 
-                        editedremark = IF(editedremark IS NULL OR editedremark = '', '$escRemark', CONCAT(editedremark, ' | Cancelled: ', '$escRemark')), 
-                        editedby = '$escUser', 
-                        editedon = '$curdate', 
+                        remark = IF(remark IS NULL OR remark = '', '$escRemark', CONCAT(remark, ' | Cancelled: ', '$escRemark')), 
+                        ammendedby = '$escUser', 
+                        updateamended = NOW() 
+                    WHERE psono = '$itPso' AND CAST(product_id AS CHAR) = '$itPid' $soiDateCond");
+
+                // 3. Update krf_productionorder_consumed (POC)
+                $pocStockCond = !empty($itStockOrders) ? " AND (stockorderno IN (" . implode(',', $itStockOrders) . ") OR original_stockorder_no IN (" . implode(',', $itStockOrders) . ") OR allocated_stockorderno IN (" . implode(',', $itStockOrders) . "))" : "";
+                $krfconn->query("UPDATE krf_productionorder_consumed 
+                    SET confirmstatus = 'cancelled', 
+                        status = 'Cancelled', 
+                        remark = IF(remark IS NULL OR remark = '', '$escRemark', CONCAT(remark, ' | Cancelled: ', '$escRemark')), 
                         updated_at = NOW() 
-                    WHERE psono = '$escPsono' AND (productid IN ('$escProdIds')$stockCondStock)");
-            }
+                    WHERE psono = '$itPso' AND (CAST(product_id AS CHAR) = '$itPid' OR ('$itPid' = 'BOX_PACKING' AND (product_id = 0 OR stockorderno = 'BOX_PACKING'))) $pocStockCond");
 
-            // 4. Update krf_sales_order_items as per psono and productid
-            $krfconn->query("UPDATE krf_sales_order_items 
-                SET status = 'Cancelled', 
-                    remark = IF(remark IS NULL OR remark = '', '$escRemark', CONCAT(remark, ' | Cancelled: ', '$escRemark')), 
-                    ammendedby = '$escUser', 
-                    updateamended = NOW() 
-                WHERE psono = '$escPsono' AND (product_id IN ('$escProdIds')$stockCondSales)");
+                // 4. Update krf_readystock_allocation (RSA)
+                $rsaCond = !empty($itStockOrders) 
+                    ? "((psono = '$itPso' OR stockorder_no IN (" . implode(',', $itStockOrders) . ") OR allocate_stockorder_no IN (" . implode(',', $itStockOrders) . ")) AND CAST(productid AS CHAR) = '$itPid')" 
+                    : "(psono = '$itPso' AND CAST(productid AS CHAR) = '$itPid')";
+                $krfconn->query("UPDATE krf_readystock_allocation 
+                    SET status = 'cancel', 
+                        updated_at = NOW(), 
+                        updated_by = '$escUser' 
+                    WHERE $rsaCond AND status != 'cancel'");
 
-            // 5. Update krf_polyhouse_sowingschedule & plants as per psono and productid (skipped if client is Trader)
-            if (!$isTraderClient) {
-                $krfconn->query("UPDATE krf_polyhouse_sowingschedule 
-                    SET status = 'Cancelled', 
-                        remarks = IF(remarks IS NULL OR remarks = '', '$escRemark', CONCAT(remarks, ' | Cancelled: ', '$escRemark')), 
-                        updated_by = '$escUser', 
-                        updated_at = NOW() 
-                    WHERE psono = '$escPsono' AND (productid IN ('$escProdIds')$stockCondStock)");
+                // 5. Update krf_production_stockorder & sowing (skipped if client is Trader)
+                if (!$isTraderClient) {
+                    $psoStockCond = !empty($itDate) 
+                        ? " AND (expected_delivery_date = '$itDate'" . (!empty($itStockOrders) ? " OR stockorder_no IN (" . implode(',', $itStockOrders) . ")" : "") . ")" 
+                        : (!empty($itStockOrders) ? " AND stockorder_no IN (" . implode(',', $itStockOrders) . ")" : "");
+                    $krfconn->query("UPDATE krf_production_stockorder 
+                        SET status = 'Cancelled', 
+                            workingstatus = 'Cancelled', 
+                            editedremark = IF(editedremark IS NULL OR editedremark = '', '$escRemark', CONCAT(editedremark, ' | Cancelled: ', '$escRemark')), 
+                            editedby = '$escUser', 
+                            editedon = '$curdate', 
+                            updated_at = NOW() 
+                        WHERE psono = '$itPso' AND (CAST(productid AS CHAR) = '$itPid' OR productid IS NULL OR productid = '' OR productid = '0') $psoStockCond");
 
-                // 5b. Update krf_polyhouse_sowingplant_details -> status = 'Removed'
-                $krfconn->query("UPDATE krf_polyhouse_sowingplant_details 
-                    SET status = 'Removed' 
-                    WHERE psono = '$escPsono' AND (productid IN ('$escProdIds')$stockCondStock)");
+                    $sowStockCond = !empty($itStockOrders) ? " AND stockorder_no IN (" . implode(',', $itStockOrders) . ")" : "";
+                    $krfconn->query("UPDATE krf_polyhouse_sowingschedule 
+                        SET status = 'Cancelled', 
+                            remarks = IF(remarks IS NULL OR remarks = '', '$escRemark', CONCAT(remarks, ' | Cancelled: ', '$escRemark')), 
+                            updated_by = '$escUser', 
+                            updated_at = NOW() 
+                        WHERE psono = '$itPso' AND (CAST(productid AS CHAR) = '$itPid' OR productid IS NULL OR productid = '' OR productid = '0') $sowStockCond");
+
+                    $krfconn->query("UPDATE krf_polyhouse_sowingplant_details 
+                        SET status = 'Removed' 
+                        WHERE psono = '$itPso' AND (CAST(productid AS CHAR) = '$itPid' OR productid IS NULL OR productid = '' OR productid = '0') $sowStockCond");
+                }
             }
         }
 
@@ -1455,6 +1488,160 @@ if ($action == "ProductListFrommaster") {
         } else {
             echo json_encode(['status' => 'error', 'message' => 'Failed to cancel the selected item(s).']);
         }
+    } catch (Exception $e) {
+        echo json_encode(['status' => 'error', 'message' => $e->getMessage()]);
+    }
+    exit;
+} else if ($action == "ActivateProvisionalOrderItem" || $action == "ActivateProvisionalOrderItems") {
+    $projectid = intval($_POST['projectid'] ?? 0);
+    $psono = trim($_POST['psono'] ?? '');
+
+    $itemIds = [];
+    if (isset($_POST['item_ids'])) {
+        if (is_array($_POST['item_ids'])) {
+            $itemIds = array_map('intval', $_POST['item_ids']);
+        } else {
+            $parts = explode(',', (string)$_POST['item_ids']);
+            $itemIds = array_map('intval', $parts);
+        }
+    } else if (isset($_POST['item_id'])) {
+        $itemIds = [intval($_POST['item_id'])];
+    }
+    $itemIds = array_filter(array_unique($itemIds), function($v) { return $v > 0; });
+    $remark = trim($_POST['remark'] ?? ($_POST['remarks'] ?? 'Activated item'));
+
+    if (empty($itemIds)) {
+        echo json_encode(['status' => 'error', 'message' => 'No item(s) selected for activation.']);
+        exit;
+    }
+
+    $loginid = $_SESSION['loginid'] ?? $_SESSION['userid'] ?? 0;
+    $loginname = $_SESSION['loginname'] ?? $_SESSION['fullname'] ?? $_SESSION['username'] ?? 'Admin';
+    $userForUpdate = substr(!empty($loginid) ? (string)$loginid : (string)$loginname, 0, 45);
+
+    try {
+        $now = date('Y-m-d H:i:s');
+        $curdate = date('Y-m-d');
+        $inClause = implode(',', $itemIds);
+
+        $itemsRes = $krfconn->query("SELECT id, psono, product_id, expecteddeliverydate, stockorder_no, projectid FROM krf_provisional_sales_order_items WHERE id IN ($inClause)");
+        $activeItemsList = [];
+        if ($itemsRes) {
+            while ($row = $itemsRes->fetch_assoc()) {
+                $activeItemsList[] = [
+                    'id' => $row['id'],
+                    'psono' => trim($row['psono'] ?? ''),
+                    'product_id' => trim($row['product_id'] ?? ''),
+                    'expecteddeliverydate' => trim((string)($row['expecteddeliverydate'] ?? '')),
+                    'stockorder_no' => trim((string)($row['stockorder_no'] ?? '')),
+                    'projectid' => intval($row['projectid'] ?? 0)
+                ];
+                if (empty($psono) && !empty($row['psono'])) {
+                    $psono = trim($row['psono']);
+                }
+            }
+        }
+
+        // 1. Update krf_provisional_sales_order_items: status='Confirmed', updatedat, updatedby
+        $stmtItem = $krfconn->prepare("UPDATE krf_provisional_sales_order_items SET status = 'Confirmed', remark = IF(remark IS NULL OR remark = '', ?, CONCAT(remark, ' | Activated: ', ?)), updatedat = ?, updatedby = ? WHERE id IN ($inClause)");
+        $stmtItem->bind_param("ssss", $remark, $remark, $curdate, $userForUpdate);
+        $res = $stmtItem->execute();
+        $stmtItem->close();
+
+        if (!empty($activeItemsList)) {
+            $escPsono = $krfconn->real_escape_string($psono);
+            $escRemark = $krfconn->real_escape_string($remark);
+            $escUser = $krfconn->real_escape_string($userForUpdate);
+
+            // Restore parent order status to Confirmed if it was Cancelled
+            $krfconn->query("UPDATE krf_provisional_sales_order SET status = 'Confirmed', updated_by = '$escUser', updated_at = NOW() WHERE psono = '$escPsono' AND status = 'Cancelled'");
+            $krfconn->query("UPDATE krf_sales_order SET status = 'Confirmed', updated_by = '$escUser', updated_at = NOW() WHERE psono = '$escPsono' AND status = 'Cancelled'");
+
+            foreach ($activeItemsList as $aItem) {
+                $itPso = !empty($aItem['psono']) ? $krfconn->real_escape_string($aItem['psono']) : $escPsono;
+                $itPid = $krfconn->real_escape_string($aItem['product_id']);
+                $itDate = $krfconn->real_escape_string($aItem['expecteddeliverydate']);
+                $itStk = $krfconn->real_escape_string($aItem['stockorder_no']);
+
+                if (empty($itPso) || empty($itPid)) continue;
+
+                $itStockOrders = [];
+                if (!empty($itStk)) {
+                    $itStockOrders[] = "'$itStk'";
+                }
+                if (!empty($itDate)) {
+                    $stkQ = $krfconn->query("SELECT DISTINCT stockorder_no FROM krf_production_stockorder 
+                                            WHERE psono = '$itPso' AND CAST(productid AS CHAR) = '$itPid' 
+                                            AND expected_delivery_date = '$itDate' 
+                                            AND stockorder_no IS NOT NULL AND stockorder_no != ''");
+                    if ($stkQ) {
+                        while ($stkR = $stkQ->fetch_assoc()) {
+                            $val = "'" . $krfconn->real_escape_string($stkR['stockorder_no']) . "'";
+                            if (!in_array($val, $itStockOrders)) {
+                                $itStockOrders[] = $val;
+                            }
+                        }
+                    }
+                }
+
+                // 2. krf_sales_order_items (matched on psono, product_id, and deliverydate)
+                $soiDateCond = !empty($itDate) 
+                    ? " AND (deliverydate = '$itDate'" . (!empty($itStockOrders) ? " OR stockorder_no IN (" . implode(',', $itStockOrders) . ")" : "") . ")" 
+                    : (!empty($itStockOrders) ? " AND stockorder_no IN (" . implode(',', $itStockOrders) . ")" : "");
+                $krfconn->query("UPDATE krf_sales_order_items 
+                    SET status = 'Confirmed', 
+                        remark = IF(remark IS NULL OR remark = '', '$escRemark', CONCAT(remark, ' | Activated: ', '$escRemark')), 
+                        ammendedby = '$escUser', 
+                        updateamended = NOW() 
+                    WHERE psono = '$itPso' AND CAST(product_id AS CHAR) = '$itPid' $soiDateCond");
+
+                // 3. krf_productionorder_consumed (POC)
+                $pocStockCond = !empty($itStockOrders) ? " AND (stockorderno IN (" . implode(',', $itStockOrders) . ") OR original_stockorder_no IN (" . implode(',', $itStockOrders) . ") OR allocated_stockorderno IN (" . implode(',', $itStockOrders) . "))" : "";
+                $krfconn->query("UPDATE krf_productionorder_consumed 
+                    SET confirmstatus = 'Confirmed', 
+                        status = 'allocated', 
+                        remark = IF(remark IS NULL OR remark = '', '$escRemark', CONCAT(remark, ' | Activated: ', '$escRemark')), 
+                        updated_at = NOW() 
+                    WHERE psono = '$itPso' AND (CAST(product_id AS CHAR) = '$itPid' OR ('$itPid' = 'BOX_PACKING' AND (product_id = 0 OR stockorderno = 'BOX_PACKING'))) $pocStockCond");
+
+                // 4. krf_readystock_allocation (RSA)
+                $rsaCond = !empty($itStockOrders) 
+                    ? "((psono = '$itPso' OR stockorder_no IN (" . implode(',', $itStockOrders) . ") OR allocate_stockorder_no IN (" . implode(',', $itStockOrders) . ")) AND CAST(productid AS CHAR) = '$itPid')" 
+                    : "(psono = '$itPso' AND CAST(productid AS CHAR) = '$itPid')";
+                $krfconn->query("UPDATE krf_readystock_allocation 
+                    SET status = 'allocated', 
+                        updated_at = NOW(), 
+                        updated_by = '$escUser' 
+                    WHERE $rsaCond AND status = 'cancel'");
+
+                // 5. krf_production_stockorder & sowing
+                $psoStockCond = !empty($itDate) 
+                    ? " AND (expected_delivery_date = '$itDate'" . (!empty($itStockOrders) ? " OR stockorder_no IN (" . implode(',', $itStockOrders) . ")" : "") . ")" 
+                    : (!empty($itStockOrders) ? " AND stockorder_no IN (" . implode(',', $itStockOrders) . ")" : "");
+                $krfconn->query("UPDATE krf_production_stockorder 
+                    SET status = 'Confirmed', 
+                        workingstatus = 'Confirmed', 
+                        editedremark = IF(editedremark IS NULL OR editedremark = '', '$escRemark', CONCAT(editedremark, ' | Activated: ', '$escRemark')), 
+                        editedby = '$escUser', 
+                        editedon = '$curdate', 
+                        updated_at = NOW() 
+                    WHERE psono = '$itPso' AND (CAST(productid AS CHAR) = '$itPid' OR productid IS NULL OR productid = '' OR productid = '0') AND status = 'Cancelled' $psoStockCond");
+
+                $sowStockCond = !empty($itStockOrders) ? " AND stockorder_no IN (" . implode(',', $itStockOrders) . ")" : "";
+                $krfconn->query("UPDATE krf_polyhouse_sowingschedule 
+                    SET status = 'pending', 
+                        remarks = IF(remarks IS NULL OR remarks = '', '$escRemark', CONCAT(remarks, ' | Activated: ', '$escRemark')), 
+                        updated_by = '$escUser', 
+                        updated_at = NOW() 
+                    WHERE psono = '$itPso' AND (CAST(productid AS CHAR) = '$itPid' OR productid IS NULL OR productid = '' OR productid = '0') AND status = 'Cancelled' $sowStockCond");
+            }
+        }
+
+        echo json_encode([
+            'status' => 'success',
+            'message' => count($itemIds) . ' item(s) activated successfully across all tables.',
+            'activated_count' => count($itemIds)
+        ]);
     } catch (Exception $e) {
         echo json_encode(['status' => 'error', 'message' => $e->getMessage()]);
     }
@@ -2537,6 +2724,39 @@ function handleCondition2StockOrderEdit($krfconn, $projectid, $companyid, $subco
             $stmt_upd->close();
         }
 
+        // 3b. Update sowing schedule in krf_polyhouse_sowingschedule for Parent Stock Order
+        $stmt_chk_buf = $krfconn->prepare("SELECT failurebufferpercent FROM krf_polyhouse_sowingschedule WHERE stockorder_no = ? AND projectid = ? LIMIT 1");
+        $parent_buf_percent = 30.00;
+        if ($stmt_chk_buf) {
+            $stmt_chk_buf->bind_param("si", $production_stockorder_no, $projectid);
+            $stmt_chk_buf->execute();
+            $res_buf = $stmt_chk_buf->get_result()->fetch_assoc();
+            $stmt_chk_buf->close();
+            if ($res_buf && isset($res_buf['failurebufferpercent']) && (float)$res_buf['failurebufferpercent'] > 0) {
+                $parent_buf_percent = (float)$res_buf['failurebufferpercent'];
+            }
+        }
+        $new_parent_sowing_qty = (int)ceil($post_qty * (1 + ($parent_buf_percent / 100)));
+
+        $upd_sch_sql = "UPDATE krf_polyhouse_sowingschedule SET orderqty = ?, sowingqty = ?, updated_at = NOW() WHERE stockorder_no = ? AND projectid = ?";
+        $stmt_upd_sch = $krfconn->prepare($upd_sch_sql);
+        if ($stmt_upd_sch) {
+            $stmt_upd_sch->bind_param("iisi", $post_qty, $new_parent_sowing_qty, $production_stockorder_no, $projectid);
+            $stmt_upd_sch->execute();
+            $stmt_upd_sch->close();
+        }
+
+        // If root sowing is already started/done, ensure Root schedule row status is 'done' for parent order
+        if ($root_sowing_started) {
+            $upd_sch_rd = "UPDATE krf_polyhouse_sowingschedule SET status = 'done', updated_at = NOW() WHERE stockorder_no = ? AND projectid = ? AND LOWER(IFNULL(roottype,'root')) = 'root'";
+            $stmt_rd = $krfconn->prepare($upd_sch_rd);
+            if ($stmt_rd) {
+                $stmt_rd->bind_param("si", $production_stockorder_no, $projectid);
+                $stmt_rd->execute();
+                $stmt_rd->close();
+            }
+        }
+
         // 4. If remaining balance exists ($rest_qty > 0), split excess sowed trays & create new production order
         if ($rest_qty > 0) {
             $target_prod_id = !empty($new_prod_id) ? trim($new_prod_id) : trim($productid);
@@ -2704,7 +2924,19 @@ function handleCondition2StockOrderEdit($krfconn, $projectid, $companyid, $subco
             }
 
             // Create schedule for $new_stockorder_no
-            createSowingScheduleForNewStockOrder($krfconn, $projectid, $new_stockorder_no, $target_prod_id, $target_prod_name, $rest_qty, $calculated_scion_sowing_date, $calculated_scion_sowing_date, $loginid);
+            $eff_root_sow_date = !empty($root_sowingdate) ? $root_sowingdate : (!empty($old['sowingdate']) ? $old['sowingdate'] : $post_sd);
+            createSowingScheduleForNewStockOrder($krfconn, $projectid, $new_stockorder_no, $target_prod_id, $target_prod_name, $rest_qty, $eff_root_sow_date, $calculated_scion_sowing_date, $loginid, $sowinglocation_found, $root_trayid_found);
+
+            // Since excess Root sowed trays were already moved to $new_stockorder_no, mark Root schedule as done with root sowing date
+            if (!empty($move_root_sowing_ids)) {
+                $upd_sch_new_root = "UPDATE krf_polyhouse_sowingschedule SET status = 'done', sowing_date = ?, updated_at = NOW() WHERE stockorder_no = ? AND projectid = ? AND LOWER(IFNULL(roottype,'root')) = 'root'";
+                $stmt_nr = $krfconn->prepare($upd_sch_new_root);
+                if ($stmt_nr) {
+                    $stmt_nr->bind_param("ssi", $eff_root_sow_date, $new_stockorder_no, $projectid);
+                    $stmt_nr->execute();
+                    $stmt_nr->close();
+                }
+            }
 
             // B. Move excess Scion sowed trays to OPEN STOCK
             if (!empty($move_scion_sowing_ids)) {
@@ -3028,6 +3260,36 @@ if ($action == "UpdateEditedProductStockOrder") {
                         $stmt_upd->close();
                     }
 
+                    // 1b. Update sowing schedule in krf_polyhouse_sowingschedule for Parent Stock Order
+                    $stmt_buf1 = $krfconn->prepare("SELECT failurebufferpercent FROM krf_polyhouse_sowingschedule WHERE stockorder_no = ? AND projectid = ? LIMIT 1");
+                    $p_buf1 = 30.00;
+                    if ($stmt_buf1) {
+                        $stmt_buf1->bind_param("si", $production_stockorder_no, $projectid);
+                        $stmt_buf1->execute();
+                        $rb1 = $stmt_buf1->get_result()->fetch_assoc();
+                        $stmt_buf1->close();
+                        if ($rb1 && isset($rb1['failurebufferpercent']) && (float)$rb1['failurebufferpercent'] > 0) {
+                            $p_buf1 = (float)$rb1['failurebufferpercent'];
+                        }
+                    }
+                    $parent_sow_qty = (int)ceil($post_qty * (1 + ($p_buf1 / 100)));
+                    $upd_sch_parent = "UPDATE krf_polyhouse_sowingschedule SET orderqty = ?, sowingqty = ?, updated_at = NOW() WHERE stockorder_no = ? AND projectid = ?";
+                    $stmt_usp = $krfconn->prepare($upd_sch_parent);
+                    if ($stmt_usp) {
+                        $stmt_usp->bind_param("iisi", $post_qty, $parent_sow_qty, $production_stockorder_no, $projectid);
+                        $stmt_usp->execute();
+                        $stmt_usp->close();
+                    }
+                    if ($root_sowing_started) {
+                        $upd_sch_r_done = "UPDATE krf_polyhouse_sowingschedule SET status = 'done', updated_at = NOW() WHERE stockorder_no = ? AND projectid = ? AND LOWER(IFNULL(roottype,'root')) = 'root'";
+                        $stmt_srd = $krfconn->prepare($upd_sch_r_done);
+                        if ($stmt_srd) {
+                            $stmt_srd->bind_param("si", $production_stockorder_no, $projectid);
+                            $stmt_srd->execute();
+                            $stmt_srd->close();
+                        }
+                    }
+
                     $move_root_sowing_ids = [];
                     $move_scion_sowing_ids = [];
 
@@ -3178,6 +3440,15 @@ if ($action == "UpdateEditedProductStockOrder") {
 
                                 // Create schedule entry in krf_polyhouse_sowingschedule for Root
                                 createSowingScheduleForNewStockOrder($krfconn, $projectid, $root_stockorder_no, $root_prod_id, $root_prod_name, $rest_qty, $new_sowing_date, $new_scion_sowing_date, $loginid, $eff_sowinglocationid, $eff_roottrayid, 'Root');
+
+                                // Since root trays are already sowed, mark schedule status as done
+                                $upd_r_done = "UPDATE krf_polyhouse_sowingschedule SET status = 'done', updated_at = NOW() WHERE stockorder_no = ? AND projectid = ? AND LOWER(IFNULL(roottype,'root')) = 'root'";
+                                $stmt_urd = $krfconn->prepare($upd_r_done);
+                                if ($stmt_urd) {
+                                    $stmt_urd->bind_param("si", $root_stockorder_no, $projectid);
+                                    $stmt_urd->execute();
+                                    $stmt_urd->close();
+                                }
                             }
                         }
 
@@ -4845,6 +5116,17 @@ if ($action == "UpdateEditedProductStockOrder") {
     echo json_encode($sowingdata, JSON_UNESCAPED_UNICODE | JSON_NUMERIC_CHECK);
     exit;
 
+} else if ($action == "GetOrderGerminatedBoxesDetails") {
+    $projectid = !empty($_REQUEST['projectid']) ? (int)$_REQUEST['projectid'] : (!empty($_SESSION['projectid']) ? (int)$_SESSION['projectid'] : 0);
+    $stockorderno = trim($_REQUEST['stockorderno'] ?? '');
+    $roottype = trim($_REQUEST['roottype'] ?? '');
+    $resData = getOrderGerminatedBoxesDetails($krfconn, $authconn, $projectid, $stockorderno, $roottype);
+    if (ob_get_length()) {
+        ob_clean();
+    }
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($resData, JSON_UNESCAPED_UNICODE | JSON_NUMERIC_CHECK);
+    exit;
 } else if ($action == "GetPendingAllocationGBoxesDataWithDate") {
     $projectid = !empty($_REQUEST['projectid']) ? (int)$_REQUEST['projectid'] : (!empty($_SESSION['projectid']) ? (int)$_SESSION['projectid'] : 0);
     $dateFrom = $_REQUEST['datefrom'] ?? 'all';

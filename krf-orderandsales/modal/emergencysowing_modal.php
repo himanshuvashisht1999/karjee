@@ -35,10 +35,6 @@ if ($action === 'get_emergency_sowing_orders') {
             $whereConditions[] = "o.companyid = '" . $krfconn->real_escape_string($companyid) . "'";
         }
 
-        if ($loginroleid > 3 && $loginid !== '') {
-            $whereConditions[] = "o.created_by = '" . $krfconn->real_escape_string($loginid) . "'";
-        }
-
         $whereSql = implode(" AND ", $whereConditions);
 
         $sql = "

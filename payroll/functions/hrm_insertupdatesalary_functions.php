@@ -1663,6 +1663,60 @@ function saveEmployeeAdvance($conn, $data) {
     return $status;
 }
 
+/**
+ * Why an advance's amount / date can no longer be changed (and it cannot be deleted).
+ * Returns '' when it is still free to edit or delete.
+ * $adv = row of hrm_EmployeeAdvance; $conn = accounting DB (tbl_paymentrequest / tbl_maintransaction).
+ */
+function advanceLockReason($hrmconn, $conn, $adv, $projectid)
+{
+    $status = trim((string)($adv['Status'] ?? ''));
+    if ($status === 'Approved' || $status === 'Closed') {
+        return 'this advance is already paid.';
+    }
+    $advId = intval($adv['AdvanceID'] ?? 0);
+    $empId = $adv['EmployeeID'] ?? '';
+
+    // paid (credit row added when accounting pays it) for this advance
+    $st = $hrmconn->prepare("SELECT 1 FROM hrm_EmployeeAdvanceSummary WHERE AdvID = ? AND AdvID > 0 LIMIT 1");
+    $st->bind_param("i", $advId);
+    $st->execute();
+    $hit = $st->get_result()->num_rows > 0;
+    $st->close();
+    if ($hit) return 'this advance is already paid.';
+
+    // salary deductions are saved per employee (no AdvID): any deduction made after this advance was given
+    $created = $adv['CreatedAt'] ?? '';
+    if ($created) {
+        $st = $hrmconn->prepare("SELECT 1 FROM hrm_EmployeeAdvanceSummary WHERE EmployeeID = ? AND projectid = ? AND TransactionType = 'Debit' AND DebitAmount > 0 AND CreatedAt >= ? LIMIT 1");
+        $st->bind_param("sss", $empId, $projectid, $created);
+        $st->execute();
+        $hit = $st->get_result()->num_rows > 0;
+        $st->close();
+        if ($hit) return 'salary deduction has already started for this advance.';
+    }
+
+    $requestNo = trim((string)($adv['request_no'] ?? ''));
+    if ($requestNo !== '' && $conn) {
+        $st = $conn->prepare("SELECT approval_status FROM tbl_paymentrequest WHERE request_no = ? AND projectid = ? AND (tedit IS NULL OR tedit = '') LIMIT 1");
+        $st->bind_param("ss", $requestNo, $projectid);
+        $st->execute();
+        $req = $st->get_result()->fetch_assoc();
+        $st->close();
+        $appr = strtolower(trim((string)($req['approval_status'] ?? '')));
+        if ($req && $appr !== '' && $appr !== 'pending') {
+            return 'payment request ' . $requestNo . ' is already ' . $req['approval_status'] . ' in accounting.';
+        }
+        $st = $conn->prepare("SELECT 1 FROM tbl_maintransaction WHERE LOWER(request_no) = LOWER(?) AND projectid = ? AND (tedit IS NULL OR tedit = '') LIMIT 1");
+        $st->bind_param("ss", $requestNo, $projectid);
+        $st->execute();
+        $hit = $st->get_result()->num_rows > 0;
+        $st->close();
+        if ($hit) return 'payment request ' . $requestNo . ' is already paid in accounting.';
+    }
+    return '';
+}
+
 function CreateRequestforEmployeeAdvance($conn,$hrmconn,$companyid,$subcompanyid,$projectid,$fromaccountid,$paytoid,$modeoftransfer,$requestamount,$description,$purposecode,$loginname,$filepath,$requestdatatype,$paymentduedate){
 	date_default_timezone_set('asia/kolkata');
 	//purpose details

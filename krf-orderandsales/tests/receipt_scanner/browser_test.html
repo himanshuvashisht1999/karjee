@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receipt Scanner Test</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; color: #111; background: #fff; }
+  h1 { font-size: 1.2rem; color: #1b6e3c; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
+  th, td { border: 1px solid #ddd; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #eef6f0; }
+  .ok { color: #1b6e3c; font-weight: 700; } .bad { color: #b91c1c; font-weight: 700; }
+  code { font-size: 0.8rem; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>Receipt scanner — browser test (same code path as Payment Receive Receipt)</h1>
+<p id="status">Loading…</p>
+<table><thead><tr><th>Slip</th><th>Typed</th><th>Result</th><th>UTR / Ref</th><th>Amount</th><th>Passes</th><th>Time</th></tr></thead><tbody id="rows"></tbody></table>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script>document.write('<script src="../../js/receipt_scanner.js?t=' + Date.now() + '"><\/script>');</script>
+<script>
+(async () => {
+  const status = document.getElementById('status'), rows = document.getElementById('rows');
+  const expected = await (await fetch('expected.json', { cache: 'no-store' })).json();
+  let pass = 0, fail = 0;
+  for (const name of Object.keys(expected).filter(k => !k.startsWith('_'))) {
+    const exp = expected[name];
+    const resp = await fetch('slips/' + name);
+    if (!resp.ok) { rows.insertAdjacentHTML('beforeend', `<tr><td>${name}</td><td colspan="6">image missing</td></tr>`); continue; }
+    const blob = await resp.blob();
+    const file = new File([blob], name, { type: blob.type || 'image/jpeg' });
+    for (const typed of [0, exp.amount * 10 + 7]) {
+      status.textContent = `Scanning ${name} (typed ${typed})…`;
+      const t0 = performance.now();
+      const r = await ReceiptScanner.scanFile(file, { inputAmount: typed });
+      const ms = Math.round(performance.now() - t0);
+      const ref = r.ref ? r.ref.value : null, amt = r.amount ? r.amount.value : null;
+      const ok = ref === exp.ref && amt === exp.amount;
+      ok ? pass++ : fail++;
+      rows.insertAdjacentHTML('beforeend', `<tr>
+        <td>${name}</td><td>${typed}</td><td class="${ok ? 'ok' : 'bad'}">${ok ? 'PASS' : 'FAIL'}</td>
+        <td><code>${ref}</code><br><small>${r.ref ? r.ref.label : ''}</small>${ref === exp.ref ? '' : '<br><span class="bad">want ' + exp.ref + '</span>'}</td>
+        <td>${amt}<br><small>${r.amount ? r.amount.source : ''}</small>${amt === exp.amount ? '' : '<br><span class="bad">want ' + exp.amount + '</span>'}</td>
+        <td>${r.passes}</td><td>${(ms / 1000).toFixed(1)}s</td></tr>`);
+    }
+  }
+  status.innerHTML = `<b>${pass} passed, ${fail} failed</b>`;
+  document.title = `Receipt Scanner Test — ${pass}/${pass + fail}`;
+})().catch(e => { document.getElementById('status').textContent = 'Error: ' + e.message; });
+</script>
+</body>
+</html>

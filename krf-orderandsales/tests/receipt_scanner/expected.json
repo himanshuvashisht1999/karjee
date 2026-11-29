@@ -1,0 +1,13 @@
+{
+  "_note": "One entry per slip in ./slips. ref = what must go in the UTR field, amount = paid amount. Add every slip that ever fails here.",
+  "phonepe_35000.jpg": {"ref":"770085746137","amount":35000},
+  "paytm_phone_photo_4800.jpg": {"ref":"221020739389","amount":4800},
+  "bank_qr_long_utr_300.jpg": {"ref":"16979443273820261119090240","amount":300},
+  "gpay_dark_1980.jpg": {"ref":"111236400334","amount":1980},
+  "canara_1500.jpg": {"ref":"632400055261","amount":1500},
+  "phonepe_1.jpg": {"ref":"187578726656","amount":1},
+  "paytm_15195.jpg": {"ref":"632401784379","amount":15195},
+  "gpay_details_700.jpg": {"ref":"668250444907","amount":700},
+  "gpay_top_no_utr_700.jpg": {"ref":null,"amount":700},
+  "paytm_whatsapp_2000.jpg": {"ref":"221091201112","amount":2000}
+}

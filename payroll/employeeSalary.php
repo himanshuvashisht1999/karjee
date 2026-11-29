@@ -109,7 +109,7 @@ if(isset($_GET['vw'])==1){
             <div class="d-flex justify-content-between align-items-center">
                 <div>
                     <h5 class="mb-0 text-white"><i class="fa fa-money me-2"></i> Monthly Salary Breakup & CTC Details</h5>
-                    <small class="text-white-50">Enter Monthly Gross or Component Amounts. Special Allowance balances automatically.</small>
+                    <small class="text-white-50">Enter Monthly Gross or CTC, then set each component by %, monthly or annual amount. The total must equal the Monthly Gross.</small>
                 </div>
                 <button class="btn btn-sm btn-light text-primary fw-bold addEarningtoEmployee" id="addEarningbtn">
                     <i class="fa fa-plus-circle me-1"></i> Add Earning
@@ -144,12 +144,16 @@ if(isset($_GET['vw'])==1){
                     </div>
                 </div>
                 <div class="col-12 mt-2">
+                    <div class="small text-muted mb-2">
+                        Type in any box — <b>%</b>, <b>Monthly</b> or <b>Annual</b> — and the other two update for that row. Nothing else changes by itself — fill in every component, including Special Allowance, until the total equals the Monthly Gross.
+                    </div>
+                    <div class="alert alert-warning py-2 small d-none" id="salLoadMsg"></div>
                     <div class="table-responsive">
                         <table class="table table-bordered table-hover align-middle mb-0" id="salarycomponenttable">
                             <thead class="table-light">
                                 <tr>
                                     <th>Salary Component</th>
-                                    <th>Calculation Type</th>
+                                    <th style="width: 260px;">Percentage</th>
                                     <th class="text-end" style="width: 220px;">Monthly Amount (<span class="symbollabel">₹</span>)</th>
                                     <th class="text-end" style="width: 220px;">Annual Amount (<span class="symbollabel">₹</span>)</th>
                                 </tr>
@@ -159,6 +163,7 @@ if(isset($_GET['vw'])==1){
                             <tfoot id="salarycomponenttfoot"></tfoot>
                         </table>
                     </div>
+                    <div class="alert py-2 mt-2 mb-0 fw-semibold d-none" id="salCheckMsg"></div>
                 </div>
             </div>
 
@@ -166,7 +171,7 @@ if(isset($_GET['vw'])==1){
                 <div class="col-12 text-center">
                     <button class="btn btn-primary btn-lg px-4 shadow" data-employeeid='<?php echo $empid; ?>'
                         id="savtodbEmpEarningComponents"
-                        onclick="savetodb_EmpEarningComponentsnew('earningcomplonentcont','savtodbEmpEarningComponents');">
+                        onclick="if (salValidateBeforeSave()) savetodb_EmpEarningComponentsnew('earningcomplonentcont','savtodbEmpEarningComponents');">
                         <i class="fa fa-save me-2"></i> Save Salary Breakup & Earning Details
                     </button>
                 </div>
@@ -177,7 +182,7 @@ if(isset($_GET['vw'])==1){
     <!-- Card 3: Salary & Deduction Net Payable Summary -->
     <div class="card mt-4 border-success shadow-sm" id="card3">
         <div class="card-header bg-success text-white d-flex justify-content-between align-items-center">
-            <strong class="fs-6"><i class="fa fa-calculator me-2"></i> Salary & Net Payable Summary</strong>
+            <strong style="font-size: 16px !important; line-height: 1.5 !important;"><i class="fa fa-calculator me-2"></i> Salary & Net Payable Summary</strong>
             <span class="badge bg-light text-success fw-bold px-3 py-2" id="summary_employee_tag">Real-Time Calculation</span>
         </div>
         <div class="card-body">
@@ -364,7 +369,9 @@ hrm_deductioncomponent('defaultforemployee','defaultforemployee',function(res){
             htmrow += '        <label class="custom-toggle-switch mb-0">';
             htmrow += '          <input class="deductioncomponent" type="checkbox"';
             htmrow += '                 name="deductioncomponent" id="component_' + res[i].DeductionId + '"';
-            htmrow += '                 data-componentid="' + res[i].DeductionId + '" value="' + res[i].DeductionId + '">';
+            var dName = String(res[i].DeductionName || '');
+            if (res[i].sortname && dName.indexOf('(' + res[i].sortname + ')') === -1) dName += ' (' + res[i].sortname + ')';
+            htmrow += '                 data-componentid="' + res[i].DeductionId + '" data-dname="' + $('<div>').text(dName).html().replace(/"/g, '&quot;') + '" value="' + res[i].DeductionId + '">';
             htmrow += '          <span class="slider round"></span>';
             htmrow += '        </label>';
             htmrow += '      </div>';
@@ -403,70 +410,54 @@ $(document).on("change", "#employeelistfordeduction", function(){
         $("#ctcsalary").val('');
         $("#monthlygrosssalary").val('');
         $("#earningcomponentstbody").empty();
-        
+        $("#isbasicasctc").prop("checked", false);
+
         if (slData && slData.length > 0) {
             let ehtmrow = ``;
-            var totalMonthlyGross = 0;
             var totalAnnualCTC = 0;
+            slData.forEach(item => { if (parseFloat(item.CTCY) > 0) totalAnnualCTC = parseFloat(item.CTCY); });
+            var isNewSalary = !(totalAnnualCTC > 0); // nothing saved yet -> start from the master defaults
 
             slData.forEach(item => {
-                if (parseFloat(item.CTCY) > 0) {
-                    totalAnnualCTC = parseFloat(item.CTCY);
-                }
-                
+                const cid = parseInt(item.ComponentId);
                 let monthlysalary = 0;
-                let yearlysalary = 0;
-
-                switch (parseInt(item.ComponentId)) {
-                    case 1: // Basic
-                        monthlysalary = parseFloat(item.BasicSalary) || 0;
-                        break;
-                    case 2: // HRA
-                        monthlysalary = parseFloat(item.HRA) || 0;
-                        break;
-                    case 4: // Conveyance
-                        monthlysalary = parseFloat(item.ConveyanceAllowance) || 0;
-                        break;
-                    case 6: // Special Allowance
-                        monthlysalary = parseFloat(item.SpecialAllowance) || 0;
-                        break;
-                    default:
-                        monthlysalary = parseFloat(item.EmployeeEarningValue) || 0;
-                        break;
+                switch (cid) {
+                    case 1: monthlysalary = parseFloat(item.BasicSalary) || 0; break;
+                    case 2: monthlysalary = parseFloat(item.HRA) || 0; break;
+                    case 4: monthlysalary = parseFloat(item.ConveyanceAllowance) || 0; break;
+                    case 6: monthlysalary = parseFloat(item.SpecialAllowance) || 0; break;
+                    default: monthlysalary = (item.EmployeeEarningType == "Percentage") ? 0 : (parseFloat(item.EmployeeEarningValue) || 0); break;
                 }
-                yearlysalary = monthlysalary * 12;
-
-                if (item.EmployeeEarningType == "Percentage") {
-                    var baseLabel = (parseInt(item.ComponentId) === 1) ? "Gross" : item.EmployeeEarningBase;
-                    ehtmrow += `<tr data-EmployeeEarningType="${item.EmployeeEarningType}" data-EmployeeEarningBase="${item.EmployeeEarningBase}" data-EmployeeEarningValue="${item.EmployeeEarningValue}" data-Frequency="${item.Frequency}" data-trcomponentname="${item.ComponentName}" data-trcomponentid="${item.ComponentId}" data-ispercentrow='yes'>
-                        <td class="fw-bold text-dark">${item.ComponentName}</td>
-                        <td>
-                            <div class="input-group input-group-sm">
-                                <span class="input-group-text">% of ${baseLabel}</span>
-                                <input type="number" step="0.01" class="form-control earningpercent" id="earningPercent_${item.ComponentId}" data-trearningtype="${item.EmployeeEarningType}" data-trearningvalue="${item.EmployeeEarningValue}" data-trearningbase="${item.EmployeeEarningBase}" value="${item.EmployeeEarningValue}"/>
-                            </div>
-                        </td>
-                        <td><input type="number" step="0.01" class="form-control text-end monthlycontribution fw-semibold" id="earningmonthly_${item.ComponentId}" value="${monthlysalary.toFixed(2)}"/></td>
-                        <td><input type="number" step="0.01" class="form-control text-end yearlycontribution fw-semibold bg-light" data-percentinputid="earningPercent_${item.ComponentId}" id="earningyearly_${item.ComponentId}" value="${yearlysalary.toFixed(2)}" readonly /></td>
-                    </tr>`;
-                } else {
-                    var calcTypeLabel = (parseInt(item.ComponentId) === 6) ? "Balancing Amount" : "Fixed Amount / Limit";
-                    ehtmrow += `<tr class="trcomponentname" data-EmployeeEarningType="${item.EmployeeEarningType}" data-EmployeeEarningBase="${item.EmployeeEarningBase}" data-EmployeeEarningValue="${item.EmployeeEarningValue}" data-Frequency="${item.Frequency}" data-trcomponentname="${item.ComponentName}" data-trcomponentid="${item.ComponentId}" data-ispercentrow='no'>
-                        <td class="fw-bold text-dark">${item.ComponentName}</td>
-                        <td><span class="badge bg-light text-secondary border">${calcTypeLabel}</span></td>
-                        <td><input type="number" step="0.01" class="form-control text-end monthlycontribution fw-semibold" id="earningmonthly_${item.ComponentId}" value="${monthlysalary.toFixed(2)}"/></td>
-                        <td><input type="number" step="0.01" class="form-control text-end yearlycontribution fw-semibold bg-light" id="earningyearly_${item.ComponentId}" value="${yearlysalary.toFixed(2)}" readonly/></td>
-                    </tr>`;
+                const isPct = item.EmployeeEarningType == "Percentage";
+                const isBal = false; // Special Allowance is typed by hand like the other rows (no automatic balancing)
+                const baseKey = (isPct && cid !== 1 && String(item.EmployeeEarningBase || "").toLowerCase() === "basic") ? "basic" : "gross";
+                const baseLabel = baseKey === "basic" ? "Basic" : "Gross";
+                const savedVal = parseFloat(item.EmployeeEarningValue) || 0;
+                // starting point: saved amount (or master default for a new salary)
+                let startAmt = monthlysalary, startPct = isPct ? savedVal : 0, startMode = "amt";
+                if (isNewSalary) {
+                    if (isPct) { startMode = "pct"; }
+                    else if (!isBal) { startAmt = savedVal; }
+                } else if (isPct) {
+                    startMode = "pct-from-amt"; // % worked out from the saved amount once Gross is known
                 }
+                const common = `data-EmployeeEarningType="${item.EmployeeEarningType}" data-EmployeeEarningBase="${item.EmployeeEarningBase}" data-EmployeeEarningValue="${item.EmployeeEarningValue}" data-Frequency="${item.Frequency}" data-trcomponentname="${item.ComponentName}" data-trcomponentid="${cid}" data-ispercentrow="${isPct ? "yes" : "no"}" data-basekey="${baseKey}" data-startamt="${startAmt}" data-startpct="${startPct}" data-startmode="${startMode}"`;
+                const pctBox = isBal
+                    ? `<div class="d-flex align-items-center gap-2"><span class="badge bg-light text-secondary border">Balancing amount</span><span class="small text-muted"><span class="sal-pct-show" id="salPctShow_${cid}">0.00</span>% of Gross</span></div>`
+                    : `<div class="input-group input-group-sm">
+                            <span class="input-group-text">% of ${baseLabel}</span>
+                            <input type="number" step="0.01" min="0" class="form-control ${isPct ? "earningpercent" : "salpct"}" id="${isPct ? "earningPercent_" : "salPct_"}${cid}" value="0.00"/>
+                       </div>${isPct ? "" : `<div class="small text-muted mt-1">Fixed amount (saved as ₹ amount)</div>`}`;
+                ehtmrow += `<tr class="${isPct ? "" : "trcomponentname"} sal-row${isBal ? " sal-balancing" : ""}" ${common}>
+                    <td class="fw-bold text-dark">${item.ComponentName}</td>
+                    <td>${pctBox}</td>
+                    <td><input type="number" step="0.01" min="0" class="form-control text-end monthlycontribution fw-semibold${isBal ? " bg-light" : ""}" id="earningmonthly_${cid}" value="${monthlysalary.toFixed(2)}" ${isBal ? "readonly tabindex='-1'" : ""}/></td>
+                    <td><input type="number" step="0.01" min="0" class="form-control text-end yearlycontribution fw-semibold${isBal ? " bg-light" : ""}" ${isPct ? `data-percentinputid="earningPercent_${cid}"` : ""} id="earningyearly_${cid}" value="${(monthlysalary * 12).toFixed(2)}" ${isBal ? "readonly tabindex='-1'" : ""}/></td>
+                </tr>`;
             });
 
             $("#earningcomponentstbody").html(ehtmrow);
-            
-            if (totalAnnualCTC > 0) {
-                $("#ctcsalary").val(totalAnnualCTC.toFixed(2));
-                $("#monthlygrosssalary").val((totalAnnualCTC / 12).toFixed(2));
-            }
-            calculateSalaryBreakupAndNetPayable('load');
+            salInitRows(isNewSalary ? 0 : totalAnnualCTC);
         }
     });
     
@@ -481,164 +472,185 @@ $(document).on("change", "#employeelistfordeduction", function(){
     });
 });
 
-$(document).on("click", "#isbasicasctc", function () {
-    if ($(this).is(":checked")) {
-        $("#salarycomponenttable tbody tr").each(function () {
-            var componentid = $(this).data("trcomponentid");
-            if (componentid == 1) {
-                $(this).find("input.earningpercent").val(100);
-            } else {
-                $(this).find("input.earningpercent").val(0);
-            }
-        });
-    } else {
-        $("#salarycomponenttable tbody tr").each(function () {
-            var ispercentrowval = $(this).data("employeeearningvalue");
-            $(this).find("input.earningpercent").val(ispercentrowval);
-        });
-    }
-    calculateSalaryBreakupAndNetPayable('percent');
-});
-
-/* Input Event Handlers for Real-Time Recalculation */
-$(document).on("input change", "#monthlygrosssalary", function() {
-    calculateSalaryBreakupAndNetPayable('gross');
-});
-
-$(document).on("input change", "#ctcsalary", function() {
-    calculateSalaryBreakupAndNetPayable('ctc');
-});
-
-$(document).on("input change", "input.earningpercent", function () {
-    calculateSalaryBreakupAndNetPayable('percent');
-});
-
-$(document).on("input change", "input.monthlycontribution", function() {
-    var cId = parseInt($(this).closest("tr").data("trcomponentid"));
-    if (cId === 1) {
-        calculateSalaryBreakupAndNetPayable('basic');
-    } else if (cId === 2) {
-        calculateSalaryBreakupAndNetPayable('hra');
-    } else if (cId === 4) {
-        calculateSalaryBreakupAndNetPayable('conveyance');
-    } else if (cId === 6) {
-        calculateSalaryBreakupAndNetPayable('special');
-    } else {
-        calculateSalaryBreakupAndNetPayable('manual_component');
-    }
-});
-
-/* Master Recalculation & Net Payable Function */
+/* =====================================================================
+   Salary calculator
+   - Monthly Gross <-> CTC (Annual) keep each other in step (CTC = Gross x 12)
+   - Every component: % / Monthly / Annual are all editable and stay in step
+   - "% of Basic" rows follow Basic; other rows are % of Gross
+   - The value typed last (% or amount) is kept when Gross / Basic changes
+   - Special Allowance is typed by hand like the others (no automatic balancing);
+     Save only when all components add up to the Monthly Gross
+   ===================================================================== */
 function formatNum(val) {
     var num = parseFloat(val);
     return isNaN(num) ? '0.00' : num.toFixed(2);
 }
-
 function getNum(val, defaultVal) {
     if (val === undefined || val === null || val === '') return defaultVal;
     var n = parseFloat(val);
     return isNaN(n) ? defaultVal : n;
 }
+function salR2(n) { return Math.round((parseFloat(n) || 0) * 100) / 100; }
+function salRows() { return $("#earningcomponentstbody tr.sal-row"); }
+function salCid($tr) { return parseInt($tr.data("trcomponentid"), 10); }
+function salPctInput($tr) { return $tr.find("input.earningpercent, input.salpct"); }
+// write a value unless the user is typing in that box right now
+function salSet($inp, val) { if ($inp.length && $inp[0] !== document.activeElement) $inp.val(formatNum(val)); }
 
-function calculateSalaryBreakupAndNetPayable(source) {
-    var monthlyGross = 0;
-    var annualCTC = 0;
+// load: starting state of each row, then Gross / CTC
+function salInitRows(savedCTCY) {
+    var sum = 0;
+    salRows().each(function () {
+        var $tr = $(this);
+        $tr.data("amt", salR2($tr.data("startamt")));
+        $tr.data("pct", parseFloat($tr.data("startpct")) || 0);
+        $tr.data("mode", String($tr.data("startmode") || "amt"));
+        sum += salR2($tr.data("startamt"));
+    });
+    sum = salR2(sum);
+    var gross = savedCTCY > 0 ? salR2(savedCTCY / 12) : 0;
+    $("#monthlygrosssalary").val(gross > 0 ? formatNum(gross) : "");
+    $("#ctcsalary").val(savedCTCY > 0 ? formatNum(savedCTCY) : "");
+    salRecalc();
+    // the saved breakup did not add up to the saved Gross -> tell the admin
+    var msg = "";
+    if (savedCTCY > 0 && Math.abs(sum - gross) > 0.01) {
+        msg = "The saved breakup (₹ " + formatNum(sum) + ") does not add up to the saved Monthly Gross (₹ " + formatNum(gross) + "). Correct the components and press Save.";
+    }
+    $("#salLoadMsg").toggleClass("d-none", !msg).text(msg);
+}
 
-    if (source === 'gross') {
-        monthlyGross = getNum($('#monthlygrosssalary').val(), 0);
-        annualCTC = monthlyGross * 12;
-        $('#ctcsalary').val(formatNum(annualCTC));
-    } else if (source === 'ctc') {
-        annualCTC = getNum($('#ctcsalary').val(), 0);
-        monthlyGross = annualCTC / 12;
-        $('#monthlygrosssalary').val(formatNum(monthlyGross));
-    } else if (source === 'special' || source === 'manual_component') {
-        var b = getNum($('#earningmonthly_1').val(), 0);
-        var h = getNum($('#earningmonthly_2').val(), 0);
-        var c = getNum($('#earningmonthly_4').val(), 0);
-        var s = getNum($('#earningmonthly_6').val(), 0);
-        monthlyGross = b + h + c + s;
-        annualCTC = monthlyGross * 12;
-        $('#monthlygrosssalary').val(formatNum(monthlyGross));
-        $('#ctcsalary').val(formatNum(annualCTC));
-    } else {
-        monthlyGross = getNum($('#monthlygrosssalary').val(), 0);
-        if (monthlyGross <= 0) {
-            annualCTC = getNum($('#ctcsalary').val(), 0);
-            monthlyGross = annualCTC / 12;
-            if (monthlyGross > 0) {
-                $('#monthlygrosssalary').val(formatNum(monthlyGross));
-            }
-        } else {
-            annualCTC = monthlyGross * 12;
-            $('#ctcsalary').val(formatNum(annualCTC));
+function salRecalc() {
+    var gross = salR2(getNum($("#monthlygrosssalary").val(), 0));
+    var basicAmt = 0, others = 0;
+    var $rows = salRows();
+    // Basic first (others may depend on it), balancing row last
+    var rank = function (el) { var $e = $(el); return salCid($e) === 1 ? 0 : ($e.hasClass("sal-balancing") ? 2 : 1); };
+    $rows.toArray().sort(function (a, b) { return rank(a) - rank(b); }).forEach(function (el) {
+        var $tr = $(el);
+        if ($tr.hasClass("sal-balancing")) {
+            var bal = salR2(gross - others);
+            $tr.data("amt", bal).data("pct", gross > 0 ? bal / gross * 100 : 0);
+            return;
         }
-    }
+        var base = $tr.data("basekey") === "basic" ? basicAmt : gross;
+        var mode = $tr.data("mode");
+        if (mode === "pct-from-amt") { // first load of a saved salary: keep the saved amount, work out the %
+            $tr.data("pct", base > 0 ? $tr.data("amt") / base * 100 : (parseFloat($tr.data("startpct")) || 0)).data("mode", "pct");
+        } else if (mode === "pct") {
+            $tr.data("amt", salR2(base * ($tr.data("pct") || 0) / 100));
+        } else {
+            $tr.data("pct", base > 0 ? $tr.data("amt") / base * 100 : 0);
+        }
+        if (salCid($tr) === 1) basicAmt = $tr.data("amt");
+        others += $tr.data("amt");
+    });
 
-    var is100Basic = $('#isbasicasctc').is(':checked');
+    var total = 0;
+    $rows.each(function () {
+        var $tr = $(this), amt = $tr.data("amt") || 0;
+        total += amt;
+        salSet($tr.find("input.monthlycontribution"), amt);
+        salSet($tr.find("input.yearlycontribution"), amt * 12);
+        salSet(salPctInput($tr), $tr.data("pct") || 0);
+        $("#salPctShow_" + salCid($tr)).text(formatNum($tr.data("pct") || 0));
+        $tr.toggleClass("table-danger", gross > 0 && amt < 0);
+    });
+    salShowCheck();
+    salRenderDeductionsAndTotals(basicAmt, salR2(total));
+}
 
-    // 1. Basic Salary (Component 1) - Default 50% of Monthly Gross Salary
-    var basicPct = is100Basic ? 100 : getNum($('#earningPercent_1').val(), 50);
-    if (is100Basic) {
-        $('#earningPercent_1').val(100);
-    }
-    
-    var basicMonthly = 0;
-    if (source === 'basic') {
-        basicMonthly = getNum($('#earningmonthly_1').val(), 0);
-    } else {
-        basicMonthly = monthlyGross * (basicPct / 100);
-        $('#earningmonthly_1').val(formatNum(basicMonthly));
-    }
-    $('#earningyearly_1').val(formatNum(basicMonthly * 12));
+// total check: components must add up to Monthly Gross, none below zero
+function salCheckState() {
+    var gross = salR2(getNum($("#monthlygrosssalary").val(), 0));
+    var total = 0, negative = [];
+    salRows().each(function () {
+        var amt = $(this).data("amt") || 0;
+        total += amt;
+        if (amt < 0) negative.push($(this).find("td:first").text().trim());
+    });
+    total = salR2(total);
+    var diff = salR2(total - gross), msg = "", level = "alert-danger";
+    if (!salRows().length) msg = "No salary components found for this employee.";
+    else if (!(gross > 0)) { msg = "Enter Monthly Gross Salary or CTC first."; level = "alert-warning"; }
+    else if (negative.length) msg = negative.join(", ") + " cannot be below zero.";
+    else if (diff < -0.01) { msg = "Components total ₹ " + formatNum(total) + " — ₹ " + formatNum(-diff) + " still to add to reach the Monthly Gross ₹ " + formatNum(gross) + "."; level = "alert-warning"; }
+    else if (diff > 0.01) msg = "Components total ₹ " + formatNum(total) + " is ₹ " + formatNum(diff) + " more than the Monthly Gross ₹ " + formatNum(gross) + ". Reduce a component.";
+    return { ok: msg === "", msg: msg, level: level, gross: gross, total: total };
+}
+function salShowCheck() {
+    var st = salCheckState();
+    var $box = $("#salCheckMsg");
+    if (!salRows().length) { $box.addClass("d-none"); return st; }
+    $box.removeClass("d-none alert-success alert-danger alert-warning").addClass(st.ok ? "alert-success" : st.level)
+        .html(st.ok
+            ? '<i class="fa fa-check-circle me-1"></i> Components total ₹ ' + formatNum(st.total) + ' = Monthly Gross ₹ ' + formatNum(st.gross) + ' &nbsp;|&nbsp; Annual ₹ ' + formatNum(st.gross * 12) + ' — ready to save'
+            : '<i class="fa fa-exclamation-triangle me-1"></i> ' + $("<div>").text(st.msg).html());
+    return st;
+}
+function salValidateBeforeSave() {
+    salRecalc();
+    var st = salCheckState();
+    if (!st.ok) { alertmessage("error", st.msg); return false; }
+    $("#ctcsalary").val(formatNum(st.gross * 12)); // CTC is always Gross x 12
+    return true;
+}
 
-    // 2. House Rent Allowance - HRA (Component 2) - % of Basic Salary
-    var hraPct = is100Basic ? 0 : getNum($('#earningPercent_2').val(), 50);
-    if (is100Basic) {
-        $('#earningPercent_2').val(0);
-    }
+/* ---- events ---- */
+$(document).on("input change", "#monthlygrosssalary", function () {
+    salSet($("#ctcsalary"), getNum($(this).val(), 0) * 12);
+    salRecalc();
+});
+$(document).on("input change", "#ctcsalary", function () {
+    salSet($("#monthlygrosssalary"), getNum($(this).val(), 0) / 12);
+    salRecalc();
+});
+$(document).on("input change", "#earningcomponentstbody input.earningpercent, #earningcomponentstbody input.salpct", function () {
+    $(this).closest("tr").data("pct", getNum($(this).val(), 0)).data("mode", "pct");
+    $("#isbasicasctc").prop("checked", false);
+    salRecalc();
+});
+$(document).on("input change", "#earningcomponentstbody input.monthlycontribution", function () {
+    var $tr = $(this).closest("tr");
+    if ($tr.hasClass("sal-balancing")) return;
+    $tr.data("amt", salR2(getNum($(this).val(), 0))).data("mode", "amt");
+    $("#isbasicasctc").prop("checked", false);
+    salRecalc();
+});
+$(document).on("input change", "#earningcomponentstbody input.yearlycontribution", function () {
+    var $tr = $(this).closest("tr");
+    if ($tr.hasClass("sal-balancing")) return;
+    $tr.data("amt", salR2(getNum($(this).val(), 0) / 12)).data("mode", "amt");
+    $("#isbasicasctc").prop("checked", false);
+    salRecalc();
+});
+// tidy every box once you leave it (2 decimals, all values in step)
+$(document).on("blur", "#earningcomponentstbody input, #monthlygrosssalary, #ctcsalary", function () {
+    if ((this.id === "monthlygrosssalary" || this.id === "ctcsalary") && $(this).val() !== "") $(this).val(formatNum($(this).val()));
+    setTimeout(salRecalc, 0);
+});
 
-    var hraMonthly = 0;
-    if (is100Basic || hraPct === 0) {
-        hraMonthly = 0;
-        $('#earningmonthly_2').val(formatNum(0));
-    } else if (source === 'hra') {
-        hraMonthly = getNum($('#earningmonthly_2').val(), 0);
-    } else {
-        hraMonthly = basicMonthly * (hraPct / 100);
-        $('#earningmonthly_2').val(formatNum(hraMonthly));
-    }
-    $('#earningyearly_2').val(formatNum(hraMonthly * 12));
+// "Basic = 100%": Basic 100% of Gross, all others 0 (untick to get the previous values back)
+$(document).on("click", "#isbasicasctc", function () {
+    var on = $(this).is(":checked");
+    salRows().each(function () {
+        var $tr = $(this);
+        if (on) {
+            $tr.data("snap", { amt: $tr.data("amt"), pct: $tr.data("pct"), mode: $tr.data("mode") });
+            if (salCid($tr) === 1) $tr.data("pct", 100).data("mode", "pct");
+            else if (!$tr.hasClass("sal-balancing")) $tr.data("amt", 0).data("pct", 0).data("mode", "amt");
+        } else if ($tr.data("snap")) {
+            var s = $tr.data("snap");
+            $tr.data("amt", s.amt).data("pct", s.pct).data("mode", s.mode);
+        }
+    });
+    salRecalc();
+});
 
-    // 3. Conveyance Allowance (Component 4) - Limit up to ₹1,600 / month
-    var convMonthly = 0;
-    if (is100Basic) {
-        convMonthly = 0;
-        $('#earningmonthly_4').val(formatNum(0));
-    } else if (source === 'conveyance') {
-        convMonthly = getNum($('#earningmonthly_4').val(), 0);
-    } else {
-        var remForConv = Math.max(0, monthlyGross - basicMonthly - hraMonthly);
-        convMonthly = Math.min(1600, remForConv);
-        $('#earningmonthly_4').val(formatNum(convMonthly));
-    }
-    $('#earningyearly_4').val(formatNum(convMonthly * 12));
+// the statutory switches still call this name
+function calculateSalaryBreakupAndNetPayable() { salRecalc(); }
 
-    // 4. Special Allowance (Component 6 - Balancing Amount)
-    var splMonthly = 0;
-    if (is100Basic) {
-        splMonthly = 0;
-        $('#earningmonthly_6').val(formatNum(0));
-    } else if (source === 'special') {
-        splMonthly = getNum($('#earningmonthly_6').val(), 0);
-    } else {
-        splMonthly = Math.max(0, monthlyGross - (basicMonthly + hraMonthly + convMonthly));
-        $('#earningmonthly_6').val(formatNum(splMonthly));
-    }
-    $('#earningyearly_6').val(formatNum(splMonthly * 12));
-
-    // Calculate Total Earnings (ALWAYS EQUALS monthlyGross)
-    var totalEarningMonthly = basicMonthly + hraMonthly + convMonthly + splMonthly;
+function salRenderDeductionsAndTotals(basicMonthly, totalEarningMonthly) {
     var totalEarningYearly = totalEarningMonthly * 12;
 
     // 5. Statutory Deductions Calculation
@@ -652,7 +664,8 @@ function calculateSalaryBreakupAndNetPayable(source) {
     $("input[name='deductioncomponent']").each(function () {
         var isChecked = $(this).is(":checked");
         var dId = parseInt($(this).data("componentid") || $(this).val());
-        var dLabel = $(this).closest('.form-check').find('label').text().trim();
+        // deduction name (stored on the switch); fall back to the switch's label text
+        var dLabel = $('<div>').text(String($(this).data("dname") || $("label[for='" + this.id + "']").text().replace(/^Is applicable for\s*/i, "").replace(/\?$/, "").trim() || ("Deduction " + dId))).html();
         var dMonthly = 0;
 
         if (isChecked) {
@@ -687,7 +700,7 @@ function calculateSalaryBreakupAndNetPayable(source) {
 
             var dRow = `
                 <tr>
-                    <td class="ps-4 fw-semibold text-danger">${dLabel}</td>
+                    <td class="ps-4 fw-semibold text-danger text-start">${dLabel}</td>
                     <td><span class="badge bg-danger bg-opacity-10 text-danger border border-danger">Statutory Deduction</span></td>
                     <td class="text-end fw-bold text-danger">- ₹ ${formatNum(dMonthly)}</td>
                     <td class="text-end text-muted">- ₹ ${formatNum(dMonthly * 12)}</td>

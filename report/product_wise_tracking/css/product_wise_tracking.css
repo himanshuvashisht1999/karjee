@@ -1,0 +1,58 @@
+/* Report > Product Wise Tracking - on top of procurement.css */
+.os-table td, .os-table th { white-space: nowrap; }
+.os-table td.num, .os-table th.num { text-align: right; }
+.os-table .os-sr, .proc-modal .os-sr { width: 46px; color: #374151; }
+.os-table tbody tr.os-prod { cursor: pointer; background: #fff; }
+.os-table tbody tr.os-prod:hover td { background: #f1f8f1; }
+.os-table tbody tr.os-prod td { font-weight: 600; border-top: 1px solid #dbe8dc; }
+.os-table tbody tr.os-prod.open td { background: #e8f5e9; }
+.os-table tbody tr.os-batch td { background: #fbfdfb; font-size: 13px; }
+.os-table tbody tr.os-batch { cursor: pointer; }
+.os-table tbody tr.os-batch:hover td { background: #fff8e1; }
+.os-table tbody tr.os-batch td.os-name { padding-left: 34px !important; }
+.os-caret { display: inline-block; width: 16px; color: #1b5e20; transition: transform .15s ease; }
+tr.os-prod.open .os-caret { transform: rotate(90deg); }
+.os-name { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+.os-table td.os-open { color: #1b5e20; font-weight: 800; background: #f1f8f1; }
+.os-table td.os-short { color: #c62828; font-weight: 700; }
+.os-table td.zero { color: #9ca3af; font-weight: 400; }
+.os-table tfoot td { position: sticky; bottom: 0; background: #1b5e20 !important; color: #fff !important; font-weight: 700; white-space: nowrap; }
+.os-table tfoot td.num { text-align: right; }
+
+.os-tag { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid transparent; }
+.os-tag.farmer { background: #e3f0fc; color: #0d3c78; border-color: #bbdefb; }
+.os-tag.self { background: #e8f5e9; color: #1b5e20; border-color: #a5d6a7; }
+.os-stage { font-size: 12px; font-weight: 600; color: #1f2937; }
+.os-stage.tosow { color: #9a4a00; }
+.os-stage.ready { color: #1b5e20; }
+.os-stage.none { color: #6b7280; }
+.os-sub { color: #4b5563; font-weight: 400; font-size: 12px; margin-left: 6px; }
+.os-est { color: #9a4a00; font-size: 11px; margin-left: 3px; }
+
+.os-sum { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.os-sum .box { border: 1px solid #cfe5d1; border-radius: 8px; padding: 6px 10px; background: #f6fbf6; }
+.os-sum .box .l { font-size: 11.5px; color: #374151; font-weight: 600; }
+.os-sum .box .v { font-size: 17px; font-weight: 800; color: #111827; }
+.os-sum .box.open { background: #1b5e20; border-color: #1b5e20; }
+.os-sum .box.open .l, .os-sum .box.open .v { color: #fff; }
+.os-sum .box.short .v { color: #c62828; }
+.os-sum .formula { grid-column: 1 / -1; font-size: 13px; color: #1f2937; background: #fffbea; border: 1px solid #fde68a; border-radius: 8px; padding: 6px 10px; }
+.os-sec-title { font-weight: 700; color: #14532d; margin: 10px 0 6px; font-size: 14px; }
+.os-modal-table { max-height: 34vh; overflow: auto; border: 1px solid #e3ece4; border-radius: 8px; }
+.os-modal-table td, .os-modal-table th { white-space: nowrap; font-size: 13px; }
+.os-modal-table td.num, .os-modal-table th.num { text-align: right; }
+@media (min-width: 1200px) { #batchModal .modal-xl { max-width: 1180px; } }
+
+/* Stage buttons: pick one or more; the others fade */
+.os-stages .proc-tile { cursor: pointer; }
+.os-stages.has-sel .proc-tile:not(.active) { opacity: .45; }
+.os-stages.has-sel .proc-tile:not(.active):hover { opacity: .8; }
+.os-chosen { flex: 1 1 260px; }
+.os-chosen-text { min-height: 34px; display: flex; align-items: center; font-weight: 700; color: #1b5e20; }
+.os-note { margin-top: 6px; font-size: 12px; color: #4b5563; }
+.os-sown { grid-column: 1 / -1; font-size: 13px; color: #1f2937; }
+.os-stages { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.os-stages .proc-tile .val { font-size: 17px; white-space: nowrap; }
+.os-crop { display: inline-block; font-size: 12px; font-weight: 700; color: #1b5e20; background: #e8f5e9; border: 1px solid #a5d6a7; border-radius: 999px; padding: 1px 9px; }
+.os-gtag { display: inline-block; font-size: 11px; font-weight: 700; color: #6a1b9a; background: #f3e5f5; border: 1px solid #ce93d8; border-radius: 999px; padding: 0 7px; margin-left: 4px; }
+.os-stages .proc-tile.os-graft-tile { --t: #4a148c; --t2: #7b1fa2; }

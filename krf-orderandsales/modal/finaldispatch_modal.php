@@ -9,6 +9,8 @@ include("../../whatsappnotification/whatsappsmsfunctions.php");
 include("../functions/orders_functions.php");
 include("../functions/product_functions.php");
 include("../functions/seed_functions.php");
+include("../functions/rsa_batch_split_functions.php");
+require_once(__DIR__ . "/../functions/order_balance_functions.php");
 date_default_timezone_set("Asia/Calcutta");
 
 if (!function_exists('resolveRsoParentBatch')) {
@@ -143,17 +145,7 @@ if (!function_exists('safeCleanupReadyStockConstraints')) {
         } catch (Throwable $e) {}
 
         try {
-            $chkCol1 = $krfconn->query("SHOW COLUMNS FROM krf_readystock_allocation LIKE 'invoice_number'");
-            if ($chkCol1 && $chkCol1->num_rows == 0) {
-                $krfconn->query("ALTER TABLE krf_readystock_allocation ADD COLUMN invoice_number VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL AFTER dispatchqty");
-            }
-        } catch (Throwable $e) {}
-
-        try {
-            $chkCol2 = $krfconn->query("SHOW COLUMNS FROM krf_readystock_allocation LIKE 'invoice_date'");
-            if ($chkCol2 && $chkCol2->num_rows == 0) {
-                $krfconn->query("ALTER TABLE krf_readystock_allocation ADD COLUMN invoice_date DATE NULL DEFAULT NULL AFTER invoice_number");
-            }
+            $krfconn->query("ALTER TABLE krf_readystock_allocation MODIFY COLUMN status VARCHAR(50) DEFAULT 'allocated'");
         } catch (Throwable $e) {}
     }
 }
@@ -311,14 +303,14 @@ if (!function_exists('syncInvoiceItemsOnReallocation')) {
             $prodCond = " AND productname = '{$escPnm}'";
         }
 
-        // Only update non-dispatched invoice items for this psono (never touch dispatched items)
+        // Only update non-dispatched invoice items for this psono
         $sql = "
             UPDATE sales_invoice_items
             SET 
                 stockorder_no = '{$escBatch}',
                 updated_at = NOW()
             WHERE psono = '{$escPso}'
-              AND LOWER(TRIM(status)) = 'readytoload'
+              AND LOWER(TRIM(status)) IN ('readytoload', 'readytodispatch', 'active')
               {$prodCond}
         ";
         @$krfconn->query($sql);
@@ -939,6 +931,8 @@ if ($action == "GetActiveFinalDispatchDates") {
               AND soi.deliverydate < ?
               AND soi.deliverydate IS NOT NULL
               AND soi.deliverydate != '0000-00-00'
+              AND (soi.tedit IS NULL OR soi.tedit = '' OR soi.tedit = '0')
+              AND (so.tedit IS NULL OR so.tedit = '' OR so.tedit = '0')
               AND LOWER(IFNULL(so.status, '')) NOT IN ('delivered', 'completed', 'dispatched', 'fulldispatch', 'cancelled')
               AND LOWER(IFNULL(soi.status, '')) NOT IN ('allocated', 'partial allocated', 'partialallocated', 'delivered', 'completed', 'dispatched', 'cancelled')
               AND IFNULL(soi.allocate_ordqty, 0) <= 0
@@ -973,6 +967,11 @@ if ($action == "GetActiveFinalDispatchDates") {
             rsa.productname AS rsa_productname,
             rsa.productid AS rsa_productid,
             rsa.allocatedbed AS rsa_allocatedbed,
+            rsa.allocate_ordqty AS rsa_allocate_ordqty,
+            rsa.dispatchqty AS rsa_dispatchqty,
+            rsa.status AS rsa_status,
+            rsa.invoice_number AS rsa_invoice_number,
+            rsa.invoice_date AS rsa_invoice_date,
             COALESCE(NULLIF(TRIM(alloc_pso.product_name), ''), NULLIF(TRIM(pso.product_name), ''), NULLIF(TRIM(alloc_rts.productname), ''), NULLIF(TRIM(rsa.productname), ''), soi.product_name) AS allocated_product_name,
             COALESCE(NULLIF(TRIM(alloc_pso.productid), ''), NULLIF(TRIM(pso.productid), ''), NULLIF(TRIM(alloc_rts.productid), ''), NULLIF(TRIM(rsa.productid), ''), soi.product_id) AS allocated_product_id,
             soi.quantity AS order_qty,
@@ -1104,15 +1103,18 @@ if ($action == "GetActiveFinalDispatchDates") {
         LEFT JOIN krf_readystock_allocation rsa ON rsa.id = (
             SELECT rsa2.id FROM krf_readystock_allocation rsa2 
             WHERE (
-                rsa2.allocate_stockorder_no = COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no)
+                (rsa2.psono = so.psono AND (rsa2.productid = soi.product_id OR rsa2.productname = soi.product_name))
+                OR rsa2.allocate_stockorder_no = COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no)
                 OR rsa2.stockorder_no = COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no)
                 OR (rsa2.clientid = so.clientid AND (rsa2.productid = soi.product_id OR rsa2.productname = soi.product_name))
             )
             AND LOWER(IFNULL(rsa2.status, '')) != 'cancel'
+            AND (rsa2.tedit IS NULL OR rsa2.tedit = '' OR rsa2.tedit = '0')
             ORDER BY 
-              CASE WHEN rsa2.allocate_stockorder_no = COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no) THEN 1 
-                   WHEN rsa2.stockorder_no = COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no) THEN 2 
-                   ELSE 3 END,
+              CASE WHEN rsa2.psono = so.psono AND (rsa2.productid = soi.product_id OR rsa2.productname = soi.product_name) THEN 1
+                   WHEN rsa2.allocate_stockorder_no = COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no) THEN 2 
+                   WHEN rsa2.stockorder_no = COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no) THEN 3 
+                   ELSE 4 END,
               rsa2.id DESC 
             LIMIT 1
         )
@@ -1144,6 +1146,8 @@ if ($action == "GetActiveFinalDispatchDates") {
         WHERE (soi.projectid = ? OR so.projectid = ?)
           AND soi.deliverydate IS NOT NULL 
           AND soi.deliverydate != '0000-00-00'
+          AND (soi.tedit IS NULL OR soi.tedit = '' OR soi.tedit = '0')
+          AND (so.tedit IS NULL OR so.tedit = '' OR so.tedit = '0')
           {$dateFilter}
         ORDER BY soi.deliverydate ASC, so.id DESC
     ";
@@ -1264,6 +1268,7 @@ if ($action == "GetActiveFinalDispatchDates") {
               AND productid != 'BOX_PACKING'
               AND is_box_packing = 0
               AND LOWER(IFNULL(status, '')) != 'cancelled'
+              AND (tedit IS NULL OR tedit = '' OR tedit = '0')
             GROUP BY original_soi_id, psono, sono, productid
         ";
         $siiStmt = $krfconn->prepare($siiSql);
@@ -1291,6 +1296,40 @@ if ($action == "GetActiveFinalDispatchDates") {
                 }
             }
             $siiStmt->close();
+        }
+    }
+
+    // 5b. Query active undispatched allocations from krf_readystock_allocation
+    $activeAllocByPsonoProd = [];
+    if (!empty($allPsonos)) {
+        $inRsaPso = implode(',', array_fill(0, count($allPsonos), '?'));
+        $rsaAllocSql = "
+            SELECT 
+                psono,
+                productid,
+                productname,
+                SUM(CASE 
+                    WHEN LOWER(IFNULL(status, '')) IN ('allocated', 'readytoload', 'readytodispatch')
+                    THEN GREATEST(0, CAST(allocate_ordqty AS SIGNED) - CAST(dispatchqty AS SIGNED)) 
+                    ELSE 0 
+                END) AS active_undispatched_alloc
+            FROM krf_readystock_allocation
+            WHERE psono IN ($inRsaPso)
+              AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'cancelled')
+              AND (tedit IS NULL OR tedit = '' OR tedit = '0')
+            GROUP BY psono, productid
+        ";
+        $rsaAllocStmt = $krfconn->prepare($rsaAllocSql);
+        if ($rsaAllocStmt) {
+            $rsaTypes = str_repeat('s', count($allPsonos));
+            $rsaAllocStmt->bind_param($rsaTypes, ...$allPsonos);
+            $rsaAllocStmt->execute();
+            $rsaAllocRes = $rsaAllocStmt->get_result();
+            while ($rsaAllocRow = $rsaAllocRes->fetch_assoc()) {
+                $psoKey = trim($rsaAllocRow['psono'] ?? '') . '___' . trim(strval($rsaAllocRow['productid'] ?? ''));
+                $activeAllocByPsonoProd[$psoKey] = intval($rsaAllocRow['active_undispatched_alloc'] ?? 0);
+            }
+            $rsaAllocStmt->close();
         }
     }
 
@@ -1331,10 +1370,12 @@ if ($action == "GetActiveFinalDispatchDates") {
         $typesPso = str_repeat('s', count($allPsonos));
 
         // 1. Check all items for these psonos in krf_sales_order_items
+        $soiActiveCount = [];
         $cStmt1 = $krfconn->prepare("
             SELECT psono, product_id, product_name, status 
             FROM krf_sales_order_items 
             WHERE psono IN ($inPsoCancel)
+              AND (tedit IS NULL OR tedit = '' OR tedit = '0')
         ");
         if ($cStmt1) {
             $cStmt1->bind_param($typesPso, ...$allPsonos);
@@ -1345,15 +1386,22 @@ if ($action == "GetActiveFinalDispatchDates") {
                 if ($p !== '') {
                     $soiTotalCount[$p] = ($soiTotalCount[$p] ?? 0) + 1;
                     $st = strtolower(trim($cRow['status'] ?? ''));
+                    $pid = trim(strval($cRow['product_id'] ?? ''));
+                    $pn = strtolower(trim($cRow['product_name'] ?? ''));
                     if (in_array($st, ['cancelled', 'cancel'])) {
                         $soiCancelledCount[$p] = ($soiCancelledCount[$p] ?? 0) + 1;
-                        $pid = trim(strval($cRow['product_id'] ?? ''));
                         if ($pid !== '') {
                             $cancelledSoiProducts[$p . '___' . $pid] = true;
                         }
-                        $pn = strtolower(trim($cRow['product_name'] ?? ''));
                         if ($pn !== '') {
                             $cancelledSoiProducts[$p . '___' . $pn] = true;
+                        }
+                    } else {
+                        if ($pid !== '') {
+                            $soiActiveCount[$p . '___' . $pid] = ($soiActiveCount[$p . '___' . $pid] ?? 0) + 1;
+                        }
+                        if ($pn !== '') {
+                            $soiActiveCount[$p . '___' . $pn] = ($soiActiveCount[$p . '___' . $pn] ?? 0) + 1;
                         }
                     }
                 }
@@ -1362,10 +1410,12 @@ if ($action == "GetActiveFinalDispatchDates") {
         }
 
         // 2. Check all items for these psonos in krf_provisional_sales_order_items
+        $psoiActiveCount = [];
         $cStmt2 = $krfconn->prepare("
             SELECT psono, product_id, product_name, status 
             FROM krf_provisional_sales_order_items 
             WHERE psono IN ($inPsoCancel)
+              AND (tedit IS NULL OR tedit = '' OR tedit = '0')
         ");
         if ($cStmt2) {
             $cStmt2->bind_param($typesPso, ...$allPsonos);
@@ -1376,15 +1426,22 @@ if ($action == "GetActiveFinalDispatchDates") {
                 if ($p !== '') {
                     $psoiTotalCount[$p] = ($psoiTotalCount[$p] ?? 0) + 1;
                     $st = strtolower(trim($cRow['status'] ?? ''));
+                    $pid = trim(strval($cRow['product_id'] ?? ''));
+                    $pn = strtolower(trim($cRow['product_name'] ?? ''));
                     if (in_array($st, ['cancelled', 'cancel'])) {
                         $psoiCancelledCount[$p] = ($psoiCancelledCount[$p] ?? 0) + 1;
-                        $pid = trim(strval($cRow['product_id'] ?? ''));
                         if ($pid !== '') {
                             $cancelledPsoiProducts[$p . '___' . $pid] = true;
                         }
-                        $pn = strtolower(trim($cRow['product_name'] ?? ''));
                         if ($pn !== '') {
                             $cancelledPsoiProducts[$p . '___' . $pn] = true;
+                        }
+                    } else {
+                        if ($pid !== '') {
+                            $psoiActiveCount[$p . '___' . $pid] = ($psoiActiveCount[$p . '___' . $pid] ?? 0) + 1;
+                        }
+                        if ($pn !== '') {
+                            $psoiActiveCount[$p . '___' . $pn] = ($psoiActiveCount[$p . '___' . $pn] ?? 0) + 1;
                         }
                     }
                 }
@@ -1571,35 +1628,47 @@ if ($action == "GetActiveFinalDispatchDates") {
         $readyPlantQty = intval($item['ready_plant_qty'] ?? 0);
         $hasPolyhousePlants = ($polyhousePlantQty > 0 || $readyPlantQty > 0);
 
-        // Dispatched Invoice calculation & remaining un-invoiced balance
-        $remainingUninvoicedAllocQty = max(0, $reservedQty - $dispatchedPlantQty);
-        $isFullyInvoiced = ($reservedQty > 0 && $dispatchedPlantQty >= $reservedQty);
-        $hasPreparedInvoiceItems = ($dispatchedPlantQty > 0 || ($isItemAllocated && $hasPreparedInvoice));
-
         $effectiveDispatched = 0;
         $isPhysicallyDispatched = (
-            in_array($itemStatus, ['dispatched', 'final dispatch', 'fulldispatch', 'completed', 'delivered']) || 
-            in_array($consumedStatus, ['dispatched', 'fulldispatch', 'completed', 'delivered']) || 
-            in_array($soStatus, ['dispatched', 'fulldispatch', 'completed']) ||
-            (!empty($item['dispatched_at']) && $item['dispatched_at'] !== '0000-00-00 00:00:00' && $item['dispatched_at'] !== '-') ||
-            ($dispatchedPlantQty > 0 && $remainingUninvoicedAllocQty <= 0)
-        );
-        $isPartialDispatched = (
-            !$isPhysicallyDispatched && (
-                in_array($itemStatus, ['partialdispatch', 'partial_dispatched']) ||
-                in_array($consumedStatus, ['partialdispatch', 'partial_dispatched']) ||
-                in_array($soStatus, ['partialdispatch', 'partial_dispatched']) ||
-                ($dispatchedPlantQty > 0 && $remainingUninvoicedAllocQty > 0)
-            )
+            $itemStatus === 'dispatched' || 
+            $consumedStatus === 'dispatched' || 
+            $itemStatus === 'final dispatch' ||
+            (!empty($item['dispatched_at']) && $item['dispatched_at'] !== '0000-00-00 00:00:00' && $item['dispatched_at'] !== '-')
         );
 
+        // Derive true active undispatched allocation (plants physically in beds waiting to be dispatched)
+        $rsaKey = (!empty($psono) && !empty($prodId)) ? ($psono . '___' . $prodId) : '';
+        $activeUndispAlloc = 0;
+        if (!empty($rsaKey) && isset($activeAllocByPsonoProd[$rsaKey])) {
+            $activeUndispAlloc = $activeAllocByPsonoProd[$rsaKey];
+        } elseif (!empty($item['rsa_status']) && in_array(strtolower(trim($item['rsa_status'])), ['allocated', 'readytoload', 'readytodispatch'])) {
+            $activeUndispAlloc = max(0, intval($item['rsa_allocate_ordqty'] ?? 0) - intval($item['rsa_dispatchqty'] ?? 0));
+        } elseif (in_array($consumedStatus, ['allocated', 'readytoload', 'readytodispatch', 'loaded']) && $consumedStatus !== 'dispatched') {
+            $activeUndispAlloc = max(0, $pocConsumed - $dispatchedPlantQty);
+        } elseif (($itemStatus === 'allocated' || $itemStatus === 'readytoload') && $itemStatus !== 'dispatched') {
+            $activeUndispAlloc = max(0, max($soiAlloc, $soiReserved) - $dispatchedPlantQty);
+        }
+
+        if ($isPhysicallyDispatched) {
+            $activeUndispAlloc = 0;
+        }
+
+        $rsaStatus = strtolower(trim($item['rsa_status'] ?? ''));
+        $rsaInvNo = trim($item['rsa_invoice_number'] ?? '');
+        $isRsaReadyToLoad = ($rsaStatus === 'readytoload' || (!empty($rsaInvNo) && $rsaStatus !== 'dispatched' && $rsaStatus !== 'cancel'));
+
+        $remainingUninvoicedAllocQty = max(0, $activeUndispAlloc - $dispatchedPlantQty);
+        $isFullyInvoiced = ($dispatchedPlantQty > 0 && $remainingUninvoicedAllocQty === 0);
+        $hasPreparedInvoiceItems = ($dispatchedPlantQty > 0 || ($isItemAllocated && $hasPreparedInvoice) || $isRsaReadyToLoad);
+
         // Attach standardized calculation flags
-        $item['allocated_qty'] = $reservedQty;
+        $item['allocated_qty'] = $activeUndispAlloc;
         $item['dispatched_plant_qty'] = $dispatchedPlantQty;
         $item['remaining_uninvoiced_alloc_qty'] = $remainingUninvoicedAllocQty;
         $item['is_fully_invoiced'] = $isFullyInvoiced ? 1 : 0;
         $item['is_physically_dispatched'] = $isPhysicallyDispatched ? 1 : 0;
         $item['has_prepared_invoice'] = $hasPreparedInvoiceItems ? 1 : 0;
+        $item['is_rsa_ready_to_load'] = $isRsaReadyToLoad ? 1 : 0;
 
         // Cancellation Check:
         // 1. If whole psono is cancelled (all products cancelled or SO/PSO status is cancelled):
@@ -1622,13 +1691,23 @@ if ($action == "GetActiveFinalDispatchDates") {
         $kProdId = ($psonoVal !== '' && $prodIdVal !== '') ? ($psonoVal . '___' . $prodIdVal) : '';
         $kProdName = ($psonoVal !== '' && $prodNameVal !== '') ? ($psonoVal . '___' . $prodNameVal) : '';
 
+        // An item is only product-level cancelled if there are ZERO active items of that product in the order
+        $hasActiveProdItems = (
+            ($kProdId !== '' && ($soiActiveCount[$kProdId] ?? 0) > 0) ||
+            ($kProdName !== '' && ($soiActiveCount[$kProdName] ?? 0) > 0) ||
+            ($kProdId !== '' && ($psoiActiveCount[$kProdId] ?? 0) > 0) ||
+            ($kProdName !== '' && ($psoiActiveCount[$kProdName] ?? 0) > 0)
+        );
+
         $isThisProductCancelled = (
             $isWholeOrderCancelled ||
             in_array($itemStatus, ['cancelled', 'cancel']) ||
-            ($kProdId !== '' && !empty($cancelledSoiProducts[$kProdId])) ||
-            ($kProdName !== '' && !empty($cancelledSoiProducts[$kProdName])) ||
-            ($kProdId !== '' && !empty($cancelledPsoiProducts[$kProdId])) ||
-            ($kProdName !== '' && !empty($cancelledPsoiProducts[$kProdName]))
+            (!$hasActiveProdItems && (
+                ($kProdId !== '' && !empty($cancelledSoiProducts[$kProdId])) ||
+                ($kProdName !== '' && !empty($cancelledSoiProducts[$kProdName])) ||
+                ($kProdId !== '' && !empty($cancelledPsoiProducts[$kProdId])) ||
+                ($kProdName !== '' && !empty($cancelledPsoiProducts[$kProdName]))
+            ))
         );
 
         $item['is_whole_order_cancelled'] = $isWholeOrderCancelled ? 1 : 0;
@@ -1646,21 +1725,26 @@ if ($action == "GetActiveFinalDispatchDates") {
             $item['is_physically_dispatched'] = 0;
         } else if ($isPhysicallyDispatched) {
             $effectiveDispatched = ($dispatchedPlantQty > 0) ? $dispatchedPlantQty : max($orderQty, $reservedQty);
-            $item['dispatch_status_code'] = 'dispatched';
-            $item['dispatch_status_label'] = 'Fully Dispatched';
-        } else if ($isPartialDispatched && $remainingUninvoicedAllocQty <= 0 && $itemStatus !== 'readytoload' && $consumedStatus !== 'readytoload') {
-            $effectiveDispatched = ($dispatchedPlantQty > 0) ? $dispatchedPlantQty : max($orderQty, $reservedQty);
-            $item['dispatch_status_code'] = 'partial_dispatched';
-            $item['dispatch_status_label'] = 'Partially Dispatched';
-        } else if ($remainingUninvoicedAllocQty > 0 && ($itemStatus !== 'readytoload' && $consumedStatus !== 'readytoload')) {
-            // Has allocated plants and invoice is NOT prepared yet for this tranche:
-            // MUST SHOW IN ALLOCATED TAB!
+            if ($effectiveDispatched > 0 && $balanceQty > 0 && $effectiveDispatched < $orderQty) {
+                $item['dispatch_status_code'] = 'partial_dispatched';
+                $item['dispatch_status_label'] = 'Partially Dispatched';
+            } else {
+                $item['dispatch_status_code'] = 'dispatched';
+                $item['dispatch_status_label'] = 'Fully Dispatched';
+            }
+        } else if ($isRsaReadyToLoad || $isFullyInvoiced || $itemStatus === 'readytoload' || $consumedStatus === 'readytoload') {
+            // Ready to Loading (as per Allocation Master krf_readystock_allocation or fully invoiced)
+            $item['dispatch_status_code'] = 'readytoload';
+            $item['dispatch_status_label'] = 'Ready to Loading';
+        } else if ($reservedQty > 0 && $remainingUninvoicedAllocQty > 0) {
+            // Has allocated plants and invoice dispatched is 0 or less than allocated:
+            // MUST STILL SHOW IN ALLOCATED TAB!
             $item['dispatch_status_code'] = 'allocated';
             $item['dispatch_status_label'] = ($dispatchedPlantQty > 0) ? 'Partially Invoiced (Allocated)' : 'Allocated (For Prepared Invoice)';
         } else if ($isItemAllocated && $consumedStatus === 'readytodispatch' && ($hasPolyhousePlants || ($item['polyhouse_tray_count'] ?? 0) > 0)) {
             $item['dispatch_status_code'] = 'readytodispatch';
             $item['dispatch_status_label'] = 'Ready to Dispatch';
-        } else if ($isItemAllocated && ($itemStatus === 'readytoload' || $consumedStatus === 'readytoload' || ($hasPreparedInvoiceItems && $isFullyInvoiced))) {
+        } else if ($isItemAllocated && $hasPreparedInvoiceItems) {
             $item['dispatch_status_code'] = 'readytoload';
             $item['dispatch_status_label'] = 'Ready to Loading';
         } else if ($reservedQty > 0 || $consumedStatus === 'allocated' || $itemStatus === 'allocated') {
@@ -1690,7 +1774,12 @@ if ($action == "GetActiveFinalDispatchDates") {
         $isCancelled = !empty($item['is_cancelled']);
 
         $fulfilledQty = ($dispatchedQty > 0) ? $dispatchedQty : $allocatedQty;
-        $pendingBalance = $orderQty - $fulfilledQty;
+        $pendingBalance = max(0, $orderQty - ($allocatedQty + $dispatchedQty));
+
+        $totalSoOrderQty = $orderQty;
+        $totalSoAllocQty = $allocatedQty;
+        $totalSoDispQty = $dispatchedQty;
+        $totalSoPendingQty = $pendingBalance;
 
         if (!$isCancelled && $fulfilledQty > 0 && $pendingBalance > 0) {
             // 1. Fulfilled Tranche (shows in Final Dispatched / Allocated / ReadyToLoad)
@@ -1702,6 +1791,10 @@ if ($action == "GetActiveFinalDispatchDates") {
             $fulfilledItem['has_partial_pending'] = 1;
             $fulfilledItem['order_qty'] = $orderQty;
             $fulfilledItem['balance_reserved_qty'] = 0;
+            $fulfilledItem['total_so_order_qty'] = $totalSoOrderQty;
+            $fulfilledItem['total_so_allocated_qty'] = $totalSoAllocQty;
+            $fulfilledItem['total_so_dispatched_qty'] = $totalSoDispQty;
+            $fulfilledItem['total_so_pending_qty'] = $totalSoPendingQty;
             $expandedData[] = $fulfilledItem;
 
             // 2. Residual Pending Tranche (shows in Pending Allocation tab)
@@ -1721,6 +1814,10 @@ if ($action == "GetActiveFinalDispatchDates") {
             $pendingItem['dispatched_plant_qty'] = 0;
             $pendingItem['is_physically_dispatched'] = 0;
             $pendingItem['has_prepared_invoice'] = 0;
+            $pendingItem['total_so_order_qty'] = $totalSoOrderQty;
+            $pendingItem['total_so_allocated_qty'] = $totalSoAllocQty;
+            $pendingItem['total_so_dispatched_qty'] = $totalSoDispQty;
+            $pendingItem['total_so_pending_qty'] = $totalSoPendingQty;
             $pendingItem['dispatch_status_code'] = 'pending';
             $pendingItem['dispatch_status_label'] = 'Pending Allocation';
             $pendingItem['effective_stockorderno'] = (!empty($item['original_sown_stockorderno']) && $item['original_sown_stockorderno'] !== 'N/A') ? $item['original_sown_stockorderno'] : ($item['soi_stockorderno'] ?? 'Not Allocated');
@@ -1737,6 +1834,10 @@ if ($action == "GetActiveFinalDispatchDates") {
             $item['original_total_order_qty'] = $orderQty;
             $item['fulfilled_qty'] = $fulfilledQty;
             $item['pending_balance_qty'] = max(0, $pendingBalance);
+            $item['total_so_order_qty'] = $totalSoOrderQty;
+            $item['total_so_allocated_qty'] = $totalSoAllocQty;
+            $item['total_so_dispatched_qty'] = $totalSoDispQty;
+            $item['total_so_pending_qty'] = $totalSoPendingQty;
             $expandedData[] = $item;
         }
     }
@@ -2893,6 +2994,25 @@ if ($action == "GetActiveFinalDispatchDates") {
             }
         }
 
+        // Map Location IDs (e.g. LOC696b280faf104) to actual Polyhouse Names
+        $locToPhMap = [];
+        $locPhRes = $krfconn->query("SELECT locationid, polyhousename FROM krf_polyhouse_master WHERE locationid IS NOT NULL AND locationid != ''");
+        if ($locPhRes) {
+            while ($lp = $locPhRes->fetch_assoc()) {
+                $lid = trim($lp['locationid']);
+                if (!empty($lid) && !isset($locToPhMap[$lid])) {
+                    $locToPhMap[$lid] = trim($lp['polyhousename']);
+                }
+            }
+        }
+        $fnResolvePhName = function($phVal) use ($locToPhMap) {
+            $val = trim((string)$phVal);
+            if (empty($val)) return '';
+            if (isset($locToPhMap[$val])) return $locToPhMap[$val];
+            if (preg_match('/^LOC[0-9a-fA-F]+/i', $val)) return 'KARJEE FARM S02';
+            return $val;
+        };
+
         // 3. Fetch Bed-Wise breakdown for available trays in polyhouse
         $ppdSql = "
             SELECT ppd.stockorder_no,
@@ -3078,6 +3198,7 @@ if ($action == "GetActiveFinalDispatchDates") {
         $fnIsValidBed = function($bedName, $stockNo = '', $psoNo = '') {
             $b = trim((string)$bedName);
             if (empty($b)) return false;
+            if (strpos($b, '{') !== false || strpos($b, '}') !== false || strpos($b, '[') !== false || strpos($b, ']') !== false || strpos($b, '"') !== false || strpos($b, ':') !== false) return false;
             if (!empty($stockNo) && strcasecmp($b, trim((string)$stockNo)) === 0) return false;
             if (!empty($psoNo) && strcasecmp($b, trim((string)$psoNo)) === 0) return false;
             if (preg_match('/^(RSO|KFP|KF-PS|PSO|KF-|SO-|PO-|BATCH-)/i', $b)) return false;
@@ -3115,7 +3236,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 $stk = $rtsRow['stk'];
                 if (isset($stockOrders[$stk])) {
                     $bName = trim($rtsRow['bed_name']);
-                    $phName = trim($rtsRow['polyhouse_name']);
+                    $phName = $fnResolvePhName($rtsRow['polyhouse_name']);
                     $hPlants = (int)$rtsRow['healthy_plants'];
                     $totPlants = (int)$rtsRow['total_plants'];
                     $consPlants = (int)$rtsRow['consumed_plants'];
@@ -3123,7 +3244,7 @@ if ($action == "GetActiveFinalDispatchDates") {
 
                     // NOTE: Polyhouse plants and beds must strictly and exclusively come from krf_polyhouse_plant_details.
                     // krf_readytosale_stocks (RTS) must NOT fake/overwrite ph_total_plants or ph_avail_plants.
-                    if (!empty($phName) && strcasecmp($phName, 'Karjee') !== 0 && (empty($stockOrders[$stk]['polyhouse_locations']) || $stockOrders[$stk]['polyhouse_locations'] === 'N/A')) {
+                    if (!empty($phName) && strcasecmp($phName, 'Karjee') !== 0 && (empty($stockOrders[$stk]['polyhouse_locations']) || $stockOrders[$stk]['polyhouse_locations'] === 'N/A' || preg_match('/^LOC[0-9a-fA-F]+/i', $stockOrders[$stk]['polyhouse_locations']))) {
                         $stockOrders[$stk]['polyhouse_locations'] = $phName;
                     }
                 }
@@ -3149,22 +3270,29 @@ if ($action == "GetActiveFinalDispatchDates") {
                 $stk = $rsaRow['stk'];
                 if (isset($stockOrders[$stk])) {
                     $bName = trim($rsaRow['bed_name']);
-                    $phName = trim($rsaRow['polyhouse_name']);
-                    if (!empty($phName) && (empty($stockOrders[$stk]['polyhouse_locations']) || $stockOrders[$stk]['polyhouse_locations'] === 'N/A')) {
+                    $phName = $fnResolvePhName($rsaRow['polyhouse_name']);
+                    if (!empty($phName) && (empty($stockOrders[$stk]['polyhouse_locations']) || $stockOrders[$stk]['polyhouse_locations'] === 'N/A' || preg_match('/^LOC[0-9a-fA-F]+/i', $stockOrders[$stk]['polyhouse_locations']))) {
                         $stockOrders[$stk]['polyhouse_locations'] = $phName;
                     }
                     if (empty($stockOrders[$stk]['available_beds']) && !empty($bName)) {
                         $parsedBeds = [];
-                        if (strpos($bName, '[') !== false && strpos($bName, ']') !== false) {
+                        if (strpos($bName, '[') !== false || strpos($bName, '{') !== false) {
                             $dec = json_decode($bName, true);
+                            if (!is_array($dec)) {
+                                $cleanJson = rtrim($bName);
+                                if (substr($cleanJson, -1) !== ']') $cleanJson .= ']';
+                                $dec = json_decode($cleanJson, true);
+                            }
                             if (is_array($dec)) {
                                 foreach ($dec as $d) {
                                     if (is_array($d) && !empty($d['bed_name'])) $parsedBeds[] = trim($d['bed_name']);
                                     else if (is_string($d) && trim($d) !== '') $parsedBeds[] = trim($d);
                                 }
                             }
-                        }
-                        if (empty($parsedBeds)) {
+                            if (empty($parsedBeds) && preg_match_all('/"bed_name"\s*:\s*"([^"]+)"/i', $bName, $mBeds)) {
+                                $parsedBeds = array_values(array_unique(array_map('trim', $mBeds[1])));
+                            }
+                        } else {
                             $parsedBeds = array_filter(array_map('trim', explode(',', $bName)));
                         }
                         foreach ($parsedBeds as $pb) {
@@ -3438,17 +3566,26 @@ if ($action == "GetActiveFinalDispatchDates") {
                 $escPso = $krfconn->real_escape_string($rItem['psono']);
                 $pId = intval($rItem['product_id'] ?? 0);
                 $escPName = $krfconn->real_escape_string($rItem['product_name'] ?? '');
-                $qPsoi = $krfconn->query("
-                    SELECT product_name FROM krf_provisional_sales_order_items 
+                $qPsoiActive = $krfconn->query("
+                    SELECT id FROM krf_provisional_sales_order_items 
                     WHERE psono = '$escPso' 
                       AND (product_id = '$pId' OR product_name = '$escPName') 
-                      AND LOWER(TRIM(IFNULL(status, ''))) IN ('cancelled', 'cancel') 
+                      AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('cancelled', 'cancel') 
                     LIMIT 1
                 ");
-                if ($qPsoi && $qPsoi->num_rows > 0) {
-                    $checkCancelled = true;
-                    $rC = $qPsoi->fetch_assoc();
-                    $cancelMsg = "Product (" . ($rC['product_name'] ?? '') . ") is cancelled in Provisional Sales Order. Allocation is stopped.";
+                if (!$qPsoiActive || $qPsoiActive->num_rows == 0) {
+                    $qPsoi = $krfconn->query("
+                        SELECT product_name FROM krf_provisional_sales_order_items 
+                        WHERE psono = '$escPso' 
+                          AND (product_id = '$pId' OR product_name = '$escPName') 
+                          AND LOWER(TRIM(IFNULL(status, ''))) IN ('cancelled', 'cancel') 
+                        LIMIT 1
+                    ");
+                    if ($qPsoi && $qPsoi->num_rows > 0) {
+                        $checkCancelled = true;
+                        $rC = $qPsoi->fetch_assoc();
+                        $cancelMsg = "Product (" . ($rC['product_name'] ?? '') . ") is cancelled in Provisional Sales Order. Allocation is stopped.";
+                    }
                 }
             }
         }
@@ -4216,7 +4353,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             $totalShiftingQty = ($isShiftedInt === 1) ? 0 : (($totalAllocatedExtraPlants > 0) ? $totalAllocatedExtraPlants : ($shiftingQty > 0 ? $shiftingQty : intval(round($intTotalAlloc * ($percentExtraShifting / 100)))));
             $itemStatus = ($origOrderQty > 0 && $intTotalAlloc >= $origOrderQty) ? 'Allocated' : (($intTotalAlloc > 0) ? 'Partial Allocated' : 'Confirmed');
 
-            // 2. Update krf_sales_order_items (preserve original quantity and stockorder_no intact, protect dispatched statuses)
+            // 2. Update krf_sales_order_items (preserve original quantity and stockorder_no intact)
             $updSoi = "
                 UPDATE krf_sales_order_items soi
                 SET soi.reservedqty = ?,
@@ -4227,16 +4364,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                     soi.isshifted = ?,
                     soi.percentextrashifting = ?,
                     soi.shiftingqty = ?,
-                    soi.status = CASE
-                        WHEN LOWER(TRIM(IFNULL(soi.status, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched', 'delivered', 'completed') THEN soi.status
-                        WHEN ? >= IFNULL(soi.quantity, 0) THEN 'Allocated'
-                        WHEN ? > 0 THEN 'Partial Allocated'
-                        ELSE 'Confirmed'
-                    END,
-                    soi.actionstatus = CASE
-                        WHEN LOWER(TRIM(IFNULL(soi.actionstatus, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched') THEN soi.actionstatus
-                        ELSE soi.actionstatus
-                    END,
+                    soi.status = ?,
                     soi.ammendedby = ?,
                     soi.updateamended = NOW()
                 WHERE soi.id = ?
@@ -4244,7 +4372,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             $soiStmt = $krfconn->prepare($updSoi);
             if ($soiStmt) {
                 $soiStmt->bind_param(
-                    "iiiiisdiissi",
+                    "iiiiisdissi",
                     $intTotalAlloc,
                     $intTotalAlloc,
                     $intTotalAlloc,
@@ -4253,8 +4381,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                     $isShiftedStr,
                     $percentExtraShifting,
                     $totalShiftingQty,
-                    $intTotalAlloc,
-                    $intTotalAlloc,
+                    $itemStatus,
                     $loginid,
                     $soiId
                 );
@@ -4262,7 +4389,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 $soiStmt->close();
             }
 
-            // 3. Update krf_sales_order status (Allocated if all items allocated, PartialAllocated if some remain unallocated; protect dispatched status)
+            // 3. Update krf_sales_order status (Allocated if all items allocated, PartialAllocated if some remain unallocated)
             if (!empty($psono) || !empty($sono)) {
                 $hasUnalloc = false;
                 $chkItemsStmt = $krfconn->prepare("
@@ -4271,7 +4398,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                     WHERE ((psono = ? AND ? != '') OR (sono = ? AND ? != ''))
                       AND id != ?
                       AND (allocate_ordqty IS NULL OR allocate_ordqty < quantity)
-                      AND LOWER(IFNULL(status, '')) NOT IN ('delivered', 'completed', 'dispatched', 'fulldispatch', 'partialdispatch', 'cancelled')
+                      AND LOWER(IFNULL(status, '')) NOT IN ('delivered', 'completed', 'cancelled')
                 ");
                 if ($chkItemsStmt) {
                     $chkItemsStmt->bind_param("ssssi", $psono, $psono, $sono, $sono, $soiId);
@@ -4290,14 +4417,11 @@ if ($action == "GetActiveFinalDispatchDates") {
 
                 $updSo = "
                     UPDATE krf_sales_order
-                    SET status = CASE
-                            WHEN LOWER(TRIM(IFNULL(status, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched', 'delivered', 'completed') THEN status
-                            ELSE ?
-                        END,
+                    SET status = ?,
                         updated_at = NOW(),
                         updated_by = ?
                     WHERE ((psono = ? AND ? != '') OR (sono = ? AND ? != ''))
-                      AND LOWER(IFNULL(status, '')) NOT IN ('delivered', 'completed', 'dispatched', 'fulldispatch', 'partialdispatch')
+                      AND LOWER(IFNULL(status, '')) NOT IN ('delivered', 'completed', 'dispatched')
                 ";
                 $soStmt = $krfconn->prepare($updSo);
                 if ($soStmt) {
@@ -4709,16 +4833,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 soi.isshifted = ?,
                 soi.percentextrashifting = ?,
                 soi.shiftingqty = ?,
-                soi.status = CASE
-                    WHEN LOWER(TRIM(IFNULL(soi.status, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched', 'delivered', 'completed') THEN soi.status
-                    WHEN ? >= IFNULL(soi.quantity, 0) THEN 'Allocated'
-                    WHEN ? > 0 THEN 'Partial Allocated'
-                    ELSE 'Confirmed'
-                END,
-                soi.actionstatus = CASE
-                    WHEN LOWER(TRIM(IFNULL(soi.actionstatus, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched') THEN soi.actionstatus
-                    ELSE soi.actionstatus
-                END,
+                soi.status = ?,
                 soi.ammendedby = ?,
                 soi.updateamended = NOW()
             WHERE soi.id = ?
@@ -4728,7 +4843,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             throw new Exception("Failed to prepare update for krf_sales_order_items: " . $krfconn->error);
         }
         $soiStmt->bind_param(
-            "iiiiisdiissi",
+            "iiiiisdissi",
             $intAllocQty,
             $intAllocQty,
             $intAllocQty,
@@ -4737,8 +4852,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             $isShiftedStr,
             $percentExtraShifting,
             $shiftingQty,
-            $intAllocQty,
-            $intAllocQty,
+            $itemStatusA,
             $loginid,
             $soiId
         );
@@ -4746,7 +4860,7 @@ if ($action == "GetActiveFinalDispatchDates") {
         $soiStmt->close();
 
         // ----------------------------------------------------
-        // 2b. ORDER A: Update krf_sales_order status (Allocated if all items allocated, PartialAllocated if some remain unallocated; protect dispatched status)
+        // 2b. ORDER A: Update krf_sales_order status (Allocated if all items allocated, PartialAllocated if some remain unallocated)
         // ----------------------------------------------------
         if (!empty($psono) || !empty($sono)) {
             $hasUnalloc = false;
@@ -4756,7 +4870,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 WHERE ((psono = ? AND ? != '') OR (sono = ? AND ? != ''))
                   AND id != ?
                   AND (allocate_ordqty IS NULL OR allocate_ordqty < quantity)
-                  AND LOWER(IFNULL(status, '')) NOT IN ('delivered', 'completed', 'dispatched', 'fulldispatch', 'partialdispatch', 'cancelled')
+                  AND LOWER(IFNULL(status, '')) NOT IN ('delivered', 'completed', 'cancelled')
             ");
             if ($chkItemsStmt) {
                 $chkItemsStmt->bind_param("ssssi", $psono, $psono, $sono, $sono, $soiId);
@@ -4775,14 +4889,11 @@ if ($action == "GetActiveFinalDispatchDates") {
 
             $updSo = "
                 UPDATE krf_sales_order
-                SET status = CASE
-                        WHEN LOWER(TRIM(IFNULL(status, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched', 'delivered', 'completed') THEN status
-                        ELSE ?
-                    END,
+                SET status = ?,
                     updated_at = NOW(),
                     updated_by = ?
                 WHERE ((psono = ? AND ? != '') OR (sono = ? AND ? != ''))
-                  AND LOWER(IFNULL(status, '')) NOT IN ('delivered', 'completed', 'dispatched', 'fulldispatch', 'partialdispatch')
+                  AND LOWER(IFNULL(status, '')) NOT IN ('delivered', 'completed', 'dispatched')
             ";
             $soStmt = $krfconn->prepare($updSo);
             if ($soStmt) {
@@ -5057,7 +5168,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             }
             $chkBStmt->close();
 
-            // 4.2 Update krf_sales_order_items for Order B (preserve quantity intact, protect dispatched statuses)
+            // 4.2 Update krf_sales_order_items for Order B (preserve quantity intact)
             if ($orderB_soiId > 0) {
                 $updBSoi = "
                     UPDATE krf_sales_order_items soi
@@ -5070,14 +5181,9 @@ if ($action == "GetActiveFinalDispatchDates") {
                         soi.percentextrashifting = 0,
                         soi.shiftingqty = 0,
                         soi.status = CASE 
-                            WHEN LOWER(TRIM(IFNULL(soi.status, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched', 'delivered', 'completed') THEN soi.status
                             WHEN ? >= IFNULL(soi.quantity, 0) THEN 'Allocated'
                             WHEN ? > 0 THEN 'Partial Allocated'
                             ELSE 'Confirmed'
-                        END,
-                        soi.actionstatus = CASE
-                            WHEN LOWER(TRIM(IFNULL(soi.actionstatus, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched') THEN soi.actionstatus
-                            ELSE soi.actionstatus
                         END,
                         soi.ammendedby = ?,
                         soi.updateamended = NOW()
@@ -5091,7 +5197,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 }
             }
 
-            // 4.2b Update krf_sales_order for Order B (Allocated if all items allocated, PartialAllocated if some remain unallocated; protect dispatched status)
+            // 4.2b Update krf_sales_order for Order B (Allocated if all items allocated, PartialAllocated if some remain unallocated)
             if (!empty($orderB_psono) || !empty($orderB_sono)) {
                 $hasUnallocB = false;
                 $chkBStmt = $krfconn->prepare("
@@ -5100,7 +5206,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                     WHERE ((psono = ? AND ? != '') OR (sono = ? AND ? != ''))
                       AND id != ?
                       AND (allocate_ordqty IS NULL OR allocate_ordqty = 0)
-                      AND LOWER(IFNULL(status, '')) NOT IN ('allocated', 'dispatched', 'fulldispatch', 'partialdispatch', 'delivered', 'completed', 'cancelled')
+                      AND LOWER(IFNULL(status, '')) NOT IN ('allocated', 'dispatched', 'delivered', 'completed', 'cancelled')
                 ");
                 if ($chkBStmt) {
                     $chkBStmt->bind_param("ssssi", $orderB_psono, $orderB_psono, $orderB_sono, $orderB_sono, $orderB_soiId);
@@ -5115,14 +5221,11 @@ if ($action == "GetActiveFinalDispatchDates") {
 
                 $updSoB = "
                     UPDATE krf_sales_order
-                    SET status = CASE
-                            WHEN LOWER(TRIM(IFNULL(status, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched', 'delivered', 'completed') THEN status
-                            ELSE ?
-                        END,
+                    SET status = ?,
                         updated_at = NOW(),
                         updated_by = ?
                     WHERE ((psono = ? AND ? != '') OR (sono = ? AND ? != ''))
-                      AND LOWER(IFNULL(status, '')) NOT IN ('delivered', 'completed', 'dispatched', 'fulldispatch', 'partialdispatch')
+                      AND LOWER(IFNULL(status, '')) NOT IN ('delivered', 'completed', 'dispatched')
                 ";
                 $soBStmt = $krfconn->prepare($updSoB);
                 if ($soBStmt) {
@@ -5261,7 +5364,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                     $uppStmt->execute();
                     $uppStmt->close();
 
-                    // Restore Order C's soi row (preserve quantity intact, protect dispatched status)
+                    // Restore Order C's soi row (preserve quantity intact)
                     if ($prevSoiId > 0) {
                         $updPrevSoi = "
                             UPDATE krf_sales_order_items soi
@@ -5271,14 +5374,9 @@ if ($action == "GetActiveFinalDispatchDates") {
                                 soi.healthyplant = ?,
                                 soi.isshifted = 'yes',
                                 soi.status = CASE 
-                                    WHEN LOWER(TRIM(IFNULL(soi.status, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched', 'delivered', 'completed') THEN soi.status
                                     WHEN ? >= IFNULL(soi.quantity, 0) THEN 'Allocated'
                                     WHEN ? > 0 THEN 'Partial Allocated'
                                     ELSE 'Confirmed'
-                                END,
-                                soi.actionstatus = CASE
-                                    WHEN LOWER(TRIM(IFNULL(soi.actionstatus, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched') THEN soi.actionstatus
-                                    ELSE soi.actionstatus
                                 END,
                                 soi.updateamended = NOW(),
                                 soi.ammendedby = ?
@@ -5510,17 +5608,26 @@ if ($action == "GetActiveFinalDispatchDates") {
             } else if (!empty($psono)) {
                 $escPso = $krfconn->real_escape_string($psono);
                 $escPName = $krfconn->real_escape_string($pName);
-                $qPsoi = $krfconn->query("
-                    SELECT product_name FROM krf_provisional_sales_order_items 
+                $qPsoiActive = $krfconn->query("
+                    SELECT id FROM krf_provisional_sales_order_items 
                     WHERE psono = '$escPso' 
                       AND (product_id = '$pId' OR product_name = '$escPName') 
-                      AND LOWER(TRIM(IFNULL(status, ''))) IN ('cancelled', 'cancel') 
+                      AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('cancelled', 'cancel') 
                     LIMIT 1
                 ");
-                if ($qPsoi && $qPsoi->num_rows > 0) {
-                    $checkCancelled = true;
-                    $rC = $qPsoi->fetch_assoc();
-                    $cancelMsg = "Product (" . ($rC['product_name'] ?? $pName) . ") is cancelled in Provisional Sales Order. Dispatch is stopped.";
+                if (!$qPsoiActive || $qPsoiActive->num_rows == 0) {
+                    $qPsoi = $krfconn->query("
+                        SELECT product_name FROM krf_provisional_sales_order_items 
+                        WHERE psono = '$escPso' 
+                          AND (product_id = '$pId' OR product_name = '$escPName') 
+                          AND LOWER(TRIM(IFNULL(status, ''))) IN ('cancelled', 'cancel') 
+                        LIMIT 1
+                    ");
+                    if ($qPsoi && $qPsoi->num_rows > 0) {
+                        $checkCancelled = true;
+                        $rC = $qPsoi->fetch_assoc();
+                        $cancelMsg = "Product (" . ($rC['product_name'] ?? $pName) . ") is cancelled in Provisional Sales Order. Dispatch is stopped.";
+                    }
                 }
             }
         }
@@ -6282,6 +6389,7 @@ if ($action == "GetActiveFinalDispatchDates") {
         LEFT JOIN sales_invoice_items sii ON sii.invoice_id = si.id AND LOWER(IFNULL(sii.status, '')) != 'cancelled'
         WHERE (si.psono = ? OR si.sono = ? OR si.sono LIKE CONCAT(?, '-%'))
           AND LOWER(IFNULL(si.status, '')) != 'cancelled'
+          AND (si.tedit IS NULL OR si.tedit = '' OR si.tedit = '0')
         GROUP BY si.id
         ORDER BY si.id DESC
     ";
@@ -6333,20 +6441,31 @@ if ($action == "GetActiveFinalDispatchDates") {
         }
     }
 
-    // 3. Fetch ALL items in this Provisional Sales Order (excluding items created for past dispatch invoices)
+    // 3. Fetch items in this Provisional Sales Order that have active allocations (status: allocated, readytoload, or readytodispatch) in krf_readystock_allocation
     $itemsSql = "
         SELECT soi.* 
         FROM krf_sales_order_items soi
+        INNER JOIN krf_readystock_allocation rsa ON (
+            ((rsa.psono = soi.psono AND soi.psono != '') OR (rsa.clientid = soi.clientid AND (soi.psono IS NULL OR soi.psono = '')))
+            AND (rsa.productid = soi.product_id OR rsa.productname = soi.product_name)
+            AND (rsa.tedit IS NULL OR rsa.tedit = '' OR rsa.tedit = '0')
+            AND LOWER(IFNULL(rsa.status, '')) IN ('allocated', 'readytoload', 'readytodispatch')
+        )
+        LEFT JOIN krf_productionorder_consumed poc ON (
+            poc.psono = soi.psono
+            AND (poc.product_id = soi.product_id OR poc.product_name = soi.product_name)
+            AND (poc.tedit IS NULL OR poc.tedit = '' OR poc.tedit = '0')
+            AND LOWER(IFNULL(poc.confirmstatus, '')) != 'cancelled'
+            AND LOWER(IFNULL(poc.status, '')) NOT IN ('cancelled', 'cancel')
+        )
         WHERE ((soi.sono = ? AND ? != '') 
            OR (soi.psono = ? AND ? != '' AND (soi.invoiceno IS NULL OR soi.invoiceno = '')))
-          AND (
-              LOWER(IFNULL(soi.status, '')) NOT IN ('cancelled', 'cancel')
-              OR IFNULL(soi.allocate_ordqty, 0) > 0 
-              OR IFNULL(soi.reservedqty, 0) > 0
-          )
+          AND (soi.tedit IS NULL OR soi.tedit = '' OR soi.tedit = '0')
+          AND LOWER(IFNULL(soi.status, '')) NOT IN ('cancelled', 'cancel')
           AND soi.product_id != 'BOX_PACKING'
           AND soi.product_sku != 'BOX-PACKING'
           AND soi.product_name NOT LIKE '%Box Packing%'
+        GROUP BY soi.id
         ORDER BY soi.id ASC
     ";
     $iStmt = $krfconn->prepare($itemsSql);
@@ -6442,8 +6561,8 @@ if ($action == "GetActiveFinalDispatchDates") {
                    isshifted, percentextrashifting, shiftingqty, productname, productid, allocatedbed, status, psono, dispatchqty
             FROM krf_readystock_allocation
             WHERE {$rsaWhere}
-              AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'cancelled')
-              AND (tedit IS NULL OR tedit = '')
+              AND LOWER(IFNULL(status, '')) IN ('allocated', 'readytoload', 'readytodispatch')
+              AND (tedit IS NULL OR tedit = '' OR tedit = '0')
             ORDER BY id ASC
         ");
         $rsa = null;
@@ -6564,7 +6683,7 @@ if ($action == "GetActiveFinalDispatchDates") {
         // Query Total Allocated Quantity across all orders in karjeefarm.krf_readystock_allocation for this allocated batch
         $totalBatchAllocated = 0;
         if (!empty($allocatedStockNo) && $allocatedStockNo !== 'Not Allocated' && $allocatedStockNo !== '0') {
-            $rsaTotalStmt = $krfconn->prepare("SELECT SUM(allocate_ordqty) AS total_allocated FROM krf_readystock_allocation WHERE allocate_stockorder_no = ? AND LOWER(IFNULL(status, '')) != 'cancel' AND (tedit IS NULL OR tedit = '')");
+            $rsaTotalStmt = $krfconn->prepare("SELECT SUM(allocate_ordqty) AS total_allocated FROM krf_readystock_allocation WHERE allocate_stockorder_no = ? AND LOWER(IFNULL(status, '')) != 'cancel' AND (tedit IS NULL OR tedit = '' OR tedit = '0')");
             if ($rsaTotalStmt) {
                 $rsaTotalStmt->bind_param("s", $allocatedStockNo);
                 $rsaTotalStmt->execute();
@@ -7298,10 +7417,16 @@ if ($action == "GetActiveFinalDispatchDates") {
         $payStmt->close();
     }
 
+    // Order dispatched in parts: payments the earlier saved invoices already used are not available for this invoice
+    $earlierInv = ob_apply_earlier_invoices(ob_earlier_invoices($krfconn, $psono, $sono, trim($_POST['dinvoiceno'] ?? '')), $paymentHistory);
+    $totalPaidAmount = round(max(0, $totalPaidAmount - $earlierInv['used']), 2);
+
     echo json_encode([
         "status" => "success",
         "data" => [
             "payment_history" => $paymentHistory,
+            "used_by_earlier_invoices" => $earlierInv['used'],
+            "earlier_invoices" => $earlierInv['invoices'],
             "total_paid_amount" => $totalPaidAmount,
             "verified_paid_amount" => $verifiedPaidAmount,
             "unverified_paid_amount" => $unverifiedPaidAmount,
@@ -7324,6 +7449,7 @@ if ($action == "GetActiveFinalDispatchDates") {
     $unverifiedPaidAmount = 0;
     $unverifiedCount = 0;
     $verifiedCount = 0;
+    $isGivenOnCredit = false;
 
     $paySql = "
         SELECT sno, companyid, subcompanyid, projectid, clientid, clientname, 
@@ -7350,6 +7476,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             $pRow['otherdiscount'] = $disc;
             $pRow['roundoffamount'] = $round;
             $pRow['formatted_payment_date'] = !empty($pRow['paymentdate']) ? date('d-M-Y', strtotime($pRow['paymentdate'])) : '-';
+            if (strtolower(trim($pRow['sourceofpayment'] ?? '')) === 'credit') $isGivenOnCredit = true;
             $effectiveSettled = $amt + $disc;
             $totalPaidAmount += $effectiveSettled;
             $ver = strtolower(trim($pRow['verification'] ?? ''));
@@ -7365,18 +7492,35 @@ if ($action == "GetActiveFinalDispatchDates") {
         $payStmt->close();
     }
 
-    $totalPaidAmount = round($totalPaidAmount, 2);
-    $verifiedPaidAmount = round($verifiedPaidAmount, 2);
+    // Order dispatched in parts: payments the earlier saved invoices already used are not available for this invoice
+    $currentInvNo = trim($_POST['dinvoiceno'] ?? '');
+    $earlierInv = ob_apply_earlier_invoices(ob_earlier_invoices($krfconn, $psono, $sono, $currentInvNo), $paymentHistory);
+    $usedByEarlier = $earlierInv['used'];
+    if ($usedByEarlier > 0) {
+        foreach ($paymentHistory as $pRow) {
+            $u = (float)($pRow['used_by_earlier_invoices'] ?? 0);
+            if ($u <= 0) continue;
+            $totalPaidAmount -= $u;
+            if (strtolower(trim($pRow['verification'] ?? '')) === 'verified') $verifiedPaidAmount -= $u;
+            else $unverifiedPaidAmount = max(0, $unverifiedPaidAmount - $u);
+        }
+    }
+
+    $totalPaidAmount = round(max(0, $totalPaidAmount), 2);
+    $verifiedPaidAmount = round(max(0, $verifiedPaidAmount), 2);
     $unverifiedPaidAmount = round($unverifiedPaidAmount, 2);
     $balanceAmount = round(max(0, $grandTotal - $totalPaidAmount), 2);
     $isBalanceClear = ($balanceAmount <= 0.01 && $grandTotal > 0);
     $hasUnconfirmed = ($unverifiedCount > 0 && $unverifiedPaidAmount > 0.01);
     $isAllConfirmed = (!$hasUnconfirmed && $isBalanceClear);
-    $canDispatch = $isAllConfirmed;
+    // Credit (pay later): dispatch allowed with pending balance, unless an unverified payment exists.
+    $canDispatch = $isAllConfirmed || (!$hasUnconfirmed && $isGivenOnCredit);
 
     $statusType = "no_payments";
     if ($hasUnconfirmed) {
         $statusType = "unconfirmed_payments_exist";
+    } else if ($balanceAmount > 0.01 && $isGivenOnCredit) {
+        $statusType = "given_on_credit";
     } else if ($balanceAmount > 0.01) {
         $statusType = "pending_balance";
     } else if ($isAllConfirmed) {
@@ -7389,6 +7533,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             "is_all_confirmed" => $isAllConfirmed,
             "has_unconfirmed" => $hasUnconfirmed,
             "can_dispatch" => $canDispatch,
+            "is_given_on_credit" => $isGivenOnCredit,
             "is_balance_clear" => $isBalanceClear,
             "status_type" => $statusType,
             "grand_total" => $grandTotal,
@@ -7399,7 +7544,9 @@ if ($action == "GetActiveFinalDispatchDates") {
             "verified_count" => $verifiedCount,
             "unverified_count" => $unverifiedCount,
             "total_count" => count($paymentHistory),
-            "payment_history" => $paymentHistory
+            "payment_history" => $paymentHistory,
+            "used_by_earlier_invoices" => $usedByEarlier,
+            "earlier_invoices" => $earlierInv['invoices']
         ]
     ]);
     exit;
@@ -7574,6 +7721,7 @@ if ($action == "GetActiveFinalDispatchDates") {
         LEFT JOIN sales_invoice_items sii ON (sii.invoice_id = si.id OR sii.invoiceno = si.invoiceno) AND LOWER(IFNULL(sii.status, '')) != 'cancelled'
         WHERE ((si.psono = ? AND ? != '') OR (si.sono = ? AND ? != '') OR (si.sono LIKE ? AND ? != ''))
           AND LOWER(IFNULL(si.status, '')) != 'cancelled'
+          AND (si.tedit IS NULL OR si.tedit = '' OR si.tedit = '0')
         GROUP BY si.id
         ORDER BY si.id DESC
     ";
@@ -7786,6 +7934,98 @@ if ($action == "GetActiveFinalDispatchDates") {
                 );
                 $updPoc->execute();
                 $updPoc->close();
+            }
+
+            // Update krf_readystock_allocation for this batch/order.
+            // Only THIS order's rows: a pool batch is shared by several orders, so matching on the batch
+            // alone overwrote the other orders' allocations too (now: batch match only for rows with no psono).
+            // If the line is allocated from several batches (2+ rows), the invoice quantity is SPLIT over
+            // the rows by their own planned beds instead of being written into every row.
+            $itProdName = !empty($it['product_name']) ? trim($it['product_name']) : '';
+            $rsaStep1Where = "
+                WHERE (
+                    ((psono = ? AND ? != '') AND (productid = ? OR productname = ?))
+                    OR ((allocate_stockorder_no = ? OR stockorder_no = ?) AND ? != '' AND (psono IS NULL OR psono = '' OR psono = ?))
+                )
+                AND (tedit IS NULL OR tedit = '' OR tedit = '0')
+                AND LOWER(IFNULL(status, '')) != 'cancel'
+            ";
+            $step1Rows = [];
+            $selRsaStep1 = $krfconn->prepare("SELECT id, allocate_ordqty, allocatedbed, status FROM krf_readystock_allocation {$rsaStep1Where} ORDER BY id ASC");
+            if ($selRsaStep1) {
+                $selRsaStep1->bind_param("ssssssss", $psono, $psono, $pId, $itProdName, $stkNo, $stkNo, $stkNo, $psono);
+                $selRsaStep1->execute();
+                $sr1 = $selRsaStep1->get_result();
+                while ($r1 = $sr1->fetch_assoc()) $step1Rows[] = $r1;
+                $selRsaStep1->close();
+            }
+
+            if (count($step1Rows) >= 2) {
+                $w1 = [];
+                foreach ($step1Rows as $r1) {
+                    $bp = rsa_bed_plants_sum($r1['allocatedbed']);
+                    $w1[(int)$r1['id']] = $bp > 0 ? $bp : max(0, (int)$r1['allocate_ordqty']);
+                }
+                $splitA = rsa_lr_split($w1, $aQty);
+                $splitH = rsa_lr_split($w1, $hPlant);
+                $splitU = rsa_lr_split($w1, $uPlant);
+                $splitS = rsa_lr_split($w1, $sQty);
+                $updRsaRow1 = $krfconn->prepare("
+                    UPDATE krf_readystock_allocation
+                    SET allocate_ordqty = ?, healthyplant = ?, unhealthyplant = ?,
+                        isshifted = ?, percentextrashifting = ?, shiftingqty = ?,
+                        allocatedbed = ?,
+                        status = CASE WHEN LOWER(IFNULL(status, '')) != 'dispatched' THEN 'readytoload' ELSE status END,
+                        updated_at = NOW(), updated_by = ?
+                    WHERE id = ?
+                ");
+                foreach ($step1Rows as $r1) {
+                    $rid = (int)$r1['id'];
+                    $ra = (int)$splitA[$rid]; $rh = (int)$splitH[$rid]; $ru = (int)$splitU[$rid]; $rs = (int)$splitS[$rid];
+                    $rBeds = $r1['allocatedbed'];
+                    if (!empty(rsa_bed_entries($rBeds)) && rsa_bed_plants_sum($rBeds) !== $ra) $rBeds = rsa_scale_bed_json($rBeds, $ra);
+                    if ($updRsaRow1) {
+                        $updRsaRow1->bind_param("iiisdissi", $ra, $rh, $ru, $isShStr, $pExtra, $rs, $rBeds, $loginid, $rid);
+                        $updRsaRow1->execute();
+                    }
+                }
+                if ($updRsaRow1) $updRsaRow1->close();
+            } else {
+                $updRsaStep1 = $krfconn->prepare("
+                    UPDATE krf_readystock_allocation
+                    SET allocate_ordqty = ?,
+                        healthyplant = ?,
+                        unhealthyplant = ?,
+                        isshifted = ?,
+                        percentextrashifting = ?,
+                        shiftingqty = ?,
+                        status = CASE WHEN LOWER(IFNULL(status, '')) != 'dispatched' THEN 'readytoload' ELSE status END,
+                        updated_at = NOW(),
+                        updated_by = ?
+                    {$rsaStep1Where}
+                ");
+                if ($updRsaStep1) {
+                    $updRsaStep1->bind_param(
+                        "iiisdisssssssss",
+                        $aQty,
+                        $hPlant,
+                        $uPlant,
+                        $isShStr,
+                        $pExtra,
+                        $sQty,
+                        $loginid,
+                        $psono,
+                        $psono,
+                        $pId,
+                        $itProdName,
+                        $stkNo,
+                        $stkNo,
+                        $stkNo,
+                        $psono
+                    );
+                    $updRsaStep1->execute();
+                    $updRsaStep1->close();
+                }
             }
         }
 
@@ -8086,8 +8326,6 @@ if ($action == "GetActiveFinalDispatchDates") {
                 $updAllItemDates->close();
             }
         }
-
-        // Dispatched invoices and items are never modified or reset here (only active freight charges updated)
 
         $krfconn->commit();
         echo json_encode([
@@ -8473,7 +8711,6 @@ if ($action == "GetActiveFinalDispatchDates") {
     exit;
 
 } else if ($action == "SaveDispatchInvoice") {
-    safeCleanupReadyStockConstraints($krfconn);
     $projectid = intval($_POST['projectid'] ?? 0);
     $sono = trim($_POST['sono'] ?? '');
     $psono = trim($_POST['psono'] ?? '');
@@ -8550,11 +8787,12 @@ if ($action == "GetActiveFinalDispatchDates") {
 
     // Strict Guard 1: Verify all payments with Account Department (no unverified payments & balance settled)
     $payChk = $krfconn->prepare("
-        SELECT advanceamount, otherdiscount, roundoffamount, verification 
-        FROM advance_payment_transactions 
-        WHERE ((invoiceno = ? AND ? != '') 
+        SELECT advanceamount, otherdiscount, roundoffamount, verification, sourceofpayment
+        FROM advance_payment_transactions
+        WHERE ((invoiceno = ? AND ? != '')
            OR (invoiceno = ? AND ? != ''))
           AND (tedit IS NULL OR tedit = '')
+        ORDER BY paymentdate ASC, sno ASC
     ");
     if ($payChk) {
         $payChk->bind_param("ssss", $psono, $psono, $sono, $sono);
@@ -8562,15 +8800,22 @@ if ($action == "GetActiveFinalDispatchDates") {
         $payRes = $payChk->get_result();
         $unverifiedAmt = 0;
         $totalPaidAmt = 0;
-        while ($pr = $payRes->fetch_assoc()) {
+        $isGivenOnCredit = false;   // Source of Payment = Credit (pay later): pending balance is allowed
+        $payRows = $payRes->fetch_all(MYSQLI_ASSOC);
+        $payChk->close();
+        // Order dispatched in parts: what the earlier saved invoices already used is not available for this invoice
+        ob_apply_earlier_invoices(ob_earlier_invoices($krfconn, $psono, $sono, trim($_POST['invoiceno'] ?? '')), $payRows);
+        foreach ($payRows as $pr) {
+            if (strtolower(trim($pr['sourceofpayment'] ?? '')) === 'credit') $isGivenOnCredit = true;
             $pAmt = floatval($pr['advanceamount'] ?? 0);
             $pDisc = floatval($pr['otherdiscount'] ?? 0);
-            $totalPaidAmt += ($pAmt + $pDisc);
+            $pUsed = floatval($pr['used_by_earlier_invoices'] ?? 0);
+            $totalPaidAmt += ($pAmt + $pDisc - $pUsed);
             if (strtolower(trim($pr['verification'] ?? '')) !== 'verified') {
-                $unverifiedAmt += $pAmt;
+                $unverifiedAmt += max(0, $pAmt - $pUsed);
             }
         }
-        $payChk->close();
+        $totalPaidAmt = max(0, $totalPaidAmt);
 
         if ($unverifiedAmt > 0.01) {
             echo json_encode([
@@ -8581,7 +8826,7 @@ if ($action == "GetActiveFinalDispatchDates") {
         }
 
         $balDue = round(max(0, $grand_total - $totalPaidAmt), 2);
-        if ($balDue > 0.01) {
+        if ($balDue > 0.01 && !$isGivenOnCredit) {
             echo json_encode([
                 "status" => "error", 
                 "message" => "Pending Balance Due: Cannot generate dispatch invoice while pending balance is ₹ " . number_format($balDue, 2) . ". Please clear the pending balance first."
@@ -8687,27 +8932,6 @@ if ($action == "GetActiveFinalDispatchDates") {
                 : (function_exists('getNewDispatchInvoiceNumber') ? getNewDispatchInvoiceNumber($krfconn, $psono, $sono) : "KF/" . date('y') . '-' . (date('y') + 1) . "/1");
         }
 
-        // Check existing status of the invoice being created/edited BEFORE cleaning up records
-        $explicitEditInvNo = trim($_POST['edit_invoiceno'] ?? '');
-        $targetInvNo = !empty($explicitEditInvNo) ? $explicitEditInvNo : $dinvoiceno;
-        $existingInvoiceStatus = 'readytoload';
-        if (!empty($targetInvNo)) {
-            $chkPrevStatusStmt = $krfconn->prepare("SELECT status FROM sales_invoice WHERE invoiceno = ? LIMIT 1");
-            if ($chkPrevStatusStmt) {
-                $chkPrevStatusStmt->bind_param("s", $targetInvNo);
-                $chkPrevStatusStmt->execute();
-                $prevStRow = $chkPrevStatusStmt->get_result()->fetch_assoc();
-                if ($prevStRow && !empty($prevStRow['status'])) {
-                    $stLower = strtolower(trim($prevStRow['status']));
-                    if (in_array($stLower, ['dispatched', 'final dispatch', 'fulldispatch', 'partialdispatch', 'delivered', 'completed'])) {
-                        $existingInvoiceStatus = $stLower;
-                    }
-                }
-                $chkPrevStatusStmt->close();
-            }
-        }
-        $isTargetInvoiceDispatched = ($existingInvoiceStatus !== 'readytoload');
-
         // Clean up previous dispatched items & dispatch header for this invoice if editing
         $delOldItems = $krfconn->prepare("
             DELETE FROM krf_sales_order_items 
@@ -8745,17 +8969,6 @@ if ($action == "GetActiveFinalDispatchDates") {
             $delOldSalesInv->bind_param("s", $dinvoiceno);
             $delOldSalesInv->execute();
             $delOldSalesInv->close();
-        }
-
-        // If an explicit previous invoice was being edited, clean up any previous invoice records under that number too
-        if (!empty($explicitEditInvNo) && $explicitEditInvNo !== $dinvoiceno) {
-            $escOldInv = $krfconn->real_escape_string($explicitEditInvNo);
-            $escPso = $krfconn->real_escape_string($psono);
-            $escSo = $krfconn->real_escape_string($sono);
-            $krfconn->query("DELETE FROM sales_invoice_items WHERE invoiceno = '{$escOldInv}'");
-            $krfconn->query("DELETE FROM sales_invoice WHERE invoiceno = '{$escOldInv}'");
-            $krfconn->query("DELETE FROM krf_sales_order_items WHERE invoiceno = '{$escOldInv}' AND ((psono = '{$escPso}' AND '{$escPso}' != '') OR (sono LIKE CONCAT('{$escSo}', '%')))");
-            $krfconn->query("DELETE FROM krf_sales_order WHERE invoicetype = 'dispatchinvoice' AND dinvoiceno = '{$escOldInv}' AND ((psono = '{$escPso}' AND '{$escPso}' != '') OR (sono LIKE CONCAT('{$escSo}', '%')))");
         }
 
         // Archive/supersede any earlier un-dispatched readytoload invoices for this psono
@@ -8927,8 +9140,8 @@ if ($action == "GetActiveFinalDispatchDates") {
             $insSoStmt->close();
         }
 
-        // Also ensure dinvoiceno, serialno, invoicedate, total_amount, grand_total on base provisional sales order (protect dispatched statuses from being demoted or overwritten)
-        $updBaseSo = $krfconn->prepare("UPDATE krf_sales_order SET dinvoiceno = ?, serialno = ?, invoicedate = ?, total_amount = ?, grand_total = ?, status = CASE WHEN LOWER(TRIM(IFNULL(status, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched', 'delivered', 'completed') THEN status ELSE status END, updated_at = NOW(), updated_by = ? WHERE (psono = ? AND ? != '') OR (sono = ? AND ? != '')");
+        // Also ensure dinvoiceno, serialno, invoicedate, total_amount, grand_total on base provisional sales order
+        $updBaseSo = $krfconn->prepare("UPDATE krf_sales_order SET dinvoiceno = ?, serialno = ?, invoicedate = ?, total_amount = ?, grand_total = ?, updated_at = NOW(), updated_by = ? WHERE (psono = ? AND ? != '') OR (sono = ? AND ? != '')");
         if ($updBaseSo) {
             $updBaseSo->bind_param("sisddsssss", $dinvoiceno, $invoiceSerialNo, $effInvoiceDate, $total_amount, $grand_total, $loginid, $psono, $psono, $sono, $sono);
             $updBaseSo->execute();
@@ -8996,14 +9209,14 @@ if ($action == "GetActiveFinalDispatchDates") {
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?
+                ?, ?, 'readytoload', ?, ?
             )
         ";
         $insSalesInvStmt = $krfconn->prepare($insSalesInvSql);
         $salesInvoiceId = 0;
         if ($insSalesInvStmt) {
             $insSalesInvStmt->bind_param(
-                "iiisssissssssssssssdddddddddddssssssssss",
+                "iiisssissssssssssssdddddddddddsssssssss",
                 $effCompanyId, $effSubCompanyId, $effProjectId, $psono, $dispatchSono,
                 $dinvoiceno, $invoiceSerialNo, $effInvoiceDate,
                 $effClientId, $effClientName, $effCustType, $effGstin, $effMobileNo, $effEmailId,
@@ -9011,7 +9224,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 $sumTaxable, $sumCgst, $sumSgst, $sumIgst, $sumTax,
                 $sumOtherDiscount, $roundoffAmt, $grand_total, $grand_total, $invPaidAmt, $invBalanceAmt,
                 $normPickupType, $vehicleno, $drivername, $drivermobileno, $effSchedDate,
-                $effPaymentTerms, $effRemarks, $existingInvoiceStatus, $loginid, $loginid
+                $effPaymentTerms, $effRemarks, $loginid, $loginid
             );
             $insSalesInvStmt->execute();
             $salesInvoiceId = $insSalesInvStmt->insert_id;
@@ -9129,7 +9342,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                     ?, ?, ?, ?,
                     ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?, ?
+                    ?, ?, ?, 'readytoload', ?
                 )
             ";
             $insSiiStmt = $krfconn->prepare($insSiiSql);
@@ -9138,14 +9351,14 @@ if ($action == "GetActiveFinalDispatchDates") {
                 $totPlts = $aQty + $sQty;
                 $hsnCode = '';
                 $insSiiStmt->bind_param(
-                    "iissssisssssiiiisdiiddddddddddddsss",
+                    "iissssisssssiiiisdiiddddddddddddss",
                     $salesInvoiceId, $effProjectId, $effClientId, $psono, $dispatchSono, $dinvoiceno,
                     $itemId, $stkNo, $pId, $prodSku, $prodName,
                     $hsnCode, $isBpInt, $aQty, $hPlant, $uPlant,
                     $isShStr, $pExtra, $sQty, $totPlts,
                     $iRate, $iDiscPct, $iDiscAmt, $iTaxable,
                     $iCgstP, $iCgstA, $iSgstP, $iSgstA, $iIgstP, $iIgstA,
-                    $iTaxAmt, $iAmount, $delivDate, $existingInvoiceStatus, $confirmRemark
+                    $iTaxAmt, $iAmount, $delivDate, $confirmRemark
                 );
                 $insSiiStmt->execute();
                 $insSiiStmt->close();
@@ -9153,21 +9366,11 @@ if ($action == "GetActiveFinalDispatchDates") {
                 throw new Exception("Failed to prepare sales_invoice_items insert: " . $krfconn->error);
             }
 
-            // UPDATE original provisional item delivery date & status (crops only, protect dispatched status)
+            // UPDATE original provisional item delivery date & status (crops only)
             if ($itemId > 0 && !$isBoxPacking) {
-                $isDispatchedFlagInt = $isTargetInvoiceDispatched ? 1 : 0;
                 $updOrigSoi = $krfconn->prepare("
                     UPDATE krf_sales_order_items SET
-                        actionstatus = CASE
-                            WHEN LOWER(TRIM(IFNULL(actionstatus, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched') THEN actionstatus
-                            WHEN LOWER(TRIM(IFNULL(status, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched', 'final dispatch') THEN actionstatus
-                            WHEN ? = 1 THEN actionstatus
-                            ELSE 'readytoload'
-                        END,
-                        status = CASE 
-                            WHEN LOWER(TRIM(IFNULL(status, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched', 'final dispatch', 'delivered', 'completed') THEN status 
-                            ELSE status 
-                        END,
+                        actionstatus = 'readytoload',
                         deliverydate = CASE WHEN ? != '' THEN ? ELSE deliverydate END,
                         confirmdeliverydate = CASE WHEN ? != '' THEN ? ELSE confirmdeliverydate END,
                         ammendedby = ?,
@@ -9175,7 +9378,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                     WHERE id = ?
                 ");
                 if ($updOrigSoi) {
-                    $updOrigSoi->bind_param("isssssi", $isDispatchedFlagInt, $delivDate, $delivDate, $confirmDelivDate, $confirmDelivDate, $loginid, $itemId);
+                    $updOrigSoi->bind_param("sssssi", $delivDate, $delivDate, $confirmDelivDate, $confirmDelivDate, $loginid, $itemId);
                     $updOrigSoi->execute();
                     $updOrigSoi->close();
                 }
@@ -9184,128 +9387,65 @@ if ($action == "GetActiveFinalDispatchDates") {
             // Update consumed table to readytoload (crops only)
             // Preserves individual batch allocations (e.g. 500 + 500) set by UpdateAllocation!
             if (!$isBoxPacking && !empty($stkNo)) {
-                $isDispatchedFlagInt = $isTargetInvoiceDispatched ? 1 : 0;
                 $updPoc = $krfconn->prepare("
                     UPDATE krf_productionorder_consumed SET
                         isshifted = ?,
                         percentextrashifting = ?,
                         extraqtyforshifting = ?,
-                        status = CASE
-                            WHEN LOWER(TRIM(IFNULL(status, ''))) IN ('fulldispatch', 'partialdispatch', 'dispatched', 'final dispatch') THEN status
-                            WHEN ? = 1 THEN status
-                            ELSE 'readytoload'
-                        END,
+                        status = 'readytoload',
                         updated_at = NOW()
                     WHERE ((psono = ? AND ? != '' AND (product_id = ? OR product_name = ?))
                        OR (sono = ? AND ? != '' AND (product_id = ? OR product_name = ?)))
                       AND IFNULL(tedit, '') = ''
-                      AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('fulldispatch', 'partialdispatch', 'dispatched', 'final dispatch')
                 ");
                 if ($updPoc) {
-                    $updPoc->bind_param("idisisssssss", $isShInt, $pExtra, $sQty, $isDispatchedFlagInt, $psono, $psono, $pId, $prodName, $sono, $sono, $pId, $prodName);
+                    $updPoc->bind_param("idissssssss", $isShInt, $pExtra, $sQty, $psono, $psono, $pId, $prodName, $sono, $sono, $pId, $prodName);
                     $updPoc->execute();
                     $updPoc->close();
                 }
-            }
 
-            // If the invoice being edited was already physically dispatched, DO NOT reset trays or allocations!
-            if (!$isTargetInvoiceDispatched) {
-                // USER RULE: When un-dispatched invoice is created or edited, DO NOT auto-load trays or mark final dispatch.
-                // Trays MUST remain in Polyhouse / Readytosale so the user manually scans and loads them in /readytoload/readytoload.php.
-                // Reset any 'Loaded' or 'ReadyToDispatch' trays for this invoice back to 'Readytosale' (NEVER touch 'Final Dispatch'!).
-                if (!empty($dinvoiceno)) {
-                    $invDateOnly = date('Y-m-d', strtotime($effInvoiceDate));
-                    $escInv = mysqli_real_escape_string($krfconn, $dinvoiceno);
-                    $escInvDate = mysqli_real_escape_string($krfconn, $invDateOnly);
-                    $escPso = mysqli_real_escape_string($krfconn, $psono);
-                    $escLogin = mysqli_real_escape_string($krfconn, $loginid);
-
-                    // Update krf_readystock_allocation for this crop item with invoice_number and invoice_date
-                    if (!$isBoxPacking) {
-                        $escPIdVal = mysqli_real_escape_string($krfconn, $pId);
-                        $escProdNameVal = mysqli_real_escape_string($krfconn, $prodName);
-
-                        $stkList = array_filter(array_map('trim', explode(',', $stkNo)));
-                        $batchCondRsa = "";
-                        if (!empty($stkList)) {
-                            $escStkArr = array_map(function($s) use ($krfconn) { return "'" . mysqli_real_escape_string($krfconn, $s) . "'"; }, $stkList);
-                            $stkInStr = implode(',', $escStkArr);
-                            $batchCondRsa = " AND (stockorder_no IN ({$stkInStr}) OR allocate_stockorder_no IN ({$stkInStr}))";
-                        }
-
-                        $krfconn->query("
-                            UPDATE krf_readystock_allocation
-                            SET 
-                                invoice_number = '{$escInv}',
-                                invoice_date = '{$escInvDate}',
-                                updated_at = NOW(),
-                                updated_by = '{$escLogin}'
-                            WHERE (
-                                ((psono = '{$escPso}' AND '{$escPso}' != '') AND (productid = '{$escPIdVal}' OR productname = '{$escProdNameVal}'))
-                                OR ((clientid = '{$effClientId}' AND '{$effClientId}' != '') AND (productid = '{$escPIdVal}' OR productname = '{$escProdNameVal}') AND (psono IS NULL OR psono = '' OR psono = '{$escPso}'))
-                            )
-                            {$batchCondRsa}
-                            AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'dispatched')
-                            AND (tedit IS NULL OR tedit = '')
-                            AND (invoice_number IS NULL OR invoice_number = '' OR invoice_number = '{$escInv}')
-                        ");
-                    }
-
-                    $krfconn->query("
-                        UPDATE krf_polyhouse_plant_details
-                        SET status = 'Readytosale',
-                            workingstatus = 'Readytosale',
-                            movementremark = CONCAT('Reset to Readytosale on invoice edit (', '{$escInv}', ')')
-                        WHERE movementremark LIKE '%{$escInv}%'
-                          AND status IN ('Loaded', 'ReadyToDispatch')
-                          AND LOWER(IFNULL(status, '')) != 'final dispatch'
-                          AND (tedit IS NULL OR tedit = '')
-                    ");
-                    $krfconn->query("
-                        UPDATE krf_readytosale_stocks
-                        SET status = 'Readytosale',
-                            loaded_qty = 0,
-                            loaded_at = NULL,
-                            loaded_by = NULL
-                        WHERE remarks LIKE '%{$escInv}%'
-                          AND status IN ('Loaded', 'ReadyToDispatch')
-                          AND LOWER(IFNULL(status, '')) != 'final dispatch'
-                    ");
-                    $krfconn->query("
-                        UPDATE krf_readystock_allocation
-                        SET status = 'allocated',
-                            invoice_number = '{$escInv}',
-                            invoice_date = '{$escInvDate}',
-                            updated_at = NOW(),
-                            updated_by = '{$escLogin}'
-                        WHERE invoice_number = '{$escInv}'
-                          AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'dispatched')
-                          AND (tedit IS NULL OR tedit = '')
-                    ");
+                // Update krf_readystock_allocation to 'readytoload' and set invoice_number and invoice_date
+                $invDateOnly = !empty($effInvoiceDate) ? date('Y-m-d', strtotime($effInvoiceDate)) : date('Y-m-d');
+                $updRsaInv = $krfconn->prepare("
+                    UPDATE krf_readystock_allocation
+                    SET status = 'readytoload',
+                        invoice_number = ?,
+                        invoice_date = ?,
+                        updated_at = NOW(),
+                        updated_by = ?
+                    WHERE (
+                        ((psono = ? AND ? != '') AND (productid = ? OR productname = ?))
+                        OR ((allocate_stockorder_no = ? OR stockorder_no = ?) AND ? != '' AND (psono IS NULL OR psono = '' OR psono = ?))
+                    )
+                    AND (tedit IS NULL OR tedit = '' OR tedit = '0')
+                    AND LOWER(IFNULL(status, '')) != 'cancel'
+                ");
+                // (batch-only match limited to rows without a psono: a shared pool batch must not get
+                //  THIS order's invoice number / status on the other orders' allocation rows)
+                if ($updRsaInv) {
+                    $updRsaInv->bind_param(
+                        "sssssssssss",
+                        $dinvoiceno,
+                        $invDateOnly,
+                        $loginid,
+                        $psono,
+                        $psono,
+                        $pId,
+                        $prodName,
+                        $stkNo,
+                        $stkNo,
+                        $stkNo,
+                        $psono
+                    );
+                    $updRsaInv->execute();
+                    $updRsaInv->close();
                 }
             }
-        }
 
-        // Ensure active allocation records for this specific invoice have invoice_number & invoice_date populated (never overwrite other invoices or dispatched allocations)
-        if (!empty($dinvoiceno) && !empty($psono) && !$isTargetInvoiceDispatched) {
-            $invDateOnly = date('Y-m-d', strtotime($effInvoiceDate));
-            $escInv = mysqli_real_escape_string($krfconn, $dinvoiceno);
-            $escInvDate = mysqli_real_escape_string($krfconn, $invDateOnly);
-            $escPso = mysqli_real_escape_string($krfconn, $psono);
-            $escLogin = mysqli_real_escape_string($krfconn, $loginid);
-
-            $krfconn->query("
-                UPDATE krf_readystock_allocation
-                SET 
-                    invoice_number = '{$escInv}',
-                    invoice_date = '{$escInvDate}',
-                    updated_at = NOW(),
-                    updated_by = '{$escLogin}'
-                WHERE psono = '{$escPso}'
-                  AND (invoice_number IS NULL OR invoice_number = '' OR invoice_number = '{$escInv}')
-                  AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'dispatched')
-                  AND (tedit IS NULL OR tedit = '')
-            ");
+            // AUTO-MARK RSO / SO ORDERS: Automatically mark active trays as Loaded
+            if (!$isBoxPacking && !empty($stkNo) && preg_match('/^(RSO|SO)-/i', trim($stkNo))) {
+                autoMarkRsoTraysAsLoaded($krfconn, $psono, $stkNo, $totPlts, $effClientId, $loginid, $dinvoiceno);
+            }
         }
 
         // 5. Update krf_freightcharges & krf_deliveryaddress_location
@@ -9414,7 +9554,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 'total_allocated_plants' => 0,
                 'remarks' => 'Self Pickup By Farmer/Client',
                 'loginid' => $loginid,
-                'status' => 'Planned'
+                'status' => 'Dispatched'
             ]);
         } else if (!empty($vehicleno) || $vehicle_id > 0) {
             saveOrUpdateVehicleTripAndHistory($krfconn, [
@@ -11002,6 +11142,317 @@ if ($action == "GetActiveFinalDispatchDates") {
     $_SESSION['dinv_preview_data'][$token] = $payload;
     echo json_encode(["status" => "success", "token" => $token]);
     exit;
+
+} else if ($action == "ClosePendingOrderQty") {
+    $loginid = $_SESSION['loginname'] ?? $_SESSION['username'] ?? $_SESSION['loginid'] ?? 'Admin';
+    $soiIdRaw = $_POST['soi_id'] ?? '';
+    $cleanSoiId = (int)$soiIdRaw;
+    $psono = trim($_POST['psono'] ?? '');
+    $productId = trim($_POST['product_id'] ?? '');
+    $closureAction = trim($_POST['closure_action'] ?? 'full_dispatch');
+    if ($closureAction === 'revise_order_qty') {
+        $closureAction = 'full_dispatch';
+    }
+    $remark = trim($_POST['remark'] ?? '');
+    $customNewQty = isset($_POST['custom_new_qty']) ? max(0, intval($_POST['custom_new_qty'])) : 0;
+    $fulfilledQty = isset($_POST['fulfilled_qty']) ? max(0, intval($_POST['fulfilled_qty'])) : 0;
+    $pendingQty = isset($_POST['pending_qty']) ? max(0, intval($_POST['pending_qty'])) : 0;
+
+    if (empty($psono) && $cleanSoiId <= 0) {
+        echo json_encode(["status" => "error", "message" => "Invalid order item identifier."]);
+        exit;
+    }
+    if (empty($remark) || mb_strlen($remark) < 3) {
+        echo json_encode(["status" => "error", "message" => "Mandatory remark is required (minimum 3 characters)."]);
+        exit;
+    }
+
+    $krfconn->begin_transaction();
+    try {
+        // 1. Fetch sales order item
+        $soiRow = null;
+        if ($cleanSoiId > 0) {
+            $qSoi = $krfconn->query("
+                SELECT id, sono, psono, product_id, product_name, quantity, rate, taxableamount,
+                       cgst_percent, cgst_amount, sgst_percent, sgst_amount, igst_percent, igst_amount,
+                       tax_amount, amount, remark, allocate_ordqty, healthyplant, dispatchedqty, status, actionstatus
+                FROM krf_sales_order_items
+                WHERE id = {$cleanSoiId}
+                LIMIT 1
+            ");
+            if ($qSoi && $qSoi->num_rows > 0) {
+                $soiRow = $qSoi->fetch_assoc();
+            }
+        }
+        if (!$soiRow && !empty($psono)) {
+            $escPso = $krfconn->real_escape_string($psono);
+            $escProd = $krfconn->real_escape_string($productId);
+            $qSoiFallback = $krfconn->query("
+                SELECT id, sono, psono, product_id, product_name, quantity, rate, taxableamount,
+                       cgst_percent, cgst_amount, sgst_percent, sgst_amount, igst_percent, igst_amount,
+                       tax_amount, amount, remark, allocate_ordqty, healthyplant, dispatchedqty, status, actionstatus
+                FROM krf_sales_order_items
+                WHERE (psono = '{$escPso}' OR sono = '{$escPso}')
+                  AND (product_id = '{$escProd}' OR product_name = '{$escProd}')
+                  AND (tedit IS NULL OR tedit = '')
+                ORDER BY id ASC
+                LIMIT 1
+            ");
+            if ($qSoiFallback && $qSoiFallback->num_rows > 0) {
+                $soiRow = $qSoiFallback->fetch_assoc();
+                $cleanSoiId = (int)$soiRow['id'];
+            }
+        }
+
+        if (!$soiRow) {
+            throw new Exception("Sales order item record not found.");
+        }
+
+        $origQty = (int)$soiRow['quantity'];
+        $rate = (float)($soiRow['rate'] ?: 0);
+        $prodName = $soiRow['product_name'] ?: 'Product';
+        $itemPsono = $soiRow['psono'] ?: $psono;
+        $itemSono = $soiRow['sono'] ?: '';
+        $dispQty = (int)($soiRow['dispatchedqty'] ?? 0);
+
+        // 2. Prepare revised financial fields based on customNewQty
+        $targetQty = max(0, $customNewQty);
+        $droppedQty = max(0, $origQty - $targetQty);
+        $taxableAmount = round($rate * $targetQty, 2);
+        $cgstP = (float)($soiRow['cgst_percent'] ?: 0);
+        $sgstP = (float)($soiRow['sgst_percent'] ?: 0);
+        $igstP = (float)($soiRow['igst_percent'] ?: 0);
+        $cgstA = round(($taxableAmount * $cgstP) / 100, 2);
+        $sgstA = round(($taxableAmount * $sgstP) / 100, 2);
+        $igstA = round(($taxableAmount * $igstP) / 100, 2);
+        $taxA = round($cgstA + $sgstA + $igstA, 2);
+        $totAmount = round($taxableAmount + $taxA, 2);
+
+        $isFullDispatch = ($closureAction === 'full_dispatch');
+
+        if ($isFullDispatch) {
+            $newStatus = ($targetQty <= 0) ? 'Cancelled' : 'FullDispatch';
+            $newActionStatus = ($targetQty <= 0) ? 'Cancelled' : 'FullDispatch';
+            $newAlloc = $targetQty;
+            $newHealthy = $targetQty;
+            $newDisp = ($dispQty > 0) ? $dispQty : $targetQty;
+            $actionLabel = "Full Dispatched";
+        } else {
+            // Only Qty Edit and Save
+            $currentStatus = $soiRow['status'] ?: 'Pending';
+            if ($targetQty <= 0) {
+                $newStatus = 'Cancelled';
+                $newActionStatus = 'Cancelled';
+                $newAlloc = 0;
+                $newHealthy = 0;
+            } else if ($dispQty >= $targetQty && $targetQty > 0) {
+                $newStatus = 'FullDispatch';
+                $newActionStatus = 'FullDispatch';
+                $newAlloc = $targetQty;
+                $newHealthy = $targetQty;
+            } else {
+                $newStatus = (in_array(strtolower($currentStatus), ['cancelled', 'cancel'])) ? 'Pending' : $currentStatus;
+                $newActionStatus = 'Edited';
+                $newAlloc = min((int)$soiRow['allocate_ordqty'], $targetQty);
+                $newHealthy = min((int)$soiRow['healthyplant'], $targetQty);
+            }
+            $newDisp = min($dispQty, $targetQty);
+            $actionLabel = "Qty Edit Only";
+        }
+
+        $closureRemark = "\n[" . date('d-M-Y H:i') . " By: {$loginid}] {$actionLabel}: Order quantity revised from " . number_format($origQty) . " to " . number_format($targetQty) . " plants (Dropped: " . number_format($droppedQty) . " plants). Reason: {$remark}";
+        $fullRemark = trim(($soiRow['remark'] ?? '') . $closureRemark);
+
+        $escFullRemark = $krfconn->real_escape_string($fullRemark);
+        $escClosureRemark = $krfconn->real_escape_string($closureRemark);
+        $escLogin = $krfconn->real_escape_string($loginid);
+
+        // 3. UPDATE krf_sales_order_items (Actual Quantity, Amounts & Status)
+        $krfconn->query("
+            UPDATE krf_sales_order_items
+            SET quantity = {$targetQty},
+                taxableamount = {$taxableAmount},
+                cgst_amount = {$cgstA},
+                sgst_amount = {$sgstA},
+                igst_amount = {$igstA},
+                tax_amount = {$taxA},
+                amount = {$totAmount},
+                status = '{$newStatus}',
+                actionstatus = '{$newActionStatus}',
+                allocate_ordqty = {$newAlloc},
+                healthyplant = {$newHealthy},
+                dispatchedqty = {$newDisp},
+                remark = '{$escFullRemark}',
+                ammendedby = '{$escLogin}',
+                updateamended = NOW()
+            WHERE id = {$cleanSoiId}
+        ");
+
+        // 4. UPDATE krf_provisional_sales_order_items (Matching psono and product)
+        $escItemPso = $krfconn->real_escape_string($itemPsono);
+        $escItemSono = $krfconn->real_escape_string($itemSono);
+        $escProdId = $krfconn->real_escape_string($soiRow['product_id'] ?: $productId);
+        $escProdName = $krfconn->real_escape_string($soiRow['product_name'] ?: '');
+
+        $krfconn->query("
+            UPDATE krf_provisional_sales_order_items
+            SET quantity = {$targetQty},
+                taxableamount = {$taxableAmount},
+                cgst_amount = {$cgstA},
+                sgst_amount = {$sgstA},
+                igst_amount = {$igstA},
+                amount = {$totAmount},
+                status = IF({$targetQty} <= 0, 'Cancelled', status),
+                remark = CONCAT_WS('\n', NULLIF(TRIM(remark), ''), '{$escClosureRemark}'),
+                updatedat = CURDATE(),
+                updatedby = '{$escLogin}'
+            WHERE psono = '{$escItemPso}'
+              AND (product_id = '{$escProdId}' OR product_name = '{$escProdName}')
+              AND LOWER(IFNULL(status, '')) != 'cancelled'
+            ORDER BY id DESC
+            LIMIT 1
+        ");
+
+        // 5. UPDATE krf_sales_order (HEADER): Recalculate Totals & Update Status to FullDispatch
+        if (!empty($itemSono) || !empty($itemPsono)) {
+            $soWhereParts = [];
+            if (!empty($itemSono)) {
+                $soWhereParts[] = "sono = '{$escItemSono}'";
+            }
+            if (!empty($itemPsono)) {
+                $soWhereParts[] = "psono = '{$escItemPso}'";
+            }
+            $soWhere = "(" . implode(" OR ", $soWhereParts) . ")";
+
+            $sumQ = $krfconn->query("
+                SELECT IFNULL(SUM(taxableamount), 0) AS tot_taxable,
+                       IFNULL(SUM(tax_amount), 0) AS tot_tax,
+                       IFNULL(SUM(amount), 0) AS tot_amount
+                FROM krf_sales_order_items
+                WHERE {$soWhere}
+                  AND LOWER(IFNULL(status, '')) != 'cancelled'
+            ");
+            $newTotAmount = 0;
+            $newTaxAmount = 0;
+            $newGrandTotal = 0;
+            if ($sumQ && $sRow = $sumQ->fetch_assoc()) {
+                $newTotAmount = (float)$sRow['tot_amount'];
+                $newTaxAmount = (float)$sRow['tot_tax'];
+                $newGrandTotal = $newTotAmount;
+            }
+
+            // Check if all active items are now FullDispatch or Dispatched
+            $checkAllDisp = $krfconn->query("
+                SELECT COUNT(*) as total_active,
+                       SUM(CASE WHEN LOWER(IFNULL(status, '')) IN ('fulldispatch', 'dispatched', 'delivered', 'completed') THEN 1 ELSE 0 END) as dispatched_active
+                FROM krf_sales_order_items
+                WHERE {$soWhere}
+                  AND LOWER(IFNULL(status, '')) != 'cancelled'
+            ");
+            $allDispatched = false;
+            if ($checkAllDisp && $cadRow = $checkAllDisp->fetch_assoc()) {
+                $totAct = (int)($cadRow['total_active'] ?? 0);
+                $dispAct = (int)($cadRow['dispatched_active'] ?? 0);
+                if ($totAct > 0 && $dispAct >= $totAct) {
+                    $allDispatched = true;
+                }
+            }
+
+            // Determine SO Status
+            if ($isFullDispatch || $allDispatched) {
+                $soStatusClause = "status = 'FullDispatch',";
+            } else {
+                $soStatusClause = "status = IF(status = 'FullDispatch', 'Pending', status),"; // Revert to Pending if previously FullDispatch but now edited with active balance
+            }
+
+            $krfconn->query("
+                UPDATE krf_sales_order
+                SET {$soStatusClause}
+                    total_amount = {$newTotAmount},
+                    tax_amount = {$newTaxAmount},
+                    grand_total = {$newGrandTotal},
+                    remarks = CONCAT_WS('\n', NULLIF(TRIM(remarks), ''), '{$escClosureRemark}'),
+                    updated_at = NOW(),
+                    updated_by = '{$escLogin}'
+                WHERE {$soWhere}
+            ");
+        }
+
+        // 6. UPDATE krf_productionorder_consumed (Option A: Set to 'dispatched' on Full Dispatch)
+        $pocTargetQty = $targetQty;
+        $pocStatus = ($pocTargetQty <= 0) ? 'Cancelled' : ($isFullDispatch ? 'dispatched' : 'allocated');
+        $pocRemark = "\n[" . date('d-M-Y H:i') . " By: {$loginid}] Pending balance updated: {$remark}";
+        $escPocRemark = $krfconn->real_escape_string($pocRemark);
+        $dispFieldsClause = $isFullDispatch ? "dispatchedby = '{$escLogin}', dispatchedat = NOW()," : "";
+
+        $krfconn->query("
+            UPDATE krf_productionorder_consumed
+            SET consumed_qty = {$pocTargetQty},
+                allocate_healthyplant = {$pocTargetQty},
+                dispatchedqty = {$pocTargetQty},
+                status = '{$pocStatus}',
+                {$dispFieldsClause}
+                remark = CONCAT_WS('\n', NULLIF(TRIM(remark), ''), '{$escPocRemark}'),
+                updated_at = NOW()
+            WHERE (psono = '{$escItemPso}' OR (NULLIF(TRIM(sono), '') IS NOT NULL AND sono = '{$escItemSono}'))
+              AND (product_id = '{$escProdId}' OR product_name = '{$escProdName}')
+              AND IFNULL(tedit, '') = ''
+        ");
+
+        // 6.1 Also synchronize active allocations in krf_readystock_allocation if Full Dispatched
+        if ($isFullDispatch) {
+            $escClientId = $krfconn->real_escape_string($soiRow['clientid'] ?? '');
+            $rsaWhereParts = ["psono = '{$escItemPso}'"];
+            if (!empty($escClientId)) {
+                $rsaWhereParts[] = "(clientid = '{$escClientId}' AND (productid = '{$escProdId}' OR productname = '{$escProdName}'))";
+            }
+            $rsaWhere = "(" . implode(" OR ", $rsaWhereParts) . ")";
+            $krfconn->query("
+                UPDATE krf_readystock_allocation
+                SET status = 'dispatched',
+                    updated_by = '{$escLogin}',
+                    updated_at = NOW()
+                WHERE {$rsaWhere}
+                  AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'cancelled', 'dispatched')
+                  AND (tedit IS NULL OR tedit = '' OR tedit = '0')
+            ");
+        }
+
+        // 7. UPDATE krf_provisional_sales_order (HEADER Audit Remarks)
+        $summaryLabel = $isFullDispatch 
+            ? "Full Dispatched: Revised to " . number_format($targetQty) . " plants (Closed)" 
+            : "Qty Edited: Revised to " . number_format($targetQty) . " plants (Active)";
+        $psoLogText = "\n[" . date('d-M-Y H:i') . " By: {$loginid}] Item #{$cleanSoiId} ({$prodName}): {$summaryLabel}. Reason: {$remark}";
+        $escPsoLog = $krfconn->real_escape_string($psoLogText);
+
+        $krfconn->query("
+            UPDATE krf_provisional_sales_order
+            SET remarks = CONCAT_WS('\n', NULLIF(TRIM(remarks), ''), '{$escPsoLog}'),
+                updated_by = '{$escLogin}',
+                updated_at = NOW()
+            WHERE psono = '{$escItemPso}'
+        ");
+
+        $krfconn->commit();
+
+        $successMsg = $isFullDispatch
+            ? "Order item quantity revised to " . number_format($targetQty) . " plants and marked as Full Dispatched. Sales Order status updated successfully."
+            : "Order item quantity revised to " . number_format($targetQty) . " plants and saved. Order remains active.";
+
+        echo json_encode([
+            "status" => "success",
+            "message" => $successMsg,
+            "soi_id" => $cleanSoiId,
+            "psono" => $itemPsono,
+            "target_qty" => $targetQty,
+            "is_full_dispatch" => $isFullDispatch ? 1 : 0
+        ]);
+        exit;
+    } catch (Exception $e) {
+        $krfconn->rollback();
+        echo json_encode(["status" => "error", "message" => "Failed to update quantity: " . $e->getMessage()]);
+        exit;
+    }
 
 } else {
     echo json_encode(["status" => "error", "message" => "Invalid API action."]);

@@ -13,6 +13,7 @@ ini_set('display_errors', '0');
 date_default_timezone_set('Asia/Kolkata');
 
 require_once(__DIR__ . '/../../connection.php');
+require_once(__DIR__ . '/../../krf-orderandsales/functions/rsa_batch_split_functions.php');
 mysqli_report(MYSQLI_REPORT_OFF);
 
 set_exception_handler(function(Throwable $e) {
@@ -6652,6 +6653,25 @@ if ($action === 'confirm_final_dispatch') {
         $rsaIds = array_values(array_unique(array_filter($rsaIds)));
         $rsaIdList = !empty($rsaIds) ? implode(',', $rsaIds) : '';
 
+        // One order line allocated from SEVERAL batches = several allocation rows. Each row must get
+        // only the plants loaded from ITS batch, and its allocatedbed must show the trays really loaded
+        // (older code wrote the order total into every row). See rsa_batch_split_functions.php.
+        $rsaRowsForSplit = [];
+        if (!empty($rsaIdList)) {
+            $qSplitRows = $krfconn->query("
+                SELECT id, stockorder_no, allocate_stockorder_no, allocatedbed, polyhouse, allocate_ordqty, healthyplant, dispatchqty
+                FROM krf_readystock_allocation
+                WHERE id IN ({$rsaIdList})
+                  AND (tedit IS NULL OR tedit = '')
+                  AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('dispatched', 'cancel')
+                ORDER BY id ASC
+            ");
+            if ($qSplitRows) {
+                while ($sr = $qSplitRows->fetch_assoc()) $rsaRowsForSplit[(int)$sr['id']] = $sr;
+            }
+        }
+        $isMultiBatchRsa = count($rsaRowsForSplit) >= 2;
+
         $updConsumedCount = 0;
         $updSoiCount = 0;
         $updRsaCount = 0;
@@ -6719,7 +6739,39 @@ if ($action === 'confirm_final_dispatch') {
             }
 
             // 3. Update krf_readystock_allocation: status -> 'dispatched'
-            if (!empty($rsaIdList)) {
+            if (!empty($rsaIdList) && !empty($rsaRowsForSplit)) {
+                $invNumSet = (!empty($escInv)) ? ", invoice_number = CASE WHEN (invoice_number IS NULL OR invoice_number = '') THEN '{$escInv}' ELSE invoice_number END" : "";
+                $invDateSet = (!empty($escInv)) ? ", invoice_date = CASE WHEN invoice_date IS NULL THEN CURDATE() ELSE invoice_date END" : "";
+                // Split the dispatched plants over the batch rows by the trays loaded from each batch,
+                // and store the beds/trays really loaded. Single batch row: quantity as before, beds refreshed.
+                $splitFull = rsa_split_by_trays($krfconn, array_values($rsaRowsForSplit), $loadedTrays, $effectiveDispatchedPlants);
+                $updRsaRow = $krfconn->prepare("
+                    UPDATE krf_readystock_allocation
+                    SET status = 'dispatched',
+                        allocate_ordqty = ?, healthyplant = ?, dispatchqty = ?,
+                        allocatedbed = ?{$invNumSet}{$invDateSet},
+                        updated_at = NOW(), updated_by = ?
+                    WHERE id = ?
+                      AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('dispatched', 'cancel')
+                      AND (tedit IS NULL OR tedit = '')
+                ");
+                foreach ($rsaRowsForSplit as $rid => $rrow) {
+                    $sp = $splitFull[$rid] ?? ['share' => 0, 'trays' => 0, 'beds_json' => null];
+                    $newBeds = $sp['beds_json'] ?? $rrow['allocatedbed'];
+                    if ($isMultiBatchRsa) {
+                        $qA = (int)$sp['share']; $qH = (int)$sp['share']; $qD = (int)$sp['share'];
+                    } else {
+                        $qA = (int)$rrow['allocate_ordqty']; $qH = (int)$rrow['healthyplant']; $qD = (int)$effectiveDispatchedPlants;
+                        if ($sp['beds_json'] !== null) $newBeds = rsa_scale_bed_json($sp['beds_json'], $qA > 0 ? $qA : max($qD, 0));
+                    }
+                    if ($updRsaRow) {
+                        $updRsaRow->bind_param('iiissi', $qA, $qH, $qD, $newBeds, $loginname, $rid);
+                        $updRsaRow->execute();
+                        $updRsaCount += $updRsaRow->affected_rows;
+                    }
+                }
+                if ($updRsaRow) $updRsaRow->close();
+            } else if (!empty($rsaIdList)) {
                 $invNumSet = (!empty($escInv)) ? ", invoice_number = CASE WHEN (invoice_number IS NULL OR invoice_number = '') THEN '{$escInv}' ELSE invoice_number END" : "";
                 $invDateSet = (!empty($escInv)) ? ", invoice_date = CASE WHEN invoice_date IS NULL THEN CURDATE() ELSE invoice_date END" : "";
                 $krfconn->query("
@@ -6852,10 +6904,30 @@ if ($action === 'confirm_final_dispatch') {
             }
 
             // 3. Update krf_readystock_allocation: status -> 'readytodispatch'
-            if (!empty($rsaIdList)) {
+            if (!empty($rsaIdList) && $isMultiBatchRsa) {
+                // Several batch rows: each row's loaded / remaining plants from its own batch's trays
+                $splitKeep = rsa_split_by_trays($krfconn, array_values($rsaRowsForSplit), $loadedTrays, $actualLoadedPlants);
+                $updKeep = $krfconn->prepare("
+                    UPDATE krf_readystock_allocation
+                    SET allocate_ordqty = ?, healthyplant = ?,
+                        dispatchqty = COALESCE(dispatchqty, 0) + ?,
+                        status = 'readytodispatch', updated_at = NOW(), updated_by = ?
+                    WHERE id = ? AND (tedit IS NULL OR tedit = '')
+                ");
+                foreach ($rsaRowsForSplit as $rid => $rrow) {
+                    $rowLoaded = (int)($splitKeep[$rid]['share'] ?? 0);
+                    $rowRem = max(0, (int)$rrow['allocate_ordqty'] - $rowLoaded);
+                    if ($updKeep) {
+                        $updKeep->bind_param('iiisi', $rowRem, $rowRem, $rowLoaded, $loginname, $rid);
+                        $updKeep->execute();
+                        $updRsaCount += $updKeep->affected_rows;
+                    }
+                }
+                if ($updKeep) $updKeep->close();
+            } else if (!empty($rsaIdList)) {
                 $krfconn->query("
-                    UPDATE krf_readystock_allocation 
-                    SET 
+                    UPDATE krf_readystock_allocation
+                    SET
                         allocate_ordqty = {$remainingPlants},
                         healthyplant = {$remainingPlants},
                         dispatchqty = COALESCE(dispatchqty, 0) + {$actualLoadedPlants},
@@ -7061,10 +7133,30 @@ if ($action === 'confirm_final_dispatch') {
             }
 
             // 6. Update krf_readystock_allocation: status -> 'readytodispatch'
-            if (!empty($rsaIdList)) {
+            if (!empty($rsaIdList) && $isMultiBatchRsa) {
+                // Several batch rows: each keeps only what was loaded from its own batch, beds = trays loaded
+                $splitRel = rsa_split_by_trays($krfconn, array_values($rsaRowsForSplit), $loadedTrays, $actualLoadedPlants);
+                $updRel = $krfconn->prepare("
+                    UPDATE krf_readystock_allocation
+                    SET status = 'readytodispatch', allocate_ordqty = ?, healthyplant = ?, dispatchqty = ?,
+                        allocatedbed = ?, updated_at = NOW(), updated_by = ?
+                    WHERE id = ? AND (tedit IS NULL OR tedit = '')
+                ");
+                foreach ($rsaRowsForSplit as $rid => $rrow) {
+                    $sp = $splitRel[$rid] ?? ['share' => 0, 'beds_json' => null];
+                    $q = (int)$sp['share'];
+                    $beds = $sp['beds_json'] ?? $rrow['allocatedbed'];
+                    if ($updRel) {
+                        $updRel->bind_param('iiissi', $q, $q, $q, $beds, $loginname, $rid);
+                        $updRel->execute();
+                        $updRsaCount += $updRel->affected_rows;
+                    }
+                }
+                if ($updRel) $updRel->close();
+            } else if (!empty($rsaIdList)) {
                 $krfconn->query("
-                    UPDATE krf_readystock_allocation 
-                    SET 
+                    UPDATE krf_readystock_allocation
+                    SET
                         status = 'readytodispatch',
                         allocate_ordqty = {$actualLoadedPlants},
                         healthyplant = {$actualLoadedPlants},

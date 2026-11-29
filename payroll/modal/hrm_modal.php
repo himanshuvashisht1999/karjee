@@ -161,6 +161,53 @@ if ($action == "EmployeeRegistration") {
     } else {
         $attendanceType = "office";
     }
+    // ---- Full personal details / documents / contacts from the edit page: check everything before saving anything ----
+    $pdSent = isset($_POST['pdFirstName']);
+    $pdFileKeys = [
+        'pdProfilePhoto'   => ['ProfilePhoto',   'HRM/photos/', ['jpg', 'jpeg', 'png', 'gif', 'webp'], 'Photo'],
+        'pdPanDocument'    => ['PanDocument',    'HRM/pan/',    ['jpg', 'jpeg', 'png', 'gif', 'webp', 'pdf'], 'PAN Document'],
+        'pdAadharDocument' => ['AadharDocument', 'HRM/aadhar/', ['jpg', 'jpeg', 'png', 'gif', 'webp', 'pdf'], 'Aadhar Document'],
+        'pdCv'             => ['CVFile',         'HRM/cv/',     ['jpg', 'jpeg', 'png', 'gif', 'webp', 'pdf', 'doc', 'docx'], 'CV'],
+        'pdCanceledCheque' => ['CanceledCheque', 'HRM/cheque/', ['jpg', 'jpeg', 'png', 'gif', 'webp', 'pdf'], 'Cancelled Cheque'],
+    ];
+    if ($pdSent) {
+        $pdErr = '';
+        $pdFirst = trim($_POST['pdFirstName'] ?? '');
+        $pdDob = trim($_POST['pdDateOfBirth'] ?? '');
+        $pdGender = trim($_POST['pdGender'] ?? '');
+        $pdEmail = trim($_POST['pdEmail'] ?? '');
+        $pdDobObj = $pdDob !== '' ? DateTime::createFromFormat('Y-m-d', $pdDob) : null;
+        if ($pdFirst === '') {
+            $pdErr = 'First Name is required.';
+        } elseif ($pdDob !== '' && (!$pdDobObj || $pdDobObj->format('Y-m-d') !== $pdDob)) {
+            $pdErr = 'Date Of Birth is not valid.';
+        } elseif ($pdEmail !== '' && !filter_var($pdEmail, FILTER_VALIDATE_EMAIL)) {
+            $pdErr = 'Email Address is not valid.';
+        }
+        if ($pdErr === '' && $pdGender !== '') {
+            // a Gender from the master list, or the one already saved
+            $gst = $hrmconn->prepare("SELECT 1 FROM hrm_GenderMaster WHERE GenderName = ? AND (tedit IS NULL OR tedit = '')
+                UNION SELECT 1 FROM hrm_EmployeesMaster WHERE EmployeeID = ? AND projectid = ? AND Gender = ? LIMIT 1");
+            $gst->bind_param("ssss", $pdGender, $EmployeeID, $projectid, $pdGender);
+            $gst->execute();
+            if (!$gst->get_result()->num_rows) $pdErr = 'Please select a valid Gender.';
+            $gst->close();
+        }
+        foreach ($pdFileKeys as $fk => $fcfg) {
+            if ($pdErr !== '' || !isset($_FILES[$fk]) || $_FILES[$fk]['error'] === UPLOAD_ERR_NO_FILE) continue;
+            if ($_FILES[$fk]['error'] !== UPLOAD_ERR_OK) { $pdErr = $fcfg[3] . ': upload failed (file may be too big).'; break; }
+            $ext = strtolower(pathinfo($_FILES[$fk]['name'], PATHINFO_EXTENSION));
+            if (!in_array($ext, $fcfg[2], true)) { $pdErr = $fcfg[3] . ': this file type is not allowed.'; break; }
+            if ($_FILES[$fk]['size'] > 5 * 1024 * 1024) { $pdErr = $fcfg[3] . ': file is bigger than 5 MB.'; break; }
+            // safe file name (no folders / odd characters)
+            $_FILES[$fk]['name'] = preg_replace('/[^A-Za-z0-9._-]/', '_', basename($_FILES[$fk]['name']));
+        }
+        if ($pdErr !== '') {
+            echo json_encode(['status' => 'error', 'message' => $pdErr]);
+            exit;
+        }
+    }
+
     $gwhdata = getEmployeeWorkingHoursFromMaster($hrmconn, $projectid, $workinghourid, false);
     if (empty($gwhdata)) {
         echo json_encode(["status" => "error", "message" => "Working Hours not found"]);
@@ -246,12 +293,65 @@ if ($action == "EmployeeRegistration") {
                     if (!saveEmployeeDeductionRegId($hrmconn, $companyid, $subcompanyid, $projectid, $EmployeeID, 3, 'Employee State Insurance', $_POST['esic_regid'])) $extraErrors[] = "ESIC IP";
                 }
 
-                // Net Salary (monthly) - only sent when the admin changed it on the work page
-                if (isset($_POST['NetSalary']) && $_POST['NetSalary'] !== '') {
-                    $salRes = is_numeric($_POST['NetSalary'])
-                        ? updateEmployeeMonthlySalaryAmount($hrmconn, $companyid, $subcompanyid, $projectid, $EmployeeID, $_POST['NetSalary'], $addedby)
-                        : ['status' => 'error', 'message' => 'invalid amount'];
-                    if ($salRes['status'] !== 'success') $extraErrors[] = "Net Salary (" . $salRes['message'] . ")";
+                // Net Salary is not changed here any more - it is managed on the Salary page (employeeSalary.php)
+
+                if ($pdSent) {
+                    // Personal details + address
+                    $pdCols = ['TitleName' => 'pdTitleName', 'FirstName' => 'pdFirstName', 'MiddleName' => 'pdMiddleName', 'LastName' => 'pdLastName',
+                        'Gender' => 'pdGender', 'Email' => 'pdEmail', 'Nationality' => 'pdNationality', 'PassportNumber' => 'pdPassportNumber',
+                        'PanNumber' => 'pdPanNumber', 'AadharNumber' => 'pdAadharNumber', 'AddressLine1' => 'pdAddressLine1', 'AddressLine2' => 'pdAddressLine2',
+                        'AddressLine3' => 'pdAddressLine3', 'AddressLine4' => 'pdAddressLine4', 'PostalCode' => 'pdPostalCode', 'CountryName' => 'pdCountryName'];
+                    $pdVals = [];
+                    foreach ($pdCols as $col => $key) $pdVals[] = trim($_POST[$key] ?? '');
+                    $pdDobVal = trim($_POST['pdDateOfBirth'] ?? '');
+                    $pdSql = "UPDATE hrm_EmployeesMaster SET " . implode(' = ?, ', array_keys($pdCols)) . " = ?, DateOfBirth = NULLIF(?, ''), updated_at = NOW()
+                              WHERE companyid = ? AND projectid = ? AND EmployeeID = ?";
+                    $pdStmt = $hrmconn->prepare($pdSql);
+                    if ($pdStmt) {
+                        $pdParams = array_merge($pdVals, [$pdDobVal, $companyid, $projectid, $EmployeeID]);
+                        $pdStmt->bind_param(str_repeat('s', count($pdParams)), ...$pdParams);
+                        if (!$pdStmt->execute()) $extraErrors[] = "Personal details";
+                        $pdStmt->close();
+                    } else {
+                        $extraErrors[] = "Personal details";
+                    }
+
+                    // Documents (old file of the same type is kept but marked replaced)
+                    $docBase = "../attachementfile/" . $companyid . "/" . $subcompanyid . "/" . $projectid . "/";
+                    foreach ($pdFileKeys as $fk => $fcfg) {
+                        if (!isset($_FILES[$fk]) || $_FILES[$fk]['error'] !== UPLOAD_ERR_OK) continue;
+                        $savedPath = uploadFile($fk, $docBase . $fcfg[1]);
+                        if (strpos((string)$savedPath, 'attachementfile/') === false) { $extraErrors[] = $fcfg[3]; continue; }
+                        insertOrUpdateEmployeeDocument($hrmconn, $companyid, $subcompanyid, $projectid, $EmployeeID, $fcfg[0], $savedPath);
+                        if ($fcfg[0] === 'CanceledCheque') {
+                            $chq = $hrmconn->prepare("UPDATE hrm_EmployeeBankDetails SET CancelChequePath = ? WHERE EmployeeID = ? AND projectid = ?");
+                            if ($chq) { $chq->bind_param("sis", $savedPath, $EmployeeID, $projectid); $chq->execute(); $chq->close(); }
+                        }
+                    }
+
+                    // Emergency contacts 1 / 2: update the row it came from, add a row only when something is filled
+                    foreach ([1, 2] as $ci) {
+                        $cId = (int)($_POST["cp{$ci}Id"] ?? 0);
+                        $cVals = [];
+                        foreach (['Name', 'Rel', 'Mobile', 'Email', 'Address', 'Postal', 'Note', 'Primary'] as $ck) $cVals[$ck] = trim($_POST["cp{$ci}{$ck}"] ?? '');
+                        if ($cId > 0) {
+                            $cst = $hrmconn->prepare("UPDATE hrm_EmployeeContactPersonDetails SET ContactName = ?, Relationship = ?, PhoneNumber = ?, EmailAddress = ?, Address = ?, PostalCode = ?, Note = ?, IsPrimaryContact = ?
+                                                      WHERE ContactId = ? AND EmployeeId = ? AND projectid = ?");
+                            if ($cst) {
+                                $cst->bind_param("ssssssssiis", $cVals['Name'], $cVals['Rel'], $cVals['Mobile'], $cVals['Email'], $cVals['Address'], $cVals['Postal'], $cVals['Note'], $cVals['Primary'], $cId, $EmployeeID, $projectid);
+                                if (!$cst->execute()) $extraErrors[] = "Contact Person $ci";
+                                $cst->close();
+                            }
+                        } elseif ($cVals['Name'] !== '' || $cVals['Mobile'] !== '') {
+                            $cst = $hrmconn->prepare("INSERT INTO hrm_EmployeeContactPersonDetails (companyid, subcompanyid, projectid, EmployeeId, ContactName, Relationship, PhoneNumber, EmailAddress, PostalCode, Address, Note, IsPrimaryContact)
+                                                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                            if ($cst) {
+                                $cst->bind_param("sssissssssss", $companyid, $subcompanyid, $projectid, $EmployeeID, $cVals['Name'], $cVals['Rel'], $cVals['Mobile'], $cVals['Email'], $cVals['Postal'], $cVals['Address'], $cVals['Note'], $cVals['Primary']);
+                                if (!$cst->execute()) $extraErrors[] = "Contact Person $ci";
+                                $cst->close();
+                            }
+                        }
+                    }
                 }
 
                 if (empty($extraErrors)) {
@@ -831,7 +931,7 @@ if ($action == "EmployeeRegistration") {
     $value = trim((string)($_POST['value'] ?? ''));
     $out = ['status' => 'error', 'message' => 'Invalid request.'];
 
-    $masterFields = ['FatherName' => 'FatherName', 'MobileNo' => 'MobileNo', 'DepartmentID' => 'DepartmentID', 'DesignationID' => 'DesignationID', 'DateOfJoining' => 'DateOfJoining'];
+    $masterFields = ['Gender' => 'Gender', 'FatherName' => 'FatherName', 'MobileNo' => 'MobileNo', 'DepartmentID' => 'DepartmentID', 'DesignationID' => 'DesignationID', 'DateOfJoining' => 'DateOfJoining'];
     $bankFields = ['BankName' => 'BankName', 'AccountNumber' => 'AccountNumber', 'IFSCCode' => 'IFSCCode'];
 
     $empChk = fetchEmployeeData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $EmployeeID);
@@ -854,6 +954,19 @@ if ($action == "EmployeeRegistration") {
     if (in_array($field, ['DepartmentID', 'DesignationID', 'DateOfJoining', 'WorkLocation', 'WorkHourseId']) && $value === '') {
         echo json_encode(['status' => 'error', 'message' => 'This field cannot be empty.']);
         exit;
+    }
+    if ($field === 'Gender') {
+        // only values from the Gender master
+        $gst = $hrmconn->prepare("SELECT GenderName FROM hrm_GenderMaster WHERE GenderName = ? AND (tedit IS NULL OR tedit = '') LIMIT 1");
+        $gst->bind_param("s", $value);
+        $gst->execute();
+        $gRow = $gst->get_result()->fetch_assoc();
+        $gst->close();
+        if (!$gRow) {
+            echo json_encode(['status' => 'error', 'message' => 'Please select a valid Gender.']);
+            exit;
+        }
+        $value = $gRow['GenderName'];
     }
     if ($field === 'DateOfJoining' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
         echo json_encode(['status' => 'error', 'message' => 'Invalid date.']);
@@ -932,11 +1045,8 @@ if ($action == "EmployeeRegistration") {
             ? ['status' => 'success', 'message' => 'Updated.', 'value' => $full, 'TitleName' => $tTitle, 'FirstName' => $tFirst, 'MiddleName' => $tMiddle, 'LastName' => $tLast]
             : ['status' => 'error', 'message' => 'Update failed.'];
     } elseif ($field === 'NetSalary') {
-        if (!is_numeric($value)) {
-            echo json_encode(['status' => 'error', 'message' => 'Enter a valid amount.']);
-            exit;
-        }
-        $out = updateEmployeeMonthlySalaryAmount($hrmconn, $companyid, $subcompanyid, $projectid, $EmployeeID, $value, $_POST['addedby'] ?? '');
+        // salary is managed only on the Salary page (employeeSalary.php)
+        $out = ['status' => 'error', 'message' => 'Salary can be changed only on the Salary page.'];
     } else {
         $out = ['status' => 'error', 'message' => 'This field cannot be edited here.'];
     }
@@ -1471,9 +1581,20 @@ if ($action == "EmployeeRegistration") {
                 ];
             }
         }
-        // print_r($Erdddata);
-        // die();
-        // echo "==".$basicsalary;
+        // Total check: all components (annual) must add up to the CTC, none negative
+        $annualTotal = 0; $anyNegative = false;
+        foreach ($componentData as $ccmpkey) {
+            $annualTotal += floatval($ccmpkey['componentAmount'] ?? 0);
+            if (floatval($ccmpkey['componentAmount'] ?? 0) < 0) $anyNegative = true;
+        }
+        if ($anyNegative) {
+            echo json_encode(['status' => 'Error', 'message' => 'A salary component is below zero. Please check the components.']);
+            exit;
+        }
+        if (floatval($ctcsalary) <= 0 || abs($annualTotal - floatval($ctcsalary)) > 1) {
+            echo json_encode(['status' => 'Error', 'message' => 'Salary breakup (₹ ' . number_format($annualTotal, 2) . ' a year) does not match the CTC (₹ ' . number_format(floatval($ctcsalary), 2) . '). Please check the components.']);
+            exit;
+        }
         $dojRes = $hrmconn->query("SELECT DateOfJoining FROM hrm_EmployeesMaster WHERE EmployeeID = '$employeeid' LIMIT 1");
         $empDOJ = ($dojRes && $dRow = $dojRes->fetch_assoc() && !empty($dRow['DateOfJoining']) && $dRow['DateOfJoining'] != '0000-00-00') ? $dRow['DateOfJoining'] : date('Y-m-d');
 
@@ -3792,7 +3913,46 @@ if ($action == "EmployeeRegistration") {
         echo json_encode(["status" => "error", "message" => "Increment amount must be greater than 0."]);
         exit;
     }
-    
+
+    // ---- checks on the new breakup (admin can now edit each component) ----
+    $dt = DateTime::createFromFormat('Y-m-d', $affectedFromDate);
+    if (!$dt || $dt->format('Y-m-d') !== $affectedFromDate) {
+        echo json_encode(["status" => "error", "message" => "Effective date is not valid."]);
+        exit;
+    }
+    $newGross = round($newGross, 2);
+    $compSum = round($newBasic + $newHRA + $newConveyance + $newSpecial, 2);
+    if ($newGross <= 0 || min($newBasic, $newHRA, $newConveyance, $newSpecial) < 0) {
+        echo json_encode(["status" => "error", "message" => "A salary component is below zero. Please check the new breakup."]);
+        exit;
+    }
+    if (abs($compSum - $newGross) > 0.05) {
+        echo json_encode(["status" => "error", "message" => "New breakup (₹ " . number_format($compSum, 2) . ") does not match the New Monthly Gross (₹ " . number_format($newGross, 2) . ")."]);
+        exit;
+    }
+    // current salary row: the new date must be after its start, and the new Gross must be higher
+    $curStmt = $hrmconn->prepare("SELECT affectedfrom, BasicSalary + HRA + ConveyanceAllowance + SpecialAllowance AS curGross FROM hrm_EmployeeSalary
+        WHERE EmployeeID = ? AND (validtilldate IS NULL OR validtilldate = '' OR validtilldate = '0000-00-00') ORDER BY SalaryID DESC LIMIT 1");
+    if ($curStmt) {
+        $curStmt->bind_param("s", $employeeid);
+        $curStmt->execute();
+        $curRow = $curStmt->get_result()->fetch_assoc();
+        $curStmt->close();
+        if ($curRow) {
+            $curStart = (string)($curRow['affectedfrom'] ?? '');
+            if ($curStart !== '' && $curStart !== '0000-00-00' && $affectedFromDate <= $curStart) {
+                echo json_encode(["status" => "error", "message" => "Effective date must be after the current salary start date (" . date('d-m-Y', strtotime($curStart)) . ")."]);
+                exit;
+            }
+            $previousGross = round((float)$curRow['curGross'], 2);
+            $incrementAmount = round($newGross - $previousGross, 2);
+            if ($incrementAmount <= 0) {
+                echo json_encode(["status" => "error", "message" => "New Monthly Gross must be more than the current Gross (₹ " . number_format($previousGross, 2) . ")."]);
+                exit;
+            }
+        }
+    }
+
     try {
         $newCTC_Year = $newGross * 12;
         
@@ -3837,24 +3997,59 @@ if ($action == "EmployeeRegistration") {
         
         // 3. Insert NEW row into hrm_EmployeeSalary table
         $sqlSal = "INSERT INTO hrm_EmployeeSalary 
-                    (companyid, subcompanyid, projectid, EmployeeID, GrossSalary, BasicSalary, HRA, ConveyanceAllowance, SpecialAllowance, CTC, CTCY, incrementtype, incrementvalue, affectedfrom, validtilldate, update_by, Comments, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NOW())";
+                    (companyid, subcompanyid, projectid, EmployeeID, GrossSalary, BasicSalary, HRA, ConveyanceAllowance, SpecialAllowance, NetSalary, CTC, CTCY, incrementtype, incrementvalue, affectedfrom, validtilldate, update_by, Comments, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NOW())";
+        // NetSalary = sum of the components (same rule as the Salary page save)
+        $newNetSalary = round($newBasic + $newHRA + $newConveyance + $newSpecial, 2);
+        if ($newNetSalary <= 0) $newNetSalary = $newGross;
         $stmtSal = $hrmconn->prepare($sqlSal);
-        $stmtSal->bind_param("ssssdddddddsdsss",
+        $stmtSal->bind_param("ssssddddddddsdsss",
             $companyid, $subcompanyid, $projectid, $employeeid,
-            $newGross, $newBasic, $newHRA, $newConveyance, $newSpecial, $newGross, $newCTC_Year,
+            $newGross, $newBasic, $newHRA, $newConveyance, $newSpecial, $newNetSalary, $newGross, $newCTC_Year,
             $incrementType, $incrementValue, $affectedFromDate, $addedby, $remarks
         );
         $stmtSal->execute();
         $stmtSal->close();
 
-        // 4. Update hrm_EmployeeEarningComponents table for component level breakdown
-        $checkComp = $hrmconn->query("SELECT id FROM hrm_EmployeeEarningComponents WHERE EmployeeId = '$employeeid' LIMIT 1");
-        if ($checkComp && $checkComp->num_rows > 0) {
-            $hrmconn->query("UPDATE hrm_EmployeeEarningComponents SET EmployeeEarningValue = '$newBasic' WHERE EmployeeId = '$employeeid' AND ComponentId = 1");
-            $hrmconn->query("UPDATE hrm_EmployeeEarningComponents SET EmployeeEarningValue = '$newHRA' WHERE EmployeeId = '$employeeid' AND ComponentId = 2");
-            $hrmconn->query("UPDATE hrm_EmployeeEarningComponents SET EmployeeEarningValue = '$newConveyance' WHERE EmployeeId = '$employeeid' AND ComponentId = 4");
-            $hrmconn->query("UPDATE hrm_EmployeeEarningComponents SET EmployeeEarningValue = '$newSpecial' WHERE EmployeeId = '$employeeid' AND ComponentId = 6");
+        // 4. Keep hrm_EmployeeEarningComponents in line with the new salary.
+        //    EmployeeEarningValue means different things per row:
+        //      - 'Percentage' rows (Basic = % of Gross, HRA = % of Basic) hold a PERCENT
+        //      - 'Fixed' rows (Conveyance, Special Allowance) hold a monthly RUPEE amount
+        //    (Bug fixed: the increment used to write rupee amounts into the percent rows, e.g.
+        //     Basic 11000 -> "11000% of Gross" -> Salary page showed Basic 12,10,000.)
+        $compStmt = $hrmconn->prepare("SELECT id, ComponentId, EmployeeEarningType, EmployeeEarningValue FROM hrm_EmployeeEarningComponents
+            WHERE EmployeeId = ? AND projectid = ? AND ComponentId IN (1, 2, 4, 6)");
+        if ($compStmt) {
+            $compStmt->bind_param("ss", $employeeid, $projectid);
+            $compStmt->execute();
+            $compRes = $compStmt->get_result();
+            $compUpd = $hrmconn->prepare("UPDATE hrm_EmployeeEarningComponents SET EmployeeEarningValue = ?, updated_at = NOW() WHERE id = ?");
+            while ($compRes && ($comp = $compRes->fetch_assoc())) {
+                $cid = (int)$comp['ComponentId'];
+                $oldVal = (float)$comp['EmployeeEarningValue'];
+                if (strcasecmp((string)$comp['EmployeeEarningType'], 'Percentage') === 0) {
+                    if ($cid === 1) {
+                        $pct = $newGross > 0 ? ($newBasic / $newGross) * 100 : $oldVal;
+                    } elseif ($cid === 2) {
+                        $pct = $newBasic > 0 ? ($newHRA / $newBasic) * 100 : 0;
+                    } else {
+                        continue; // other percent rows: structure unchanged
+                    }
+                    // an increment keeps the structure; ignore tiny drift from rounding the rupee amounts
+                    $newVal = (abs($pct - $oldVal) < 0.5) ? $oldVal : round($pct, 2);
+                } else {
+                    if ($cid === 4) $newVal = $newConveyance;
+                    elseif ($cid === 6) $newVal = $newSpecial;
+                    else continue;
+                }
+                if ($compUpd && abs($newVal - $oldVal) > 0.0001) {
+                    $rowId = (int)$comp['id'];
+                    $compUpd->bind_param("di", $newVal, $rowId);
+                    $compUpd->execute();
+                }
+            }
+            if ($compUpd) $compUpd->close();
+            $compStmt->close();
         }
         
         echo json_encode(["status" => "success", "message" => "Employee salary increment saved successfully!"]);

@@ -780,12 +780,26 @@ if (!empty($clientid) || !empty($clientname) || !empty($mobileno)) {
                 <input type="radio" id="src_upi" name="sourceofpayment" class="radio-check" value="upi" <?php echo ($user_role_id > 3) ? 'checked' : ''; ?>>
                 <label for="src_upi" class="radio-label"><i class="fa fa-mobile-alt text-info"></i><span>UPI / Bank</span></label>
 
+                <input type="radio" id="src_credit" name="sourceofpayment" class="radio-check" value="credit">
+                <label for="src_credit" class="radio-label" title="Give on credit: ₹0 now, client pays later. Invoice can be made and plants can be dispatched.">
+                  <i class="fa fa-handshake" style="color: #d97706 !important;"></i><span>Credit</span>
+                </label>
+
                 <input type="radio" id="src_creditnote" name="sourceofpayment" class="radio-check" value="creditnote">
                 <label for="src_creditnote" class="radio-label <?php echo ($client_creditnotes_count > 0 ? '' : 'd-none'); ?>" id="lbl_src_creditnote" title="Pay using available Credit Note">
                   <i class="fa fa-receipt text-purple" style="color: #8b5cf6 !important;"></i>
                   <span>Credit Note</span>
                   <span class="badge bg-danger text-white rounded-pill ms-1 px-1.5" id="cn_pending_badge" style="font-size: 0.68rem; <?php echo ($client_creditnotes_count > 0 ? '' : 'display: none;'); ?>"><?php echo $client_creditnotes_count; ?></span>
                 </label>
+              </div>
+
+              <!-- Shown only when Source of Payment = Credit -->
+              <div id="creditSaleInfoSection" class="col-12 mt-2 p-2 rounded border d-none" style="background: #fffbeb; border-color: #fcd34d !important; border-left: 4px solid #d97706 !important;">
+                <div class="small text-dark">
+                  <i class="fa fa-handshake mr-1" style="color: #d97706;"></i>
+                  <b>Credit (Pay Later):</b> ₹0 is received now. The invoice can be made and the plants can be dispatched.
+                  The full amount <b id="creditSalePendingText"></b> stays pending against this order until the client pays.
+                </div>
               </div>
 
               <input type="hidden" name="creditnote_id" id="creditnote_id" value="">
@@ -1152,6 +1166,7 @@ if (isset($_GET['dz'])) {
 }
 ?>
 <script type="text/javascript" src="<?php echo $prefix; ?>krf-orderandsales/js/pjs_function.js"></script>
+<script type="text/javascript" src="<?php echo $prefix; ?>krf-orderandsales/js/receipt_scanner.js?v=<?php echo @filemtime(__DIR__ . '/js/receipt_scanner.js'); ?>"></script>
 <script type="text/javascript" src="<?php echo $prefix; ?>krf-orderandsales/js/client_orders_summary.js"></script>
 <script type="text/javascript" src="<?php echo $prefix; ?>whatsappnotification/whatsappaction.js"></script>
 
@@ -1226,67 +1241,6 @@ if (isset($_GET['dz'])) {
       }
     });
   });
-
-  // Helper to auto-invert dark receipts so Tesseract reads white text on dark background with 100% accuracy
-  function getOcrReadyImage(file) {
-    return new Promise((resolve) => {
-      if (!file || file.type.indexOf('image/') === -1) {
-        resolve(file);
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = function(e) {
-        const img = new Image();
-        img.onload = function() {
-          try {
-            const canvas = document.createElement('canvas');
-            canvas.width = img.width;
-            canvas.height = img.height;
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0);
-
-            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-            const d = imgData.data;
-
-            // Sample brightness to detect dark mode screenshots
-            let totalBrightness = 0;
-            let sampleCount = 0;
-            for (let i = 0; i < d.length; i += 40) {
-              totalBrightness += (0.299 * d[i] + 0.587 * d[i+1] + 0.114 * d[i+2]);
-              sampleCount++;
-            }
-            let avgBrightness = sampleCount > 0 ? (totalBrightness / sampleCount) : 255;
-
-            // If dark background (e.g. Google Pay / PhonePe dark mode), invert and boost contrast
-            if (avgBrightness < 125) {
-              for (let i = 0; i < d.length; i += 4) {
-                let r = 255 - d[i];
-                let g = 255 - d[i + 1];
-                let b = 255 - d[i + 2];
-                let gray = 0.299 * r + 0.587 * g + 0.114 * b;
-                let val = gray > 140 ? 255 : (gray < 80 ? 0 : gray);
-                d[i] = val;
-                d[i + 1] = val;
-                d[i + 2] = val;
-              }
-              ctx.putImageData(imgData, 0, 0);
-              canvas.toBlob(blob => {
-                resolve(blob || file);
-              }, 'image/png');
-            } else {
-              resolve(file);
-            }
-          } catch (err) {
-            resolve(file);
-          }
-        };
-        img.onerror = () => resolve(file);
-        img.src = e.target.result;
-      };
-      reader.onerror = () => resolve(file);
-      reader.readAsDataURL(file);
-    });
-  }
 
     // ----- ATTACHMENT PREVIEW & LARGE SCREEN LOGIC -----
   let currentAttachmentObjectUrl = null;
@@ -1397,8 +1351,6 @@ if (isset($_GET['dz'])) {
         });
 
         try {
-          const imageToScan = await getOcrReadyImage(file);
-
           // Dynamically load Tesseract on-demand only when user scans a receipt
           if (typeof Tesseract === 'undefined') {
             await new Promise((resolve, reject) => {
@@ -1410,181 +1362,24 @@ if (isset($_GET['dz'])) {
             });
           }
 
-          // Correct usage for Tesseract v5
-          const worker = await Tesseract.createWorker('eng', 1, {
-            logger: m => {
-              if (m.status === 'recognizing text') {
-                const progress = Math.round(m.progress * 100);
-                const bTag = Swal.getHtmlContainer()?.querySelector('b');
-                if (bTag) bTag.textContent = progress + '%';
-              }
-            }
-          });
-
-          const ret = await worker.recognize(imageToScan);
-          await worker.terminate();
-
-          const text = ret.data.text || "";
-          console.log("=== Raw OCR Output ===\n", text);
-
-          // --- OCR Preprocessing & Digit Normalization ---
-          // 1. Convert letter O/o to 0 when near digits or standalone in number lines
-          let normalizedText = text.replace(/([0-9₹€£¥$*?~=#>_]|\b)[oO]+(?=[oO0-9\s]|\b)/gi, (m) => m.replace(/[oO]/g, '0'));
-          // 2. Convert misread comma symbols (?, ;, ', etc.) into commas
-          normalizedText = normalizedText.replace(/(\d)\s*[?;'‘’`"]\s*(\d)/g, '$1,$2');
-          // 3. Collapse spaces between adjacent digits (e.g. "0 0 0" -> "000", "1 0 0 0" -> "1000")
-          normalizedText = normalizedText.replace(/(\d)\s+(\d)/g, '$1$2').replace(/(\d)\s+(\d)/g, '$1$2').replace(/(\d)\s+(\d)/g, '$1$2');
-          // 4. Convert dot misread for comma in thousands (e.g. "1.000" -> "1000")
-          normalizedText = normalizedText.replace(/(\d+)\.(\d{3})(?!\d)/g, '$1$2');
-
-          // --- Heuristics to find UTR ---
-          let foundUTR = null;
-
-          // Strategy A: Look for UTR specifically
-          const utrMatch = normalizedText.match(/UTR\s*[:.\-]*\s*(\d{12})/i);
-          if (utrMatch) {
-            foundUTR = utrMatch[1];
-          }
-
-          // Strategy B: If no UTR, look for Ref No or Transaction ID
-          if (!foundUTR) {
-            const refMatch = normalizedText.match(/(?:REF|TRANSACTION|TXN|REFERENCE)\s*[:.\-]*\s*(\d{12})/i);
-            if (refMatch) {
-              foundUTR = refMatch[1];
-            }
-          }
-
-          // Strategy C: Generic 12-digit search (excluding UPI IDs)
-          if (!foundUTR) {
-            const words = normalizedText.split(/\s+/);
-            for (let word of words) {
-              if (word.includes('@')) continue;
-              const match = word.match(/\d{12}/);
-              if (match) {
-                foundUTR = match[0];
-                break; 
-              }
-            }
-          }
-
-          // Strategy D: Keyword search for non-standard length or noisy OCR
-          if (!foundUTR) {
-            const lines = normalizedText.split('\n');
-            for (let line of lines) {
-              let cleanLine = line.trim().toUpperCase();
-              if (cleanLine.includes('@')) continue; 
-
-              if (/UTR|REF|TRANSACTION|TXN|REFERENCE/.test(cleanLine)) {
-                let matches = cleanLine.match(/[A-Z0-9]{10,25}/g);
-                if (matches) {
-                  for (let m of matches) {
-                    if (!/UTR|REF|TRANSACTION|TXN|REFERENCE/.test(m) && /\d/.test(m)) {
-                      foundUTR = m;
-                      break;
-                    }
-                  }
-                }
-              }
-              if (foundUTR) break;
-            }
-          }
-
-          // --- Helper: Clean and parse amounts formatted in Indian or International styles ---
-          function cleanIndianAmount(str) {
-              if (!str) return null;
-              let s = str.replace(/[oO]/gi, '0'); // Convert letter O to digit 0
-              s = s.replace(/,/g, ''); // Strip all commas (e.g. 1,00,000 -> 100000, 10,000 -> 10000)
-              
-              // If multiple dots exist (e.g. 1.00.000), strip all dots
-              if ((s.match(/\./g) || []).length > 1) {
-                  s = s.replace(/\./g, '');
-              } else if (/^\d+\.\d{3}$/.test(s)) {
-                  // Dot followed by exactly 3 digits is a thousands separator (e.g. 10.000 -> 10000)
-                  s = s.replace(/\./g, '');
-              }
-              
-              s = s.replace(/[^0-9.]/g, '');
-              let val = parseFloat(s);
-              return (!isNaN(val) && val > 0 && val < 100000000) ? val : null;
-          }
-
-          // --- Intelligent Amount Extraction & Validation ---
-          let foundAmount = null;
+          // Read UTR / Transaction ID / Ref No and amount from the slip.
+          // Logic lives in krf-orderandsales/js/receipt_scanner.js and is regression-tested with real
+          // slips in krf-orderandsales/tests/receipt_scanner (node run_tests.js).
           const inputAmount = parseFloat($('#amount').val()) || 0;
-
-          // 1. Sanitize OCR text safely (without eating financial amounts)
-          let contextCleanedText = normalizedText.replace(/[\w.\-+]+@[\w.\-]+/g, ' [UPI_HANDLE] ');
-          contextCleanedText = contextCleanedText.replace(/(?:\+91|SENT BY|FROM|MOBILE|PH|PHONE|CALL)\s*[0-9\s\-]{5,15}/gi, ' [SENDER_INFO] ');
-          if (foundUTR) {
-              contextCleanedText = contextCleanedText.replace(new RegExp(foundUTR, 'g'), ' [UTR_NUM] ');
-          }
-          contextCleanedText = contextCleanedText.replace(/\b\d{11,22}\b/g, ' [LONG_NUM] ');
-          contextCleanedText = contextCleanedText.replace(/(?:TRANSACTION\s+ID|TXN\s+ID|REF\s+NO|GOOGLE\s+TRANSACTION\s+ID)[\s:.\-]*[A-Za-z0-9]+/gi, ' [TXN_ID] ');
-
-          // Safely mask bank account suffixes (e.g. Bank of India 4049, SBI 6798, A/C 3115)
-          contextCleanedText = contextCleanedText.replace(/(?:Bank\s+of\s+[A-Za-z]+|State\s+Bank\s+of\s+India|HDFC\s+Bank|ICICI\s+Bank|SBI|Axis\s+Bank|PNB|BOI|Canara|Union|Paytm|Kotak|Bank|Account|A\/C|Ending|Card)[\s\n\-:.]*[xX*]*(\d{3,6})\b/gi, ' [BANK] ');
-
-          // Mask timestamps & dates
-          contextCleanedText = contextCleanedText.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm|AM|PM)?\b/gi, ' [TIME] ');
-          contextCleanedText = contextCleanedText.replace(/\b\d{1,2}[\s\/\-.](?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[a-z]*[\s\/\-.,]*(?:\d{2,4})?\b/gi, ' [DATE] ');
-          contextCleanedText = contextCleanedText.replace(/\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[a-z]*\s+\d{1,2},?\s*(?:\d{2,4})?\b/gi, ' [DATE] ');
-          contextCleanedText = contextCleanedText.replace(/\b\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}\b/g, ' [DATE] ');
-          contextCleanedText = contextCleanedText.replace(/(?:\b|\s)(?:202[0-9]|203[0-9])(?:\b|\s)/g, ' [YEAR] ');
-
-          // 2. Extract candidate numbers from context-cleaned text
-          let allTokens = contextCleanedText.match(/[₹€£¥$*?~=#>_]?[0-9\s,.]+(?:\.[0-9]{1,2})?/g) || [];
-          
-          let candidates = [];
-          allTokens.forEach(tok => {
-              let s = tok.replace(/[^0-9.]/g, '');
-              if (s.length > 2 && /^[3287Zz]/.test(s)) {
-                  let subVal = cleanIndianAmount(s.substring(1));
-                  if (subVal && subVal >= 10) candidates.push(subVal);
-              }
-              let val = cleanIndianAmount(tok);
-              if (val && val >= 10) candidates.push(val);
+          const scan = await ReceiptScanner.scanFile(file, {
+            inputAmount: inputAmount,
+            onProgress: (pct, passNo) => {
+              const bTag = Swal.getHtmlContainer()?.querySelector('b');
+              if (bTag) bTag.textContent = passNo > 1 ? (pct + '% (checking again)') : (pct + '%');
+            }
           });
+          const text = scan.text || "";
+          console.log("=== Raw OCR Output ===\n", text);
+          console.log("=== Receipt scan result ===", scan.ref, scan.amount, "passes:", scan.passes);
 
-          // 3. Match against input amount if user entered it
-          if (inputAmount > 0) {
-              for (let val of candidates) {
-                  if (Math.abs(val - inputAmount) < 0.01) {
-                      foundAmount = inputAmount;
-                      break;
-                  }
-              }
-          }
-
-          // 4. Primary Strategy: Extract amount attached to Currency Symbols (₹, Rs, INR, Total, Paid)
-          if (!foundAmount) {
-              const primaryRegex = /(?:[₹€£¥$*?~=#>_]|\b(?:RS\.?|INR|RE\.?|AMOUNT|TOTAL|PAID|SUCCESSFUL|PAYMENT|AMT)\b)[\s:.\-]*([0-9\s,.]+(?:\.[0-9]{1,2})?)/gi;
-              let match;
-              while ((match = primaryRegex.exec(contextCleanedText)) !== null) {
-                  let s = match[1].replace(/[^0-9.]/g, '');
-                  if (s.length > 2 && /^[3287Zz]/.test(s)) {
-                      let sub = cleanIndianAmount(s.substring(1));
-                      if (sub && sub >= 10) {
-                          foundAmount = sub;
-                          break;
-                      }
-                  }
-                  let val = cleanIndianAmount(match[1]);
-                  if (val && val >= 10) {
-                      foundAmount = val;
-                      break;
-                  }
-              }
-          }
-
-          // 5. Fallback Strategy: Best remaining candidate (prefer >= 100)
-          if (!foundAmount) {
-              let major = candidates.filter(v => v >= 100);
-              if (major.length > 0) {
-                  foundAmount = major[0];
-              } else if (candidates.length > 0) {
-                  foundAmount = candidates[0];
-              }
-          }
+          const foundUTR = scan.ref ? scan.ref.value : null;
+          const foundUTRLabel = scan.ref ? scan.ref.label : '';
+          const foundAmount = scan.amount ? scan.amount.value : null;
 
           // Final Validation & UI Feedback
           if (foundAmount) {
@@ -1599,7 +1394,7 @@ if (isset($_GET['dz'])) {
                       const diffText = diff > 0 ? `+₹${diff.toFixed(2)} (Over)` : (diff < 0 ? `-₹${Math.abs(diff).toFixed(2)} (Under)` : `₹0.00`);
                       const diffColor = diff > 0 ? '#b91c1c' : '#c2410c';
                       const utrDisplayHtml = foundUTR 
-                          ? `<span class="badge bg-white text-dark border px-2 py-1" style="font-family: monospace; font-size: 0.85rem;"><i class="fa fa-fingerprint text-primary mr-1"></i>${foundUTR}</span>`
+                          ? `<span class="badge bg-white text-dark border px-2 py-1" style="font-family: monospace; font-size: 0.85rem;" title="Read from '${foundUTRLabel}' on the slip"><i class="fa fa-fingerprint text-primary mr-1"></i>${foundUTR}</span>`
                           : `<span class="badge bg-white text-muted border px-2 py-1 font-italic font-weight-normal" style="font-size: 0.8rem;"><i class="fa fa-exclamation-circle text-warning mr-1"></i>Not detected in image</span>`;
 
                       // Privileged user (<= 3): Allow confirmation of entered amount with responsibility remark
@@ -1703,7 +1498,7 @@ if (isset($_GET['dz'])) {
                                   html: `
                                     <div class="text-left font-normal" style="font-size: 0.9rem; color: #1e293b;">
                                       <p class="mb-2 text-success font-weight-bold"><i class="fa fa-check-circle mr-1"></i> Entered amount <b>₹${inputAmount.toFixed(2)}</b> authorized under your accountability.</p>
-                                      <p class="mb-1"><b>UTR / Ref:</b> ${foundUTR}</p>
+                                      <p class="mb-1"><b>UTR / Ref:</b> ${foundUTR} <span class="text-muted small">(from "${foundUTRLabel}")</span></p>
                                       ${foundDate ? `<p class="mb-1"><b>Payment Date:</b> ${foundDate}</p>` : ''}
                                       <p class="mb-0 text-muted small mt-2"><i class="fa fa-info-circle mr-1"></i> Remarks field has been updated with the authorization audit record.</p>
                                     </div>
@@ -1717,7 +1512,7 @@ if (isset($_GET['dz'])) {
                                   html: `
                                     <div class="text-left font-normal" style="font-size: 0.9rem; color: #1e293b;">
                                       <p class="mb-2 text-success font-weight-bold"><i class="fa fa-check-circle mr-1"></i> Entered amount <b>₹${inputAmount.toFixed(2)}</b> authorized under your accountability.</p>
-                                      <p class="mb-1 text-warning font-weight-bold"><i class="fa fa-exclamation-triangle mr-1"></i> 12-digit UTR was not detected in the screenshot; please enter it manually.</p>
+                                      <p class="mb-1 text-warning font-weight-bold"><i class="fa fa-exclamation-triangle mr-1"></i> UTR / Transaction ID was not detected in the screenshot; please enter it manually.</p>
                                       ${foundDate ? `<p class="mb-1"><b>Payment Date:</b> ${foundDate}</p>` : ''}
                                       <p class="mb-0 text-muted small mt-2"><i class="fa fa-info-circle mr-1"></i> Remarks field has been updated with the authorization audit record.</p>
                                     </div>
@@ -1766,7 +1561,8 @@ if (isset($_GET['dz'])) {
 
           if (foundUTR) {
             $('#utrnumber').val(foundUTR).trigger("input");        
-            let msgText = `UTR Extracted: ${foundUTR}\nAmount Verified: ₹${foundAmount}`;
+            let msgText = `UTR / Ref: ${foundUTR}  (read from "${foundUTRLabel}")\nAmount: ${foundAmount ? '₹' + foundAmount : 'not read - please type it'}`;
+            msgText += `\nPlease check both numbers against the slip.`;
             if (foundDate) {
                 msgText += `\nPayment Date: ${foundDate}`;
             }
@@ -1776,7 +1572,7 @@ if (isset($_GET['dz'])) {
               icon: "success"
             });
           } else {
-            let msgText = "Amount matched (₹" + foundAmount + "), but 12-digit UTR was not found. Please enter it manually.";
+            let msgText = (foundAmount ? "Amount read (₹" + foundAmount + "), but " : "") + "UTR / Transaction ID / Ref No was not found on the slip. Please enter it manually.";
             if (foundDate) {
                 msgText += "\nPayment Date Extracted: " + foundDate;
             }
@@ -2178,6 +1974,53 @@ if (isset($_GET['dz'])) {
     const selectedSource = $('input[name="sourceofpayment"]:checked').val();
     const receivedbankSection = document.getElementById('receivedbankSection');
 
+    // Leaving Credit: give the amount box back
+    if (selectedSource !== 'credit' && $('#amount').data('creditLocked')) {
+      const prevAmt = $('#amount').data('preCreditAmount');
+      $('#amount').prop('readonly', false).data('creditLocked', false)
+        .val(prevAmt !== undefined && prevAmt !== '' ? prevAmt : '').trigger('input');
+      $('#proofofpaymentdiv').removeClass('d-none');
+    }
+    $('#creditSaleInfoSection').toggleClass('d-none', selectedSource !== 'credit');
+
+    if (selectedSource === 'credit') {
+      // CREDIT (PAY LATER): ₹0 now, no proof / UTR / bank / cash details
+      $("#creditNoteSelectionSection").addClass("d-none");
+      $(".casgreceuvedvtdiv").addClass("d-none");
+      $("#refrensenodiv").addClass("d-none");
+      if (receivedbankSection) receivedbankSection.classList.add('d-none');
+      $("#receivedtoaccountid").prop('required', false);
+      $("#casgreceivedby, #casgreceuvelocation").prop('required', false);
+      $("#utrnumber").prop('required', false);
+      $("#utr_required_star").addClass('d-none');
+      $("#paymentreceipt").prop('required', false);
+      $("#proofofpaymentdiv").addClass('d-none');
+      $("#paymentAttachmentDetailsPanel").removeClass("d-none");
+      $("#leftDashboardCol").removeClass("col-lg-12").addClass("col-lg-6");
+
+      // Credit is always against an order
+      if ($('input[name="purposeofamount"]:checked').val() !== 'paymentagainstinvoice') {
+        $("#purpose_invoice").prop("checked", true).trigger("change");
+      }
+
+      if (!$('#amount').data('creditLocked')) {
+        const curAmt = $('#amount').val();
+        $('#amount').data('preCreditAmount', curAmt);
+        const pendingNum = parseFloat(curAmt) || 0;
+        $('#creditSalePendingText').text(pendingNum > 0 ? '(₹' + pendingNum.toFixed(2) + ')' : '');
+        $('#amount').val('0.00').prop('readonly', true).data('creditLocked', true);
+      }
+
+      if (window.orderSelectionConfirmed || $('#invoiceno').val()) {
+        $('#savepaymentdatabtn').html('<i class="fa fa-handshake mr-1"></i> Give on Credit (₹0)').show();
+        $('#fetchthedata').hide();
+      } else {
+        $('#savepaymentdatabtn').html('<i class="fa fa-handshake mr-1"></i> Give on Credit (₹0)');
+        $('#fetchthedata').html('<i class="fa fa-list mr-1"></i> Select Order to Give on Credit');
+      }
+      return;
+    }
+
     if (selectedSource === 'creditnote') {
       // CREDIT NOTE SELECTED
       $(".casgreceuvedvtdiv").addClass("d-none");
@@ -2252,6 +2095,19 @@ if (isset($_GET['dz'])) {
   }
 
   $(document).on('change', 'input[name="sourceofpayment"]', updateSourceOfPaymentUI);
+
+  // While Credit is selected the amount box stays ₹0. If order selection writes the order's
+  // pending amount into it, show that as the amount that stays pending instead.
+  $(document).on('input change', '#amount', function () {
+    const $a = $(this);
+    if (!$a.data('creditLocked')) return;
+    const v = parseFloat($a.val()) || 0;
+    if (v !== 0) {
+      $a.data('preCreditAmount', v.toFixed(2));
+      $('#creditSalePendingText').text('(₹' + v.toFixed(2) + ')');
+      $a.val('0.00');
+    }
+  });
   $(document).ready(function() {
     updateSourceOfPaymentUI();
     // If pending credit notes already pre-loaded via PHP, render grid
@@ -2286,6 +2142,15 @@ if (isset($_GET['dz'])) {
         $(this).prop('checked', false);
         $amtInput.val('0.00');
         $amountDiv.addClass('d-none');
+        updateSelectedTotal();
+        return;
+      }
+
+      // Credit (pay later): the order is selected with ₹0 - nothing is allocated from a voucher
+      if ($('input[name="sourceofpayment"]:checked').val() === 'credit') {
+        $amtInput.val('0.00');
+        $amountDiv.addClass('d-none');
+        $('#creditSalePendingText').text('(₹' + netUnpaidOrderTotal.toFixed(2) + ')');
         updateSelectedTotal();
         return;
       }
@@ -2514,13 +2379,20 @@ if (isset($_GET['dz'])) {
     const selectedOrders = [];
     let isValid = true;
     let sumConfirmed = 0;
-    const totalReceived = parseFloat($("#amount").val()) || 0;
+    let totalReceived = parseFloat($("#amount").val()) || 0;
+    const isCreditSel = $('input[name="sourceofpayment"]:checked').val() === 'credit';
 
     $('.order-checkbox:checked').each(function () {
       const index = $(this).attr('id').split('_')[1];
       const psono = $(this).data('psono');
       const amtInput = $(`#order_amount_${index}`);
       const amt = parseFloat(amtInput.val()) || 0;
+
+      if (isCreditSel) {
+        // Credit (pay later): every selected order gets ₹0
+        selectedOrders.push({ psono: psono, amount: 0 });
+        return;
+      }
 
       if (amt <= 0) {
         isValid = false;
@@ -2545,7 +2417,7 @@ if (isset($_GET['dz'])) {
       return;
     }
 
-    if (Math.abs(sumConfirmed - totalReceived) > 0.01) {
+    if (!isCreditSel && Math.abs(sumConfirmed - totalReceived) > 0.01) {
       if ($('.order-checkbox:checked').length === 1) {
         // Single order selected: auto-sync total voucher amount to confirmed allocation
         $('#amount').val(sumConfirmed.toFixed(2)).trigger('input');
@@ -2925,10 +2797,12 @@ if (isset($_GET['dz'])) {
       if (!/^[6-9]\d{9}$/.test(clientmobileno)) {
         Swal.fire("Invalid Mobile", "Enter a valid 10-digit mobile number", "warning"); return;
       }
-      if (!amount || isNaN(amount) || Number(amount) <= 0) {
+      if (sourceofamount !== "credit" && (!amount || isNaN(amount) || Number(amount) <= 0)) {
         Swal.fire("Invalid Amount", "Please enter a valid amount", "warning"); return;
       }
-      if (sourceofamount === "creditnote") {
+      if (sourceofamount === "credit") {
+        // Credit (pay later): nothing else to check - ₹0, no proof / UTR / bank / cash details
+      } else if (sourceofamount === "creditnote") {
         const cnId = $("#creditnote_id").val();
         const cnNo = $("#creditnote_no").val();
         if (!cnId || !cnNo) {
@@ -3011,23 +2885,42 @@ if (isset($_GET['dz'])) {
       window.bypassPendingOrderPrompt = false;
 
       const isCreditNote = (sourceofamount === "creditnote");
+      const isCreditSale = (sourceofamount === "credit");
       const targetPso = $('#invoiceno').val() || '<?php echo $psono; ?>';
-      const confirmTitle = isCreditNote ? "Confirm Credit Note Payment" : "Confirm Payment";
-      const confirmText = isCreditNote 
+      const creditPendingTxt = $('#creditSalePendingText').text();
+      const confirmTitle = isCreditNote ? "Confirm Credit Note Payment" : (isCreditSale ? "Give on Credit?" : "Confirm Payment");
+      const confirmText = isCreditNote
         ? `Are you sure you want to apply Credit Note ${$("#creditnote_no").val()} (₹${Number(amount).toFixed(2)}) against Provisional Order #${targetPso} for confirmation and fulfillment?`
-        : "Are you sure you want to submit this payment?";
+        : (isCreditSale
+          ? `₹0 will be recorded now for Order #${targetPso}. The full amount ${creditPendingTxt} stays pending and the client pays later. The invoice can then be saved and plants dispatched.`
+          : "Are you sure you want to submit this payment?");
 
       Swal.fire({
         title: confirmTitle,
         text: confirmText,
         icon: "question",
         showCancelButton: true,
-        confirmButtonText: isCreditNote ? "Yes, Confirm & Fulfill" : "Yes, Submit",
-        confirmButtonColor: isCreditNote ? "#7c3aed" : "#1e3c72"
+        confirmButtonText: isCreditNote ? "Yes, Confirm & Fulfill" : (isCreditSale ? "Yes, Give on Credit" : "Yes, Submit"),
+        confirmButtonColor: isCreditNote ? "#7c3aed" : (isCreditSale ? "#d97706" : "#1e3c72")
       }).then((result) => {
         if (!result.isConfirmed) return;
 
         let formData = new FormData($("#advancePaymentForm")[0]);
+        if (isCreditSale) {
+          // Credit is always ₹0, whatever other code put in the amount box / order rows
+          formData.set('amount', '0');
+          formData.delete('paymentreceipt');
+          const mod = formData.get('multi_order_data');
+          if (mod) {
+            try {
+              const orders = JSON.parse(mod);
+              if (Array.isArray(orders)) {
+                orders.forEach(o => { o.amount = 0; });
+                formData.set('multi_order_data', JSON.stringify(orders));
+              }
+            } catch (e) { /* keep as is; server forces ₹0 anyway */ }
+          }
+        }
         $.ajax({
           url: "modal/paymentadvice_modal.php?action=SaveAdvancePaymentManulal",
           type: "POST",
@@ -3057,16 +2950,21 @@ if (isset($_GET['dz'])) {
 
               if (res.status === "success") {
                 // Only send client confirmation WhatsApp and Email if payment is verified and final sales order generated
-                if ((res.is_verified === true || res.verification === 'verified') && res.sono) {
-                  if (res.clientid && res.psono) {
+                // (never for Credit: nothing was paid, so there is nothing to confirm to the client)
+                if (!res.is_credit && !isCreditSale && (res.is_verified === true || res.verification === 'verified') && res.sono) {
+                  if (res.clientid && res.psono && typeof SendEmailSalesOrderConfirm === 'function') {
                     SendEmailSalesOrderConfirm(res.clientid, res.psono, res.sono, res.receiptpath || '', function () { });
                   }
-                  whatsapp_sendsalesorder(res.clientid, res.psono, res.receiptpath || '', function(rrs){
-                  });
+                  // whatsapp_sendsalesorder is not defined on every page - calling it blindly threw and
+                  // turned a successful save into "Unexpected server response".
+                  if (typeof whatsapp_sendsalesorder === 'function') {
+                    whatsapp_sendsalesorder(res.clientid, res.psono, res.receiptpath || '', function(rrs){
+                    });
+                  }
                 }
 
                 Swal.fire({
-                  title: isCreditNote ? "Order Confirmed & Fulfilled" : "Payment Advice Submitted",
+                  title: isCreditNote ? "Order Confirmed & Fulfilled" : (isCreditSale ? "Given on Credit" : "Payment Advice Submitted"),
                   text: res.message || "Payment advice logged successfully.",
                   icon: "success",
                   confirmButtonColor: isCreditNote ? "#7c3aed" : "#1e3c72"
@@ -3186,7 +3084,7 @@ if (isset($_GET['dz'])) {
     if (!/^[6-9]\d{9}$/.test(clientmobileno)) {
       Swal.fire("Invalid Mobile", "Enter a valid 10-digit mobile number", "warning"); return;
     }
-    if (!amount || isNaN(amount) || Number(amount) <= 0) {
+    if (sourceofamount !== "credit" && (!amount || isNaN(amount) || Number(amount) <= 0)) {
       Swal.fire("Invalid Amount", "Please enter a valid amount", "warning"); return;
     }
 
@@ -3204,7 +3102,9 @@ if (isset($_GET['dz'])) {
         purpose: $('input[name="purposeofamount"]:checked').val() || '<?php echo $passed_purpose; ?>',
         psono: '<?php echo $psono; ?>' || $('#invoiceno').val() || '',
         sono: '<?php echo $disp_sono; ?>',
-        invoiceno: '<?php echo $disp_dinvoiceno; ?>'
+        invoiceno: '<?php echo $disp_dinvoiceno; ?>',
+        // opened from a dispatch invoice: its pending balance (freight included) is the amount due now
+        current_balance: '<?php echo ($passed_amt !== '' && is_numeric($passed_amt) && !empty($_GET['dinvoiceno'])) ? floatval($passed_amt) : ''; ?>'
       };
       GetProvisionaOrderData(filterby, filterbyvalue, function (res) {
         console.log(res);
@@ -3520,7 +3420,7 @@ if (isset($_GET['dz'])) {
             }
           });
         }
-      });
+      }, extraParams);
     }
   }
 </script>

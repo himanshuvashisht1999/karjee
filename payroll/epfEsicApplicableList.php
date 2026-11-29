@@ -159,7 +159,7 @@ include('header.php');
               <i class="ti ti-building-bank me-1 text-success"></i>EPF UAN / Registration No. (Deduction ID 1)
             </label>
             <input type="text" class="form-control" name="epf_regid" id="regModalEpfRegId" placeholder="Enter EPF UAN No.">
-            <small class="text-muted fs-11">Updates `regid` column in `hrm_EmployeeDeductionsComponents` for DeductionID 1</small>
+            <small class="text-muted fs-11">Same number as EPF UAN on Employee List / Work Details. Does not switch EPF on or off.</small>
           </div>
 
           <div class="mb-3">
@@ -167,7 +167,7 @@ include('header.php');
               <i class="ti ti-heart-handshake me-1 text-info"></i>ESIC IP / Registration No. (Deduction ID 3)
             </label>
             <input type="text" class="form-control" name="esic_regid" id="regModalEsicRegId" placeholder="Enter ESIC IP Registration No.">
-            <small class="text-muted fs-11">Updates `regid` column in `hrm_EmployeeDeductionsComponents` for DeductionID 3</small>
+            <small class="text-muted fs-11">Same number as ESIC IP No on Employee List / Work Details. Does not switch ESIC on or off.</small>
           </div>
         </div>
         <div class="modal-footer bg-light py-3 border-top">
@@ -304,14 +304,16 @@ function renderTableData() {
         let dojFormatted = emp.DateOfJoining ? new Date(emp.DateOfJoining).toLocaleDateString("en-IN") : '-';
 
         // EPF Badge
-        let epfBadge = '<span class="badge bg-secondary-subtle text-secondary border px-2 py-1"><i class="ti ti-x me-1"></i>No</span>';
+        let epfBadge = '<span class="badge bg-secondary-subtle text-secondary border px-2 py-1"><i class="ti ti-x me-1"></i>No</span>'
+            + (emp.epf_regid ? `<br/><small class="text-muted fs-11" title="Saved UAN (EPF is switched off)">UAN: ${emp.epf_regid}</small>` : '');
         if (emp.hasEpf) {
             let epfReg = emp.epf_regid ? `<br/><small class="text-dark fw-bold fs-11">UAN: ${emp.epf_regid}</small>` : '<br/><small class="text-warning fs-11"><i class="ti ti-alert-triangle me-1"></i>No UAN</small>';
             epfBadge = `<span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1"><i class="ti ti-check me-1"></i>Yes</span>${epfReg}`;
         }
 
         // ESIC Badge
-        let esicBadge = '<span class="badge bg-secondary-subtle text-secondary border px-2 py-1"><i class="ti ti-x me-1"></i>No</span>';
+        let esicBadge = '<span class="badge bg-secondary-subtle text-secondary border px-2 py-1"><i class="ti ti-x me-1"></i>No</span>'
+            + (emp.esic_regid ? `<br/><small class="text-muted fs-11" title="Saved IP No. (ESIC is switched off)">IP: ${emp.esic_regid}</small>` : '');
         if (emp.hasEsic) {
             let esicReg = emp.esic_regid ? `<br/><small class="text-dark fw-bold fs-11">IP: ${emp.esic_regid}</small>` : '<br/><small class="text-warning fs-11"><i class="ti ti-alert-triangle me-1"></i>No IP No.</small>';
             esicBadge = `<span class="badge bg-info-subtle text-info border border-info-subtle px-2 py-1"><i class="ti ti-check me-1"></i>Yes</span>${esicReg}`;

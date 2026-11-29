@@ -686,19 +686,54 @@ $(document).on("click", "#employeeworkdetailupdbtn", function () {
         form_data.append('IFSCCode', wrkIfsc);
     }
 
-    // Net Salary: only sent when changed, so saving work details never re-splits the salary by itself
-    if ($("#wrkNetSalary").length) {
-        let netNew = ($("#wrkNetSalary").val() || "").trim();
-        let netOld = String($("#wrkNetSalary").data("original") || "");
-        if (netNew === "" || !(parseFloat(netNew) > 0)) {
-            alertmessage("error", "Enter a valid Net Salary amount");
-            $('#wrkNetSalary').focus();
+    // Full personal details / address / documents / emergency contacts (employeeWork.php edit page)
+    if ($("#pdFirstName").length) {
+        const pdv = id => ($("#" + id).val() || "").trim();
+        if (!pdv("pdFirstName")) {
+            alertmessage("error", "First Name is required");
+            $("#pdFirstName").focus();
             return false;
         }
-        if (parseFloat(netNew) !== parseFloat(netOld)) {
-            form_data.append('NetSalary', netNew);
+        const pdEmail = pdv("pdEmail");
+        if (pdEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(pdEmail)) {
+            alertmessage("error", "Enter a valid Email Address");
+            $("#pdEmail").focus();
+            return false;
         }
+        for (const i of [1, 2]) {
+            const m = pdv("cp" + i + "Mobile");
+            if (m && !/^\+?[0-9]{10,13}$/.test(m)) {
+                alertmessage("error", "Enter a valid Mobile Number for Contact Person " + i);
+                $("#cp" + i + "Mobile").focus();
+                return false;
+            }
+        }
+        // files: type + size check before sending
+        const pdFiles = { pdProfilePhoto: "Photo", pdPanDocument: "PAN Document", pdAadharDocument: "Aadhar Document", pdCv: "CV", pdCanceledCheque: "Cancelled Cheque" };
+        for (const id in pdFiles) {
+            const f = $("#" + id)[0] && $("#" + id)[0].files[0];
+            if (!f) continue;
+            const okType = id === "pdProfilePhoto" ? /\.(jpe?g|png|gif|webp)$/i : (id === "pdCv" ? /\.(jpe?g|png|gif|webp|pdf|docx?)$/i : /\.(jpe?g|png|gif|webp|pdf)$/i);
+            if (!okType.test(f.name)) { alertmessage("error", pdFiles[id] + ": this file type is not allowed"); return false; }
+            if (f.size > 5 * 1024 * 1024) { alertmessage("error", pdFiles[id] + ": file is bigger than 5 MB"); return false; }
+            form_data.append(id, f);
+        }
+        ["pdTitleName", "pdFirstName", "pdMiddleName", "pdLastName", "pdDateOfBirth", "pdGender", "pdNationality", "pdPassportNumber",
+            "pdAadharNumber", "pdAddressLine1", "pdAddressLine2", "pdAddressLine3", "pdAddressLine4", "pdPostalCode", "pdCountryName"].forEach(function (id) {
+            form_data.append(id, pdv(id));
+        });
+        form_data.append("pdEmail", pdEmail);
+        form_data.append("pdPanNumber", pdv("pdPanNumber").toUpperCase());
+        const primary = $("input[name='pdPrimaryContact']:checked").val() || "";
+        [1, 2].forEach(function (i) {
+            ["Id", "Name", "Rel", "Mobile", "Email", "Address", "Postal", "Note"].forEach(function (k) {
+                form_data.append("cp" + i + k, pdv("cp" + i + k));
+            });
+            form_data.append("cp" + i + "Primary", primary === String(i) ? "yes" : "");
+        });
     }
+
+    // Net Salary is view-only here; salary is changed on the Salary page (employeeSalary.php)
 
 
     $.ajax({
@@ -964,6 +999,7 @@ function empBuildRow(emp, sno) {
                     </div>
                 </div>
             </td>
+            ${empEditCell(emp, "Gender", emp.Gender)}
             ${empEditCell(emp, "FatherName", emp.FatherName)}
             ${empEditCell(emp, "MobileNo", emp.MobileNo)}
             ${empEditCell(emp, "DepartmentID", emp.DepartmentName)}
@@ -976,7 +1012,7 @@ function empBuildRow(emp, sno) {
             ${empEditCell(emp, "BankName", emp.BankName)}
             ${empEditCell(emp, "AccountNumber", emp.AccountNumber)}
             ${empEditCell(emp, "IFSCCode", emp.IFSCCode)}
-            ${empEditCell(emp, "NetSalary", "₹ " + empNetSalary(emp).toLocaleString("en-IN"), "text-end")}
+            <td class="text-end" data-field="NetSalary" title="Change salary on the Salary page (Edit / View → Next)">₹ ${empNetSalary(emp).toLocaleString("en-IN")}</td>
             <td>${statusBadge}</td>
             <td class="noexport">${actionHtml}</td>
         </tr>
@@ -993,7 +1029,8 @@ function renderPayrollEmployeeTable(type) {
     empUpdateSortIcons();
     const list = (typeof employeeSummaryData !== "undefined" && employeeSummaryData[type]?.list) || [];
     if (!list.length) {
-        tbody.append(`<tr><td colspan="17" class="text-center text-muted">No employee data available</td></tr>`);
+        tbody.append(`<tr><td colspan="18" class="text-center text-muted">No employee data available</td></tr>`);
+        if (typeof filterEmployeeTable === "function") filterEmployeeTable(); // keeps the top cards in step with the filters
         return;
     }
 
@@ -1013,14 +1050,15 @@ function renderPayrollEmployeeTable(type) {
 function empLoadEditOptions() {
     if (empEditOptions) return $.Deferred().resolve(empEditOptions).promise();
     if (empEditOptionsLoading) return empEditOptionsLoading;
-    const dDept = $.Deferred(), dDesig = $.Deferred(), dLoc = $.Deferred(), dHours = $.Deferred();
+    const dDept = $.Deferred(), dDesig = $.Deferred(), dLoc = $.Deferred(), dHours = $.Deferred(), dGender = $.Deferred();
     const safe = (fn, d) => { try { fn(r => d.resolve(Array.isArray(r) ? r : [])); } catch (e) { d.resolve([]); } setTimeout(() => d.resolve([]), 15000); };
     safe(cb => departmentlist_callback("", "", cb), dDept);
     safe(cb => designationlist_callback("", "", cb), dDesig);
     safe(cb => AttendanceLocationMaster_callback("all", "all", cb), dLoc);
     safe(cb => WorkingHoursDataCallback(cb), dHours);
-    empEditOptionsLoading = $.when(dDept, dDesig, dLoc, dHours).then(function (dept, desig, loc, hours) {
-        empEditOptions = { dept: dept, desig: desig, loc: loc, hours: hours };
+    safe(cb => genderlist_callback(cb), dGender);
+    empEditOptionsLoading = $.when(dDept, dDesig, dLoc, dHours, dGender).then(function (dept, desig, loc, hours, gender) {
+        empEditOptions = { dept: dept, desig: desig, loc: loc, hours: hours, gender: gender };
         empEditOptionsLoading = null;
         return empEditOptions;
     });
@@ -1040,7 +1078,7 @@ function empSelectHtml(items, valueKey, labelFn, current) {
 var empEditCtx = null; // { empId, field }
 
 const EMP_FIELD_LABELS = {
-    FullName: "Employee Name", FatherName: "Father's Name", MobileNo: "Mobile Number",
+    FullName: "Employee Name", Gender: "Gender", FatherName: "Father's Name", MobileNo: "Mobile Number",
     DepartmentID: "Department", DesignationID: "Designation", WorkLocation: "Working Location",
     WorkHourseId: "Working Hours", DateOfJoining: "Joining Date", EpfRegId: "EPF UAN",
     EsicRegId: "ESIC IP No", BankName: "Bank Name", AccountNumber: "Account Number",
@@ -1107,7 +1145,10 @@ function empOpenEditor($td) {
             empLoadEditOptions().then(function (opt) {
                 if (!empEditCtx || empEditCtx.field !== field) return;
                 const sel = empSelectHtml;
-                if (field === "DepartmentID") {
+                if (field === "Gender") {
+                    const genders = opt.gender.length ? opt.gender : [{ GenderName: "Male" }, { GenderName: "Female" }];
+                    setBody(sel(genders, "GenderName", it => it.GenderName, emp.Gender));
+                } else if (field === "DepartmentID") {
                     setBody(sel(opt.dept, "DepartmentID", it => it.DepartmentName, emp.DepartmentID));
                 } else if (field === "DesignationID") {
                     setBody(sel(opt.desig, "DesignationID", it => it.DesignationName, emp.DesignationID));
@@ -1170,7 +1211,7 @@ function empSaveEditor() {
         if (field === "IFSCCode" && value !== "" && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(value)) {
             alertmessage("error", "Enter a valid 11-character IFSC Code (e.g. SBIN0001234)"); $input.focus(); return;
         }
-        if (["DepartmentID", "DesignationID", "WorkLocation", "WorkHourseId", "DateOfJoining"].includes(field) && value === "") {
+        if (["Gender", "DepartmentID", "DesignationID", "WorkLocation", "WorkHourseId", "DateOfJoining"].includes(field) && value === "") {
             alertmessage("error", "Please select a value"); $input.focus(); return;
         }
         if (field === "NetSalary") {
@@ -1220,7 +1261,10 @@ function empSaveEditor() {
             setTimeout(() => $newTr.removeClass("table-success"), 1500);
             if (field === "WorkLocation" && typeof populateWorkingLocations === "function") {
                 populateWorkingLocations(employeeSummaryData[empListCurrentType]?.list || []);
+            } else if (["Gender", "DepartmentID", "DesignationID"].includes(field) && typeof populateEmployeeFilterOptions === "function") {
+                populateEmployeeFilterOptions(employeeSummaryData[empListCurrentType]?.list || []);
             }
+            if (typeof filterEmployeeTable === "function") filterEmployeeTable(); // re-apply filters + S.No
             empEditCtx = null;
             $("#empFieldEditModal").modal("hide");
             if (typeof iziToast !== "undefined") {
@@ -6496,14 +6540,18 @@ function renderAttendanceTable(dataKey, headerText) {
                 ? ` <a href="https://www.google.com/maps?q=${encodeURIComponent(lat)},${encodeURIComponent(lng)}" target="_blank" rel="noopener" title="${label} location on map"><i class="ti ti-map-pin text-danger"></i></a>`
                 : '';
             const locationHtml = (row.location || '-') + mapPin(row.inLat, row.inLng, 'Mark-In') + mapPin(row.outLat, row.outLng, 'Mark-Out');
+            // Camera icon -> punch selfie (opens the photo modal)
+            const photoBtn = (photo, which) => photo
+                ? ` <i class="ti ti-camera att-photo-btn" data-row="${i}" data-which="${which}" tabindex="0" title="View Mark-${which === 'in' ? 'In' : 'Out'} photo"></i>`
+                : '';
             tbodyHtml += `
                 <tr>
                     <td class="text-center">${i + 1}</td>
                     <td>${row.employeeid || '-'}</td>
                     <td>${row.empoyeename || '-'}</td>
                     <td>${row.attendancedate || '-'}</td>
-                    <td>${row.markin || '-'}</td>
-                    <td>${row.markout || '-'}</td>
+                    <td class="text-nowrap">${row.markin || '-'}${photoBtn(row.inPhoto, 'in')}</td>
+                    <td class="text-nowrap">${row.markout || '-'}${photoBtn(row.outPhoto, 'out')}</td>
                     <td>${row.workingduration || '-'}</td>
                     <td>${statusBadge}</td>
                     <td>${locationHtml}</td>
@@ -6512,8 +6560,66 @@ function renderAttendanceTable(dataKey, headerText) {
         });
     }
 
+    attRenderedRows = tableData;
     $("#attendanceviewbyadmin tbody").html(tbodyHtml);
 }
+
+// --- Mark-In / Mark-Out photo view ---------------------------------------
+var attRenderedRows = [];
+
+function attEsc(s) {
+    return String(s === undefined || s === null ? "" : s)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function attPhotoMissing(img) {
+    $(img).closest("a").replaceWith('<div class="att-photo-none"><i class="ti ti-photo-off"></i>Photo file not found</div>');
+}
+
+function attPhotoCard(title, time, place, photo, lat, lng, active) {
+    const routurl = $("body").data("routurl") || "";
+    const map = (lat && lng && parseFloat(lat) !== 0)
+        ? `<a href="https://www.google.com/maps?q=${encodeURIComponent(lat)},${encodeURIComponent(lng)}" target="_blank" rel="noopener" class="ms-1"><i class="ti ti-map-pin text-danger"></i>Map</a>`
+        : "";
+    let img;
+    if (photo) {
+        const url = routurl + photo;
+        img = `<a href="${attEsc(url)}" target="_blank" rel="noopener" title="Open full size">
+                   <img src="${attEsc(url)}" class="att-photo-img" alt="${attEsc(title)} photo"
+                        onerror="attPhotoMissing(this)">
+               </a>`;
+    } else {
+        img = `<div class="att-photo-none"><i class="ti ti-camera-off"></i>No photo</div>`;
+    }
+    return `<div class="col-md-6">
+                <div class="att-photo-card ${active ? "active" : ""}">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <span class="fw-semibold">${attEsc(title)}</span>
+                        <span class="badge bg-light text-dark border">${attEsc(time || "-")}</span>
+                    </div>
+                    ${img}
+                    <div class="small text-muted mt-2">${attEsc(place || "-")}${map}</div>
+                </div>
+            </div>`;
+}
+
+function attOpenPhotoModal(idx, which) {
+    const row = attRenderedRows[idx];
+    if (!row) return;
+    $("#attPhotoModalWho").text(`${row.employeeid || ""} - ${row.empoyeename || ""} · ${row.attendancedate || ""}`);
+    $("#attPhotoModalBody").html(
+        attPhotoCard("Mark-In", row.markin, row.locationIn, row.inPhoto, row.inLat, row.inLng, which === "in") +
+        attPhotoCard("Mark-Out", row.markout === "MIS" ? "Not marked" : row.markout, row.locationOut, row.outPhoto, row.outLat, row.outLng, which === "out")
+    );
+    $("#attPhotoModal").modal("show");
+}
+
+$(document).on("click", "#attendanceviewbyadmin .att-photo-btn", function () {
+    attOpenPhotoModal(parseInt($(this).data("row"), 10), $(this).data("which"));
+});
+$(document).on("keydown", "#attendanceviewbyadmin .att-photo-btn", function (e) {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $(this).trigger("click"); }
+});
 
 function getAttendancePAReport(projectid, datefrom, dateto) {
     var routurl = $("body").data("routurl");

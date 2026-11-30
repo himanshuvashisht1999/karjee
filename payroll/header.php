@@ -108,7 +108,7 @@ if (count($dddr) > 0) {
 }
 // Active Menu Logic
 $dashboard_pages = ['index.php', 'employee-dashboard.php'];
-$admin_master_pages = ['employees.php', 'employeeIncrement.php', 'holidayMaster.php', 'leaveTypeMaster.php', 'employeeLeaveApproval.php', 'employeeAttendanceApproval.php', 'employeesLoginPassowrd.php','EmployeeAdvanceList.php', 'EmployeeAdvanceHistory.php', 'employeeWeekOffApproval.php'];
+$admin_master_pages = ['employees.php', 'employeeIncrement.php', 'holidayMaster.php', 'leaveTypeMaster.php', 'employeeLeaveApproval.php', 'employeeAttendanceApproval.php', 'employeesLoginPassowrd.php','EmployeeAdvanceList.php', 'EmployeeAdvanceHistory.php', 'EmployeeArrearList.php', 'EmployeeArrearHistory.php', 'employeeWeekOffApproval.php', 'employeeAttendanceRequirement.php', 'attendanceNotRequiredList.php'];
 $employee_pages = ['employeeResigtration.php', 'employeeAttendanceView.php', 'employeeSalary.php', 'HolidayCalendar.php', 'employeeLeaveApply.php', 'manualAttendance.php'];
 $salary_pages = ['SalaryCalculation.php', 'approveSalary.php', 'salary_monthlyview.php', 'salaryreadytoTransfer.php', 'epfEsicApplicableList.php'];
 $settings_pages = ['addUpdateLocationCoordinates.php', 'addUpdateExemptionConfiguration.php', 'addUpdateWorkingHours.php'];
@@ -409,8 +409,21 @@ $report_pages = ['report_attendance_pa.php', 'report_attendance_time.php', 'repo
 										</li>
 										<li>
 											<a href="<?php echo $rooturl; ?>EmployeeAdvanceList.php?k=<?php echo $key; ?>"
-												class="<?php echo in_array($url, ['EmployeeAdvanceList.php', 'EmployeeAdvanceHistory.php']) ? 'active' : ''; ?>">Employee
-												Advance</a>
+												class="<?php echo in_array($url, ['EmployeeAdvanceList.php', 'EmployeeAdvanceHistory.php']) ? 'active' : ''; ?>">
+												<i class="ti ti-cash"></i> Employee Advance
+											</a>
+										</li>
+										<li>
+											<a href="<?php echo $rooturl; ?>EmployeeArrearList.php?k=<?php echo $key; ?>"
+												class="<?php echo in_array($url, ['EmployeeArrearList.php', 'EmployeeArrearHistory.php']) ? 'active' : ''; ?>">
+												<i class="ti ti-file-dollar"></i> Employee Arrears
+											</a>
+										</li>
+										<li>
+											<a href="<?php echo $rooturl; ?>employeeAttendanceRequirement.php?k=<?php echo $key; ?>"
+												class="<?php echo in_array($url, ['employeeAttendanceRequirement.php', 'attendanceNotRequiredList.php']) ? 'active' : ''; ?>">
+												<i class="ti ti-calendar-off"></i> Attendance Not Required
+											</a>
 										</li>
 
 									</ul>

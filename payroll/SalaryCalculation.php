@@ -596,6 +596,10 @@ if (isset($_GET['vw']) == 1) {
                                         <span class="text-muted">Total Allow.:</span>
                                         <span class="fw-bold" id="sumTotalAllow">₹0.00</span>
                                     </div>
+                                    <div class="col-12 d-flex justify-content-between pt-1 border-top mt-1">
+                                        <span class="text-primary fw-semibold"><i class="ti ti-file-dollar me-1"></i>Total Arrear:</span>
+                                        <span class="fw-bold text-primary" id="sumTotalArrear">₹0.00</span>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -650,6 +654,7 @@ if (isset($_GET['vw']) == 1) {
                             <th>HRA</th>
                             <th>Conv.</th>
                             <th>Allow.</th>
+                            <th class="text-primary fw-bold" style="background-color: #f0fdf4;">Arr. Amount</th>
                             <th>EPF</th>
                             <th>ESIC</th>
                             <th>ITax</th>
@@ -753,6 +758,10 @@ if (isset($_GET['vw']) == 1) {
                                         <span class="text-muted">Total Allow.:</span>
                                         <span class="fw-bold" id="rpt_sumTotalAllow">₹0.00</span>
                                     </div>
+                                    <div class="col-12 d-flex justify-content-between pt-1 border-top mt-1">
+                                        <span class="text-primary fw-semibold"><i class="ti ti-file-dollar me-1"></i>Total Arrear:</span>
+                                        <span class="fw-bold text-primary" id="rpt_sumTotalArrear">₹0.00</span>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -802,6 +811,7 @@ if (isset($_GET['vw']) == 1) {
                             <th>HRA</th>
                             <th>Conv.</th>
                             <th>Allow.</th>
+                            <th class="text-primary fw-bold" style="background-color: #f0fdf4;">Arr. Amount</th>
                             <th>EPF</th>
                             <th>ESIC</th>
                             <th>ITax</th>
@@ -1126,7 +1136,7 @@ if (isset($_GET['vw']) == 1) {
 
         // Filter out empty placeholder or no-data rows
         var $validRows = $rows.filter(function () {
-            return $(this).find("td").length >= 14 && $(this).find("td[colspan]").length === 0;
+            return $(this).find("td").length >= 15 && $(this).find("td[colspan]").length === 0;
         });
 
         if ($validRows.length === 0) {
@@ -1148,6 +1158,7 @@ if (isset($_GET['vw']) == 1) {
         var sumTotalHRA = ($("#sumTotalHRA").text() || "₹0.00").replace(/[₹]/g, "").trim();
         var sumTotalConv = ($("#sumTotalConv").text() || "₹0.00").replace(/[₹]/g, "").trim();
         var sumTotalAllow = ($("#sumTotalAllow").text() || "₹0.00").replace(/[₹]/g, "").trim();
+        var sumTotalArrear = ($("#sumTotalArrear").text() || "₹0.00").replace(/[₹]/g, "").trim();
         var sumTotalEPF = ($("#sumTotalEPF").text() || "₹0.00").replace(/[₹]/g, "").trim();
         var sumTotalESIC = ($("#sumTotalESIC").text() || "₹0.00").replace(/[₹]/g, "").trim();
         var sumTotalITax = ($("#sumTotalITax").text() || "₹0.00").replace(/[₹]/g, "").trim();
@@ -1162,6 +1173,7 @@ if (isset($_GET['vw']) == 1) {
         var footTotalHRA = ($("#tblTotalHRA").text() || sumTotalHRA).replace(/[₹,]/g, "").trim();
         var footTotalConv = ($("#tblTotalConv").text() || sumTotalConv).replace(/[₹,]/g, "").trim();
         var footTotalAllow = ($("#tblTotalAllow").text() || sumTotalAllow).replace(/[₹,]/g, "").trim();
+        var footTotalArrear = ($("#tblTotalArrear").text() || sumTotalArrear).replace(/[₹,]/g, "").trim();
         var footTotalEPF = ($("#tblTotalEPF").text() || sumTotalEPF).replace(/[₹,]/g, "").trim();
         var footTotalESIC = ($("#tblTotalESIC").text() || sumTotalESIC).replace(/[₹,]/g, "").trim();
         var footTotalITax = ($("#tblTotalITax").text() || sumTotalITax).replace(/[₹,]/g, "").trim();
@@ -1206,13 +1218,13 @@ if (isset($_GET['vw']) == 1) {
                 <!-- Summary KPI Card Header -->
                 <table border="1">
                     <tr>
-                        <th colspan="14" style="background-color: #0284c7; color: #ffffff; font-size: 13pt; height: 36px; text-align: center;">
+                        <th colspan="15" style="background-color: #0284c7; color: #ffffff; font-size: 13pt; height: 36px; text-align: center;">
                             Salary Calculations Audit Summary (${ym || 'All Records'})
                         </th>
                     </tr>
                     <tr style="background-color: #f8fafc;">
                         <th colspan="3" style="background-color: #e0f2fe; color: #0369a1; text-align: center;">ATTENDANCE SUMMARY</th>
-                        <th colspan="4" style="background-color: #dcfce7; color: #15803d; text-align: center;">EARNINGS SUMMARY</th>
+                        <th colspan="5" style="background-color: #dcfce7; color: #15803d; text-align: center;">EARNINGS SUMMARY</th>
                         <th colspan="7" style="background-color: #fee2e2; color: #b91c1c; text-align: center;">DEDUCTIONS & NET SUMMARY</th>
                     </tr>
                     <tr>
@@ -1221,7 +1233,7 @@ if (isset($_GET['vw']) == 1) {
                         <td style="font-weight: bold; background-color: #f0fdf4;">Total Basic:</td>
                         <td class="num" style="font-weight: bold; background-color: #f0fdf4;">${sumTotalBasic}</td>
                         <td style="font-weight: bold; background-color: #f0fdf4;">Total HRA:</td>
-                        <td class="num" style="font-weight: bold; background-color: #f0fdf4;">${sumTotalHRA}</td>
+                        <td colspan="2" class="num" style="font-weight: bold; background-color: #f0fdf4;">${sumTotalHRA}</td>
                         <td style="font-weight: bold; background-color: #fef2f2;">EPF:</td>
                         <td class="num" style="font-weight: bold; background-color: #fef2f2;">${sumTotalEPF}</td>
                         <td style="font-weight: bold; background-color: #fef2f2;">ESIC:</td>
@@ -1236,6 +1248,7 @@ if (isset($_GET['vw']) == 1) {
                         <td class="num" style="font-weight: bold; background-color: #f0fdf4;">${sumTotalConv}</td>
                         <td style="font-weight: bold; background-color: #f0fdf4;">Total Allow.:</td>
                         <td class="num" style="font-weight: bold; background-color: #f0fdf4;">${sumTotalAllow}</td>
+                        <td class="num" style="font-weight: bold; background-color: #dcfce7; color: #0369a1;">Arr: ${sumTotalArrear}</td>
                         <td style="font-weight: bold; background-color: #fef2f2;">Advance:</td>
                         <td class="num" style="font-weight: bold; background-color: #fef2f2;">${sumTotalAdv}</td>
                         <td style="font-weight: bold; background-color: #fef2f2;">Other:</td>
@@ -1247,7 +1260,7 @@ if (isset($_GET['vw']) == 1) {
 
                 <br/>
 
-                <!-- Exact 14-Column Screen Grid Table -->
+                <!-- Exact 15-Column Screen Grid Table -->
                 <table border="1">
                     <thead>
                         <tr style="background-color: #0f766e; color: #ffffff; height: 32px;">
@@ -1259,6 +1272,7 @@ if (isset($_GET['vw']) == 1) {
                             <th style="width: 80px; text-align: right; background-color: #0f766e; color: #ffffff;">HRA</th>
                             <th style="width: 80px; text-align: right; background-color: #0f766e; color: #ffffff;">CONV.</th>
                             <th style="width: 80px; text-align: right; background-color: #0f766e; color: #ffffff;">ALLOW.</th>
+                            <th style="width: 85px; text-align: right; background-color: #0284c7; color: #ffffff;">ARR. AMOUNT</th>
                             <th style="width: 75px; text-align: right; background-color: #0f766e; color: #ffffff;">EPF</th>
                             <th style="width: 75px; text-align: right; background-color: #0f766e; color: #ffffff;">ESIC</th>
                             <th style="width: 75px; text-align: right; background-color: #0f766e; color: #ffffff;">ITAX</th>
@@ -1273,7 +1287,7 @@ if (isset($_GET['vw']) == 1) {
         $validRows.each(function () {
             var $tr = $(this);
             var $tds = $tr.find("td");
-            if ($tds.length < 14) return;
+            if ($tds.length < 15) return;
 
             rowCounter++;
 
@@ -1299,16 +1313,17 @@ if (isset($_GET['vw']) == 1) {
             var hra = parseFloat($tds.eq(5).text().replace(/[₹,]/g, "").trim()) || 0;
             var conv = parseFloat($tds.eq(6).text().replace(/[₹,]/g, "").trim()) || 0;
             var allow = parseFloat($tds.eq(7).text().replace(/[₹,]/g, "").trim()) || 0;
-            var epf = parseFloat($tds.eq(8).text().replace(/[₹,]/g, "").trim()) || 0;
-            var esic = parseFloat($tds.eq(9).text().replace(/[₹,]/g, "").trim()) || 0;
-            var itax = parseFloat($tds.eq(10).text().replace(/[₹,]/g, "").trim()) || 0;
+            var arrear = parseFloat($tds.eq(8).text().replace(/[₹,]/g, "").trim()) || 0;
+            var epf = parseFloat($tds.eq(9).text().replace(/[₹,]/g, "").trim()) || 0;
+            var esic = parseFloat($tds.eq(10).text().replace(/[₹,]/g, "").trim()) || 0;
+            var itax = parseFloat($tds.eq(11).text().replace(/[₹,]/g, "").trim()) || 0;
 
-            var advInput = $tds.eq(11).find("input");
-            var advVal = advInput.length ? advInput.val() : $tds.eq(11).text();
+            var advInput = $tds.eq(12).find("input");
+            var advVal = advInput.length ? advInput.val() : $tds.eq(12).text();
             var adv = parseFloat((advVal || "0").replace(/[₹,]/g, "").trim()) || 0;
 
-            var other = parseFloat($tds.eq(12).text().replace(/[₹,]/g, "").trim()) || 0;
-            var net = parseFloat($tds.eq(13).text().replace(/[₹,]/g, "").trim()) || 0;
+            var other = parseFloat($tds.eq(13).text().replace(/[₹,]/g, "").trim()) || 0;
+            var net = parseFloat($tds.eq(14).text().replace(/[₹,]/g, "").trim()) || 0;
 
             excelContent += `
                 <tr>
@@ -1320,6 +1335,7 @@ if (isset($_GET['vw']) == 1) {
                     <td class="num">${hra}</td>
                     <td class="num">${conv}</td>
                     <td class="num">${allow}</td>
+                    <td class="num" style="background-color: #f0fdf4; font-weight: bold; color: #0284c7;">${arrear}</td>
                     <td class="num">${epf}</td>
                     <td class="num">${esic}</td>
                     <td class="num">${itax}</td>
@@ -1329,7 +1345,7 @@ if (isset($_GET['vw']) == 1) {
                 </tr>`;
         });
 
-        // Exact 14-Column Footer Total Row
+        // Exact 15-Column Footer Total Row
         excelContent += `
                     </tbody>
                     <tfoot>
@@ -1341,6 +1357,7 @@ if (isset($_GET['vw']) == 1) {
                             <td class="num" style="font-weight: bold;">${footTotalHRA}</td>
                             <td class="num" style="font-weight: bold;">${footTotalConv}</td>
                             <td class="num" style="font-weight: bold;">${footTotalAllow}</td>
+                            <td class="num" style="font-weight: bold; color: #0284c7;">${footTotalArrear}</td>
                             <td class="num" style="font-weight: bold;">${footTotalEPF}</td>
                             <td class="num" style="font-weight: bold;">${footTotalESIC}</td>
                             <td class="num" style="font-weight: bold;">${footTotalITax}</td>

@@ -8,7 +8,7 @@
 error_reporting(E_ALL);
 ini_set('display_errors', 1);
 
-require('../../connection.php');
+require_once __DIR__ . '/../../connection.php';
 
 $db = (isset($krfconn) && $krfconn instanceof mysqli) ? $krfconn : $conn;
 
@@ -39,9 +39,10 @@ function isRsaCancelled($status) {
 // -------------------------------------------------------------------------
 // CORE UPDATE LOGIC
 // -------------------------------------------------------------------------
-function executeStatusUpdate($db, $psono, $productId, $targetStatus, $targetTable = 'all') {
+function executeStatusUpdate($db, $psono, $productId, $targetStatus, $targetTable = 'all', $expectedDeliveryDate = '') {
     $psono = trim($psono);
     $productId = trim($productId);
+    $expectedDeliveryDate = trim((string)$expectedDeliveryDate);
     $targetStatus = ucfirst(strtolower(trim($targetStatus))); // 'Cancel' or 'Active'
 
     if (empty($psono) || empty($productId)) {
@@ -61,69 +62,157 @@ function executeStatusUpdate($db, $psono, $productId, $targetStatus, $targetTabl
     $now = date('Y-m-d H:i:s');
     $userTag = 'Admin Cancel Auditor';
 
-    // 1. Update krf_provisional_sales_order_items
+    // 1. Update krf_provisional_sales_order_items (matched with psono, product_id, and expecteddeliverydate)
     if ($targetTable === 'all' || $targetTable === 'psoi') {
         if ($targetStatus === 'Cancel') {
-            $stmt = $db->prepare("UPDATE krf_provisional_sales_order_items 
-                SET status = 'Cancelled', 
-                    updatedat = ?, 
-                    updatedby = ?, 
-                    remark = CONCAT(COALESCE(remark, ''), ' [Cancelled via Auditor]') 
-                WHERE psono = ? AND CAST(product_id AS CHAR) = ?");
-            $stmt->bind_param("ssss", $curDate, $userTag, $psono, $productId);
+            if (!empty($expectedDeliveryDate)) {
+                $stmt = $db->prepare("UPDATE krf_provisional_sales_order_items 
+                    SET status = 'Cancelled', 
+                        updatedat = ?, 
+                        updatedby = ?, 
+                        remark = CONCAT(COALESCE(remark, ''), ' [Cancelled via Auditor]') 
+                    WHERE psono = ? AND CAST(product_id AS CHAR) = ? AND expecteddeliverydate = ?");
+                $stmt->bind_param("sssss", $curDate, $userTag, $psono, $productId, $expectedDeliveryDate);
+            } else {
+                $stmt = $db->prepare("UPDATE krf_provisional_sales_order_items 
+                    SET status = 'Cancelled', 
+                        updatedat = ?, 
+                        updatedby = ?, 
+                        remark = CONCAT(COALESCE(remark, ''), ' [Cancelled via Auditor]') 
+                    WHERE psono = ? AND CAST(product_id AS CHAR) = ?");
+                $stmt->bind_param("ssss", $curDate, $userTag, $psono, $productId);
+            }
             $stmt->execute();
             $updated['psoi'] = $stmt->affected_rows;
             $stmt->close();
         } else {
-            $stmt = $db->prepare("UPDATE krf_provisional_sales_order_items 
-                SET status = 'Confirmed', 
-                    updatedat = ?, 
-                    updatedby = ?, 
-                    remark = CONCAT(COALESCE(remark, ''), ' [Activated via Auditor]') 
-                WHERE psono = ? AND CAST(product_id AS CHAR) = ?");
-            $stmt->bind_param("ssss", $curDate, $userTag, $psono, $productId);
+            if (!empty($expectedDeliveryDate)) {
+                $stmt = $db->prepare("UPDATE krf_provisional_sales_order_items 
+                    SET status = 'Confirmed', 
+                        updatedat = ?, 
+                        updatedby = ?, 
+                        remark = CONCAT(COALESCE(remark, ''), ' [Activated via Auditor]') 
+                    WHERE psono = ? AND CAST(product_id AS CHAR) = ? AND expecteddeliverydate = ?");
+                $stmt->bind_param("sssss", $curDate, $userTag, $psono, $productId, $expectedDeliveryDate);
+            } else {
+                $stmt = $db->prepare("UPDATE krf_provisional_sales_order_items 
+                    SET status = 'Confirmed', 
+                        updatedat = ?, 
+                        updatedby = ?, 
+                        remark = CONCAT(COALESCE(remark, ''), ' [Activated via Auditor]') 
+                    WHERE psono = ? AND CAST(product_id AS CHAR) = ?");
+                $stmt->bind_param("ssss", $curDate, $userTag, $psono, $productId);
+            }
             $stmt->execute();
             $updated['psoi'] = $stmt->affected_rows;
             $stmt->close();
         }
     }
 
-    // 2. Update krf_sales_order_items
+    // 2. Update krf_sales_order_items (matched with psono, product_id, and deliverydate)
     if ($targetTable === 'all' || $targetTable === 'soi') {
         if ($targetStatus === 'Cancel') {
-            $stmt = $db->prepare("UPDATE krf_sales_order_items 
-                SET status = 'Cancelled', 
-                    updateamended = ?, 
-                    ammendedby = ?, 
-                    remark = CONCAT(COALESCE(remark, ''), ' [Cancelled via Auditor]') 
-                WHERE psono = ? AND CAST(product_id AS CHAR) = ?");
-            $stmt->bind_param("ssss", $now, $userTag, $psono, $productId);
+            if (!empty($expectedDeliveryDate)) {
+                $stmt = $db->prepare("UPDATE krf_sales_order_items 
+                    SET status = 'Cancelled', 
+                        updateamended = ?, 
+                        ammendedby = ?, 
+                        remark = CONCAT(COALESCE(remark, ''), ' [Cancelled via Auditor]') 
+                    WHERE psono = ? AND CAST(product_id AS CHAR) = ? AND deliverydate = ?");
+                $stmt->bind_param("sssss", $now, $userTag, $psono, $productId, $expectedDeliveryDate);
+            } else {
+                $stmt = $db->prepare("UPDATE krf_sales_order_items 
+                    SET status = 'Cancelled', 
+                        updateamended = ?, 
+                        ammendedby = ?, 
+                        remark = CONCAT(COALESCE(remark, ''), ' [Cancelled via Auditor]') 
+                    WHERE psono = ? AND CAST(product_id AS CHAR) = ?");
+                $stmt->bind_param("ssss", $now, $userTag, $psono, $productId);
+            }
             $stmt->execute();
             $updated['soi'] = $stmt->affected_rows;
             $stmt->close();
         } else {
-            $stmt = $db->prepare("UPDATE krf_sales_order_items 
-                SET status = 'Confirmed', 
-                    updateamended = ?, 
-                    ammendedby = ?, 
-                    remark = CONCAT(COALESCE(remark, ''), ' [Activated via Auditor]') 
-                WHERE psono = ? AND CAST(product_id AS CHAR) = ?");
-            $stmt->bind_param("ssss", $now, $userTag, $psono, $productId);
+            if (!empty($expectedDeliveryDate)) {
+                $stmt = $db->prepare("UPDATE krf_sales_order_items 
+                    SET status = 'Confirmed', 
+                        updateamended = ?, 
+                        ammendedby = ?, 
+                        remark = CONCAT(COALESCE(remark, ''), ' [Activated via Auditor]') 
+                    WHERE psono = ? AND CAST(product_id AS CHAR) = ? AND deliverydate = ?");
+                $stmt->bind_param("sssss", $now, $userTag, $psono, $productId, $expectedDeliveryDate);
+            } else {
+                $stmt = $db->prepare("UPDATE krf_sales_order_items 
+                    SET status = 'Confirmed', 
+                        updateamended = ?, 
+                        ammendedby = ?, 
+                        remark = CONCAT(COALESCE(remark, ''), ' [Activated via Auditor]') 
+                    WHERE psono = ? AND CAST(product_id AS CHAR) = ?");
+                $stmt->bind_param("ssss", $now, $userTag, $psono, $productId);
+            }
             $stmt->execute();
             $updated['soi'] = $stmt->affected_rows;
             $stmt->close();
+        }
+    }
+
+    // Collect linked stock orders specifically for this delivery date & item
+    $stockOrders = [];
+    $psoiDateClause = !empty($expectedDeliveryDate) ? " AND expecteddeliverydate = '" . $db->real_escape_string($expectedDeliveryDate) . "'" : "";
+    $soRes = $db->query("SELECT DISTINCT stockorder_no FROM krf_provisional_sales_order_items 
+                         WHERE psono = '" . $db->real_escape_string($psono) . "' 
+                         AND CAST(product_id AS CHAR) = '" . $db->real_escape_string($productId) . "' 
+                         $psoiDateClause
+                         AND stockorder_no IS NOT NULL AND stockorder_no != ''");
+    if ($soRes) {
+        while ($r = $soRes->fetch_assoc()) {
+            $val = "'" . $db->real_escape_string($r['stockorder_no']) . "'";
+            if (!in_array($val, $stockOrders)) {
+                $stockOrders[] = $val;
+            }
+        }
+    }
+    if (!empty($expectedDeliveryDate)) {
+        $soiRes = $db->query("SELECT DISTINCT stockorder_no FROM krf_sales_order_items 
+                              WHERE psono = '" . $db->real_escape_string($psono) . "' 
+                              AND CAST(product_id AS CHAR) = '" . $db->real_escape_string($productId) . "' 
+                              AND deliverydate = '" . $db->real_escape_string($expectedDeliveryDate) . "' 
+                              AND stockorder_no IS NOT NULL AND stockorder_no != ''");
+        if ($soiRes) {
+            while ($r = $soiRes->fetch_assoc()) {
+                $val = "'" . $db->real_escape_string($r['stockorder_no']) . "'";
+                if (!in_array($val, $stockOrders)) {
+                    $stockOrders[] = $val;
+                }
+            }
+        }
+        $psoRes = $db->query("SELECT DISTINCT stockorder_no FROM krf_production_stockorder 
+                              WHERE psono = '" . $db->real_escape_string($psono) . "' 
+                              AND CAST(productid AS CHAR) = '" . $db->real_escape_string($productId) . "' 
+                              AND expected_delivery_date = '" . $db->real_escape_string($expectedDeliveryDate) . "' 
+                              AND stockorder_no IS NOT NULL AND stockorder_no != ''");
+        if ($psoRes) {
+            while ($r = $psoRes->fetch_assoc()) {
+                $val = "'" . $db->real_escape_string($r['stockorder_no']) . "'";
+                if (!in_array($val, $stockOrders)) {
+                    $stockOrders[] = $val;
+                }
+            }
         }
     }
 
     // 3. Update krf_productionorder_consumed
     if ($targetTable === 'all' || $targetTable === 'poc') {
+        $pocStockFilter = !empty($stockOrders) ? " AND (stockorderno IN (" . implode(',', $stockOrders) . ") OR original_stockorder_no IN (" . implode(',', $stockOrders) . ") OR allocated_stockorderno IN (" . implode(',', $stockOrders) . "))" : "";
+
         if ($targetStatus === 'Cancel') {
             $stmt = $db->prepare("UPDATE krf_productionorder_consumed 
                 SET status = 'Cancelled', 
                     confirmstatus = 'cancelled', 
                     updated_at = ?, 
                     remark = CONCAT(COALESCE(remark, ''), ' [Cancelled via Auditor]') 
-                WHERE psono = ? AND (CAST(product_id AS CHAR) = ? OR (? = 'BOX_PACKING' AND (product_id = 0 OR stockorderno = 'BOX_PACKING')))");
+                WHERE psono = ? AND (CAST(product_id AS CHAR) = ? OR (? = 'BOX_PACKING' AND (product_id = 0 OR stockorderno = 'BOX_PACKING')))
+                $pocStockFilter");
             $stmt->bind_param("ssss", $now, $psono, $productId, $productId);
             $stmt->execute();
             $updated['poc'] = $stmt->affected_rows;
@@ -134,7 +223,8 @@ function executeStatusUpdate($db, $psono, $productId, $targetStatus, $targetTabl
                     confirmstatus = 'Confirmed', 
                     updated_at = ?, 
                     remark = CONCAT(COALESCE(remark, ''), ' [Activated via Auditor]') 
-                WHERE psono = ? AND (CAST(product_id AS CHAR) = ? OR (? = 'BOX_PACKING' AND (product_id = 0 OR stockorderno = 'BOX_PACKING')))");
+                WHERE psono = ? AND (CAST(product_id AS CHAR) = ? OR (? = 'BOX_PACKING' AND (product_id = 0 OR stockorderno = 'BOX_PACKING')))
+                $pocStockFilter");
             $stmt->bind_param("ssss", $now, $psono, $productId, $productId);
             $stmt->execute();
             $updated['poc'] = $stmt->affected_rows;
@@ -144,26 +234,18 @@ function executeStatusUpdate($db, $psono, $productId, $targetStatus, $targetTabl
 
     // 4. Update krf_readystock_allocation
     if ($targetTable === 'all' || $targetTable === 'rsa') {
-        // Collect linked stock orders for this item
-        $stockOrders = [];
-        $soRes = $db->query("SELECT DISTINCT stockorder_no FROM krf_provisional_sales_order_items 
-                             WHERE psono = '" . $db->real_escape_string($psono) . "' 
-                             AND CAST(product_id AS CHAR) = '" . $db->real_escape_string($productId) . "' 
-                             AND stockorder_no IS NOT NULL AND stockorder_no != ''");
-        if ($soRes) {
-            while ($r = $soRes->fetch_assoc()) {
-                $stockOrders[] = "'" . $db->real_escape_string($r['stockorder_no']) . "'";
-            }
+        if (!empty($stockOrders)) {
+            $rsaWhere = "(psono = '" . $db->real_escape_string($psono) . "' OR stockorder_no IN (" . implode(',', $stockOrders) . ") OR allocate_stockorder_no IN (" . implode(',', $stockOrders) . ")) AND CAST(productid AS CHAR) = '" . $db->real_escape_string($productId) . "'";
+        } else {
+            $rsaWhere = "psono = '" . $db->real_escape_string($psono) . "' AND CAST(productid AS CHAR) = '" . $db->real_escape_string($productId) . "'";
         }
-        $soClause = !empty($stockOrders) ? " OR stockorder_no IN (" . implode(',', $stockOrders) . ") OR allocate_stockorder_no IN (" . implode(',', $stockOrders) . ")" : "";
 
         if ($targetStatus === 'Cancel') {
             $rsaSql = "UPDATE krf_readystock_allocation 
                        SET status = 'cancel', 
                            updated_at = '" . $now . "', 
                            updated_by = '" . $db->real_escape_string($userTag) . "' 
-                       WHERE (psono = '" . $db->real_escape_string($psono) . "' $soClause) 
-                       AND CAST(productid AS CHAR) = '" . $db->real_escape_string($productId) . "'";
+                       WHERE $rsaWhere AND status != 'cancel'";
             if ($db->query($rsaSql)) {
                 $updated['rsa'] = $db->affected_rows;
             }
@@ -172,8 +254,7 @@ function executeStatusUpdate($db, $psono, $productId, $targetStatus, $targetTabl
                        SET status = 'allocated', 
                            updated_at = '" . $now . "', 
                            updated_by = '" . $db->real_escape_string($userTag) . "' 
-                       WHERE (psono = '" . $db->real_escape_string($psono) . "' $soClause) 
-                       AND CAST(productid AS CHAR) = '" . $db->real_escape_string($productId) . "'";
+                       WHERE $rsaWhere AND status = 'cancel'";
             if ($db->query($rsaSql)) {
                 $updated['rsa'] = $db->affected_rows;
             }
@@ -216,32 +297,40 @@ function executeStatusUpdate($db, $psono, $productId, $targetStatus, $targetTabl
     if (!$isTrader) {
         // 5. Update krf_polyhouse_sowingschedule (if exists productid with psono)
         if ($targetTable === 'all' || $targetTable === 'sow') {
+            $sowClause = !empty($stockOrders) ? " AND stockorder_no IN (" . implode(',', $stockOrders) . ")" : "";
             if ($targetStatus === 'Cancel') {
-                $stockOrders = [];
-                $soRes = $db->query("SELECT DISTINCT stockorder_no FROM krf_provisional_sales_order_items 
-                                     WHERE psono = '" . $db->real_escape_string($psono) . "' 
-                                     AND CAST(product_id AS CHAR) = '" . $db->real_escape_string($productId) . "' 
-                                     AND stockorder_no IS NOT NULL AND stockorder_no != ''");
-                if ($soRes) {
-                    while ($r = $soRes->fetch_assoc()) {
-                        $stockOrders[] = "'" . $db->real_escape_string($r['stockorder_no']) . "'";
-                    }
-                }
-                $soClause = !empty($stockOrders) ? " OR stockorder_no IN (" . implode(',', $stockOrders) . ")" : "";
-
                 $db->query("UPDATE krf_polyhouse_sowingschedule 
                             SET status = 'removed', 
                                 remarks = CONCAT(COALESCE(remarks, ''), ' [Cancelled via Auditor]'), 
                                 updated_by = '" . $db->real_escape_string($userTag) . "', 
                                 updated_at = '" . $now . "' 
-                            WHERE (psono = '" . $db->real_escape_string($psono) . "' $soClause) 
+                            WHERE psono = '" . $db->real_escape_string($psono) . "' $sowClause 
                             AND (CAST(productid AS CHAR) = '" . $db->real_escape_string($productId) . "' OR productid IS NULL OR productid = '' OR productid = '0')");
+                $updated['sow'] = $db->affected_rows;
+            } else {
+                $db->query("UPDATE krf_polyhouse_sowingschedule 
+                            SET status = 'pending', 
+                                remarks = CONCAT(COALESCE(remarks, ''), ' [Activated via Auditor]'), 
+                                updated_by = '" . $db->real_escape_string($userTag) . "', 
+                                updated_at = '" . $now . "' 
+                            WHERE psono = '" . $db->real_escape_string($psono) . "' $sowClause 
+                            AND (CAST(productid AS CHAR) = '" . $db->real_escape_string($productId) . "' OR productid IS NULL OR productid = '' OR productid = '0')
+                            AND status = 'removed'");
                 $updated['sow'] = $db->affected_rows;
             }
         }
 
-        // 6. Update krf_production_stockorder (if exists productid with psono)
+        // 6. Update krf_production_stockorder (if exists productid with psono and expected_delivery_date)
         if ($targetTable === 'all' || $targetTable === 'stockorder') {
+            $soDateClause = "";
+            if (!empty($stockOrders) && !empty($expectedDeliveryDate)) {
+                $soDateClause = " AND (expected_delivery_date = '" . $db->real_escape_string($expectedDeliveryDate) . "' OR stockorder_no IN (" . implode(',', $stockOrders) . "))";
+            } else if (!empty($expectedDeliveryDate)) {
+                $soDateClause = " AND expected_delivery_date = '" . $db->real_escape_string($expectedDeliveryDate) . "'";
+            } else if (!empty($stockOrders)) {
+                $soDateClause = " AND stockorder_no IN (" . implode(',', $stockOrders) . ")";
+            }
+
             if ($targetStatus === 'Cancel') {
                 $db->query("UPDATE krf_production_stockorder 
                             SET status = 'Cancelled', 
@@ -251,8 +340,22 @@ function executeStatusUpdate($db, $psono, $productId, $targetStatus, $targetTabl
                                 editedon = '" . $curDate . "', 
                                 updated_at = '" . $now . "' 
                             WHERE psono = '" . $db->real_escape_string($psono) . "' 
+                            $soDateClause
                             AND (CAST(productid AS CHAR) = '" . $db->real_escape_string($productId) . "' OR productid IS NULL OR productid = '' OR productid = '0') 
                             AND status != 'Cancelled'");
+                $updated['stockorder'] = $db->affected_rows;
+            } else {
+                $db->query("UPDATE krf_production_stockorder 
+                            SET status = 'Confirmed', 
+                                workingstatus = 'Confirmed', 
+                                editedremark = CONCAT(COALESCE(editedremark, ''), ' [Activated via Auditor]'), 
+                                editedby = '" . $db->real_escape_string($userTag) . "', 
+                                editedon = '" . $curDate . "', 
+                                updated_at = '" . $now . "' 
+                            WHERE psono = '" . $db->real_escape_string($psono) . "' 
+                            $soDateClause
+                            AND (CAST(productid AS CHAR) = '" . $db->real_escape_string($productId) . "' OR productid IS NULL OR productid = '' OR productid = '0') 
+                            AND status = 'Cancelled'");
                 $updated['stockorder'] = $db->affected_rows;
             }
         }
@@ -285,9 +388,10 @@ function executeStatusUpdate($db, $psono, $productId, $targetStatus, $targetTabl
         $updated['parent_so'] = $db->affected_rows;
     }
 
+    $dateMsg = !empty($expectedDeliveryDate) ? " (Delivery: {$expectedDeliveryDate})" : "";
     return [
         'success' => true,
-        'message' => "Order {$psono} Product #{$productId} status updated to {$targetStatus}!",
+        'message' => "Order {$psono} Product #{$productId}{$dateMsg} status updated to {$targetStatus}!",
         'updated' => $updated
     ];
 }
@@ -384,11 +488,15 @@ function getOrCreateSalesOrder($db, $psono, $targetStatus = 'Confirmed') {
     return $sono;
 }
 
-function insertMissingSalesOrderItem($db, $psoi_id, $psono = '', $productId = '', $statusOverride = '') {
+function insertMissingSalesOrderItem($db, $psoi_id, $psono = '', $productId = '', $statusOverride = '', $expectedDeliveryDate = '') {
+    $expectedDeliveryDate = trim((string)$expectedDeliveryDate);
     // 1. Fetch provisional item
     if (!empty($psoi_id)) {
         $stmt = $db->prepare("SELECT * FROM krf_provisional_sales_order_items WHERE id = ? LIMIT 1");
         $stmt->bind_param("i", $psoi_id);
+    } else if (!empty($expectedDeliveryDate)) {
+        $stmt = $db->prepare("SELECT * FROM krf_provisional_sales_order_items WHERE psono = ? AND CAST(product_id AS CHAR) = ? AND expecteddeliverydate = ? LIMIT 1");
+        $stmt->bind_param("sss", $psono, $productId, $expectedDeliveryDate);
     } else {
         $stmt = $db->prepare("SELECT * FROM krf_provisional_sales_order_items WHERE psono = ? AND CAST(product_id AS CHAR) = ? LIMIT 1");
         $stmt->bind_param("ss", $psono, $productId);
@@ -404,15 +512,22 @@ function insertMissingSalesOrderItem($db, $psoi_id, $psono = '', $productId = ''
 
     $psono = trim((string)$psoi['psono']);
     $productId = trim((string)$psoi['product_id']);
+    $itemDeliveryDate = !empty($psoi['expecteddeliverydate']) ? trim((string)$psoi['expecteddeliverydate']) : $expectedDeliveryDate;
 
-    // Check if item already exists in krf_sales_order_items
-    $chk = $db->prepare("SELECT id FROM krf_sales_order_items WHERE psono = ? AND CAST(product_id AS CHAR) = ? LIMIT 1");
-    $chk->bind_param("ss", $psono, $productId);
+    // Check if item already exists in krf_sales_order_items (matched with psono, product_id, and deliverydate)
+    if (!empty($itemDeliveryDate)) {
+        $chk = $db->prepare("SELECT id FROM krf_sales_order_items WHERE psono = ? AND CAST(product_id AS CHAR) = ? AND deliverydate = ? LIMIT 1");
+        $chk->bind_param("sss", $psono, $productId, $itemDeliveryDate);
+    } else {
+        $chk = $db->prepare("SELECT id FROM krf_sales_order_items WHERE psono = ? AND CAST(product_id AS CHAR) = ? LIMIT 1");
+        $chk->bind_param("ss", $psono, $productId);
+    }
     $chk->execute();
     $chkRes = $chk->get_result();
     if ($chkRes && $chkRes->num_rows > 0) {
         $chk->close();
-        return ['success' => false, 'message' => "Sales item already exists for {$psono} Product #{$productId}."];
+        $dateInfo = !empty($itemDeliveryDate) ? " on {$itemDeliveryDate}" : "";
+        return ['success' => false, 'message' => "Sales item already exists for {$psono} Product #{$productId}{$dateInfo}."];
     }
     $chk->close();
 
@@ -449,7 +564,7 @@ function insertMissingSalesOrderItem($db, $psoi_id, $psono = '', $productId = ''
         'freight_charges' => floatval($psoi['freight_charges'] ?? 0),
         'amount' => floatval($psoi['amount'] ?? 0),
         'roundoffamount' => floatval($psoi['roundoffamount'] ?? 0),
-        'deliverydate' => !empty($psoi['expecteddeliverydate']) ? $psoi['expecteddeliverydate'] : date('Y-m-d'),
+        'deliverydate' => !empty($itemDeliveryDate) ? $itemDeliveryDate : date('Y-m-d'),
         'created_by' => (string)($psoi['created_by'] ?? 'Admin Audit'),
         'status' => $targetStatus,
         'stockorder_no' => (string)($psoi['stockorder_no'] ?? ''),
@@ -478,9 +593,10 @@ function insertMissingSalesOrderItem($db, $psoi_id, $psono = '', $productId = ''
         $totalAmount = floatval($totRow['tot'] ?? 0);
         $db->query("UPDATE krf_sales_order SET total_amount = $totalAmount, grand_total = $totalAmount, updated_at = NOW() WHERE sono = '" . $db->real_escape_string($sono) . "'");
 
+        $dateInfo = !empty($itemDeliveryDate) ? " (Delivery: {$itemDeliveryDate})" : "";
         return [
             'success' => true,
-            'message' => "Inserted into Sales Items for {$psono} Product #{$productId} with status '{$targetStatus}' (SO: {$sono})!",
+            'message' => "Inserted into Sales Items for {$psono} Product #{$productId}{$dateInfo} with status '{$targetStatus}' (SO: {$sono})!",
             'new_soi_id' => $newId,
             'sono' => $sono,
             'status' => $targetStatus
@@ -495,11 +611,15 @@ function insertMissingSalesOrderItem($db, $psoi_id, $psono = '', $productId = ''
 // -------------------------------------------------------------------------
 // INSERT MISSING PRODUCTION ORDER CONSUMED (POC) AS PER PROVISIONAL ITEMS
 // -------------------------------------------------------------------------
-function insertMissingProductionOrderConsumed($db, $psoi_id, $psono = '', $productId = '', $statusOverride = '') {
+function insertMissingProductionOrderConsumed($db, $psoi_id, $psono = '', $productId = '', $statusOverride = '', $expectedDeliveryDate = '') {
+    $expectedDeliveryDate = trim((string)$expectedDeliveryDate);
     // 1. Fetch provisional item
     if (!empty($psoi_id)) {
         $stmt = $db->prepare("SELECT * FROM krf_provisional_sales_order_items WHERE id = ? LIMIT 1");
         $stmt->bind_param("i", $psoi_id);
+    } else if (!empty($expectedDeliveryDate)) {
+        $stmt = $db->prepare("SELECT * FROM krf_provisional_sales_order_items WHERE psono = ? AND CAST(product_id AS CHAR) = ? AND expecteddeliverydate = ? LIMIT 1");
+        $stmt->bind_param("sss", $psono, $productId, $expectedDeliveryDate);
     } else {
         $stmt = $db->prepare("SELECT * FROM krf_provisional_sales_order_items WHERE psono = ? AND CAST(product_id AS CHAR) = ? LIMIT 1");
         $stmt->bind_param("ss", $psono, $productId);
@@ -516,11 +636,18 @@ function insertMissingProductionOrderConsumed($db, $psoi_id, $psono = '', $produ
     $psono = trim((string)$psoi['psono']);
     $productId = trim((string)$psoi['product_id']);
     $isBoxPacking = ($productId === 'BOX_PACKING' || stripos($psoi['product_name'] ?? '', 'Box Packing') !== false);
+    $stockorderno = (string)($psoi['stockorder_no'] ?? '');
+    if ($isBoxPacking && empty($stockorderno)) {
+        $stockorderno = 'BOX_PACKING';
+    }
 
     // Check if item already exists in krf_productionorder_consumed
     if ($isBoxPacking) {
         $chk = $db->prepare("SELECT id FROM krf_productionorder_consumed WHERE psono = ? AND (CAST(product_id AS CHAR) = ? OR product_id = 0 OR stockorderno = 'BOX_PACKING') LIMIT 1");
         $chk->bind_param("ss", $psono, $productId);
+    } else if (!empty($stockorderno)) {
+        $chk = $db->prepare("SELECT id FROM krf_productionorder_consumed WHERE psono = ? AND CAST(product_id AS CHAR) = ? AND (stockorderno = ? OR original_stockorder_no = ? OR allocated_stockorderno = ?) LIMIT 1");
+        $chk->bind_param("sssss", $psono, $productId, $stockorderno, $stockorderno, $stockorderno);
     } else {
         $chk = $db->prepare("SELECT id FROM krf_productionorder_consumed WHERE psono = ? AND CAST(product_id AS CHAR) = ? LIMIT 1");
         $chk->bind_param("ss", $psono, $productId);
@@ -529,7 +656,8 @@ function insertMissingProductionOrderConsumed($db, $psoi_id, $psono = '', $produ
     $chkRes = $chk->get_result();
     if ($chkRes && $chkRes->num_rows > 0) {
         $chk->close();
-        return ['success' => false, 'message' => "Consumed stock entry already exists for {$psono} Product #{$productId}."];
+        $stkInfo = !empty($stockorderno) ? " [Stock Order: {$stockorderno}]" : "";
+        return ['success' => false, 'message' => "Consumed stock entry already exists for {$psono} Product #{$productId}{$stkInfo}."];
     }
     $chk->close();
 
@@ -556,10 +684,6 @@ function insertMissingProductionOrderConsumed($db, $psoi_id, $psono = '', $produ
         }
     }
 
-    $stockorderno = (string)($psoi['stockorder_no'] ?? '');
-    if ($isBoxPacking && empty($stockorderno)) {
-        $stockorderno = 'BOX_PACKING';
-    }
     $intProductId = intval($psoi['product_id'] ?? 0);
     $product_name = (string)($psoi['product_name'] ?? '');
     $consumed_qty = floatval($psoi['quantity'] ?? 0);
@@ -631,10 +755,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['action'])) {
     if ($action === 'update_single') {
         $psono = $_POST['psono'] ?? '';
         $productId = $_POST['product_id'] ?? '';
+        $expectedDeliveryDate = $_POST['expecteddeliverydate'] ?? ($_POST['deliverydate'] ?? '');
         $targetStatus = $_POST['target_status'] ?? 'Cancel'; // 'Cancel' or 'Active'
         $targetTable = $_POST['target_table'] ?? 'all';     // 'all', 'psoi', 'soi', 'poc', 'rsa'
 
-        $res = executeStatusUpdate($db, $psono, $productId, $targetStatus, $targetTable);
+        $res = executeStatusUpdate($db, $psono, $productId, $targetStatus, $targetTable, $expectedDeliveryDate);
         echo json_encode($res);
         exit;
     }
@@ -655,8 +780,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['action'])) {
         foreach ($items as $it) {
             $p = $it['psono'] ?? '';
             $pid = $it['product_id'] ?? '';
+            $date = $it['expecteddeliverydate'] ?? ($it['deliverydate'] ?? '');
             $tbl = $it['target_table'] ?? 'all';
-            $r = executeStatusUpdate($db, $p, $pid, $targetStatus, $tbl);
+            $r = executeStatusUpdate($db, $p, $pid, $targetStatus, $tbl, $date);
             if (!empty($r['success'])) {
                 $totalSuccess++;
             } else {
@@ -688,7 +814,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['action'])) {
         foreach ($items as $it) {
             $p = $it['psono'] ?? '';
             $pid = $it['product_id'] ?? '';
-            $r = executeStatusUpdate($db, $p, $pid, $targetStatus, 'all');
+            $date = $it['expecteddeliverydate'] ?? ($it['deliverydate'] ?? '');
+            $r = executeStatusUpdate($db, $p, $pid, $targetStatus, 'all', $date);
             if (!empty($r['success'])) {
                 $successCount++;
             }
@@ -707,9 +834,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['action'])) {
         $psoi_id = intval($_POST['psoi_id'] ?? 0);
         $psono = $_POST['psono'] ?? '';
         $productId = $_POST['product_id'] ?? '';
+        $expectedDeliveryDate = $_POST['expecteddeliverydate'] ?? ($_POST['deliverydate'] ?? '');
         $targetStatus = $_POST['target_status'] ?? ''; // if empty, auto-detects from PSOI
 
-        $res = insertMissingSalesOrderItem($db, $psoi_id, $psono, $productId, $targetStatus);
+        $res = insertMissingSalesOrderItem($db, $psoi_id, $psono, $productId, $targetStatus, $expectedDeliveryDate);
         echo json_encode($res);
         exit;
     }
@@ -730,9 +858,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['action'])) {
             $psoi_id = intval($it['psoi_id'] ?? 0);
             $psono = $it['psono'] ?? '';
             $productId = $it['product_id'] ?? '';
+            $date = $it['expecteddeliverydate'] ?? ($it['deliverydate'] ?? '');
             $statusOverride = $it['target_status'] ?? '';
 
-            $r = insertMissingSalesOrderItem($db, $psoi_id, $psono, $productId, $statusOverride);
+            $r = insertMissingSalesOrderItem($db, $psoi_id, $psono, $productId, $statusOverride, $date);
             if (!empty($r['success'])) {
                 $totalSuccess++;
             } else {
@@ -754,9 +883,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['action'])) {
         $psoi_id = intval($_POST['psoi_id'] ?? 0);
         $psono = $_POST['psono'] ?? '';
         $productId = $_POST['product_id'] ?? '';
+        $expectedDeliveryDate = $_POST['expecteddeliverydate'] ?? ($_POST['deliverydate'] ?? '');
         $targetStatus = $_POST['target_status'] ?? '';
 
-        $res = insertMissingProductionOrderConsumed($db, $psoi_id, $psono, $productId, $targetStatus);
+        $res = insertMissingProductionOrderConsumed($db, $psoi_id, $psono, $productId, $targetStatus, $expectedDeliveryDate);
         echo json_encode($res);
         exit;
     }
@@ -777,9 +907,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['action'])) {
             $psoi_id = intval($it['psoi_id'] ?? 0);
             $psono = $it['psono'] ?? '';
             $productId = $it['product_id'] ?? '';
+            $date = $it['expecteddeliverydate'] ?? ($it['deliverydate'] ?? '');
             $statusOverride = $it['target_status'] ?? '';
 
-            $r = insertMissingProductionOrderConsumed($db, $psoi_id, $psono, $productId, $statusOverride);
+            $r = insertMissingProductionOrderConsumed($db, $psoi_id, $psono, $productId, $statusOverride, $date);
             if (!empty($r['success'])) {
                 $totalSuccess++;
             } else {
@@ -837,7 +968,8 @@ if ($soClRes) {
 // 2. Fetch all PSO Items (Source of Truth)
 $psoiList = [];
 $psoiKeys = [];
-$res = $db->query("SELECT id, psono, stockorder_no, product_id, product_name, quantity, status, tedit, remark, updatedat, updatedby 
+$psoiProductCount = [];
+$res = $db->query("SELECT id, psono, stockorder_no, product_id, product_name, quantity, expecteddeliverydate, status, tedit, remark, updatedat, updatedby 
                    FROM krf_provisional_sales_order_items 
                    WHERE psono IS NOT NULL AND psono != '' 
                    ORDER BY id DESC");
@@ -846,23 +978,35 @@ if ($res) {
         $psoiList[] = $r;
         $k = trim($r['psono']) . '___' . trim((string)$r['product_id']);
         $psoiKeys[$k] = true;
+        $psoiProductCount[$k] = ($psoiProductCount[$k] ?? 0) + 1;
     }
 }
 
 // 3. Fetch all SOI Items
+$soiByPsoProdDate = [];
 $soiByPsoProd = [];
-$res = $db->query("SELECT id, sono, psono, stockorder_no, product_id, product_name, quantity, status, actionstatus, invoiceno, dispatchedqty, invoiceqty, remark 
+$soiByStockOrder = [];
+$res = $db->query("SELECT id, sono, psono, stockorder_no, product_id, product_name, quantity, deliverydate, status, actionstatus, invoiceno, dispatchedqty, invoiceqty, remark 
                    FROM krf_sales_order_items 
                    WHERE psono IS NOT NULL AND psono != ''");
 if ($res) {
     while ($r = $res->fetch_assoc()) {
-        $k = trim($r['psono']) . '___' . trim((string)$r['product_id']);
-        $soiByPsoProd[$k][] = $r;
+        $psonoTrim = trim($r['psono']);
+        $pidTrim = trim((string)$r['product_id']);
+        $delDate = trim((string)($r['deliverydate'] ?? ''));
+        $kDate = $psonoTrim . '___' . $pidTrim . '___' . $delDate;
+        $kProd = $psonoTrim . '___' . $pidTrim;
+        $soiByPsoProdDate[$kDate][] = $r;
+        $soiByPsoProd[$kProd][] = $r;
+        if (!empty($r['stockorder_no'])) {
+            $soiByStockOrder[trim($r['stockorder_no'])][] = $r;
+        }
     }
 }
 
 // 4. Fetch all POC Items
 $pocByPsoProd = [];
+$pocByStockOrder = [];
 $res = $db->query("SELECT id, sono, psono, stockorderno, original_stockorder_no, allocated_stockorderno, product_id, product_name, consumed_qty, dispatchedqty, status, confirmstatus, remark 
                    FROM krf_productionorder_consumed 
                    WHERE psono IS NOT NULL AND psono != ''");
@@ -873,8 +1017,15 @@ if ($res) {
         $k = $psonoTrim . '___' . $pidTrim;
         $pocByPsoProd[$k][] = $r;
 
+        $stk = trim((string)($r['stockorderno'] ?? ''));
+        $origStk = trim((string)($r['original_stockorder_no'] ?? ''));
+        $allocStk = trim((string)($r['allocated_stockorderno'] ?? ''));
+        if (!empty($stk)) $pocByStockOrder[$stk][] = $r;
+        if (!empty($origStk) && $origStk !== $stk) $pocByStockOrder[$origStk][] = $r;
+        if (!empty($allocStk) && $allocStk !== $stk && $allocStk !== $origStk) $pocByStockOrder[$allocStk][] = $r;
+
         // Smart alias for Box Packing / non-plant packing charges
-        if ($pidTrim === '0' || $r['stockorderno'] === 'BOX_PACKING' || stripos($r['product_name'] ?? '', 'Box Packing') !== false) {
+        if ($pidTrim === '0' || $stk === 'BOX_PACKING' || stripos($r['product_name'] ?? '', 'Box Packing') !== false) {
             $pocByPsoProd[$psonoTrim . '___BOX_PACKING'][] = $r;
         }
     }
@@ -900,6 +1051,16 @@ if ($res) {
     }
 }
 
+// 6. Fetch production stock orders for expected_delivery_date mapping
+$stockOrderByPsoProdDate = [];
+$soDatesRes = $db->query("SELECT psono, productid, stockorder_no, expected_delivery_date FROM krf_production_stockorder WHERE psono IS NOT NULL AND psono != '' AND stockorder_no IS NOT NULL AND stockorder_no != ''");
+if ($soDatesRes) {
+    while ($r = $soDatesRes->fetch_assoc()) {
+        $k = trim($r['psono']) . '___' . trim((string)$r['productid']) . '___' . trim((string)$r['expected_delivery_date']);
+        $stockOrderByPsoProdDate[$k][] = trim($r['stockorder_no']);
+    }
+}
+
 // -------------------------------------------------------------------------
 // COMPILE AUDIT DATA & DETECT MISMATCHES
 // -------------------------------------------------------------------------
@@ -917,12 +1078,16 @@ $cntParentCancelChildActive = 0;
 
 $mismatchListForGlobalSync = [];
 $parentCancelMismatchList = [];
+$psoiCancelChildActiveList = [];
+$psoiActiveChildCancelList = [];
 
 foreach ($psoiList as $psoi) {
     $totalItems++;
     $psono = trim($psoi['psono']);
     $pid = trim((string)$psoi['product_id']);
-    $key = $psono . '___' . $pid;
+    $expectedDeliveryDate = trim((string)($psoi['expecteddeliverydate'] ?? ''));
+    $keyWithDate = $psono . '___' . $pid . '___' . $expectedDeliveryDate;
+    $keyProd = $psono . '___' . $pid;
 
     // Parent Order Status Check (Column "Order & Client")
     $parentStatus = $parentOrders[$psono]['status'] ?? 'Draft';
@@ -936,8 +1101,19 @@ foreach ($psoiList as $psoi) {
     $psoiCancel = isPsoiCancelled($psoi['status']);
     $psoiState = $psoiCancel ? 'Cancel' : 'Active';
 
-    // SOI Status
-    $soiList = $soiByPsoProd[$key] ?? [];
+    // SOI Status (Matched with psono, product_id, and expecteddeliverydate)
+    $soiList = $soiByPsoProdDate[$keyWithDate] ?? [];
+    if (empty($soiList) && !empty($psoi['stockorder_no']) && isset($soiByStockOrder[trim($psoi['stockorder_no'])])) {
+        foreach ($soiByStockOrder[trim($psoi['stockorder_no'])] as $sItem) {
+            if (trim($sItem['psono']) === $psono && strval($sItem['product_id']) === strval($pid)) {
+                $soiList[] = $sItem;
+            }
+        }
+    }
+    if (empty($soiList) && ($psoiProductCount[$keyProd] ?? 0) === 1) {
+        $soiList = $soiByPsoProd[$keyProd] ?? [];
+    }
+
     $isMissingSoi = empty($soiList);
     if ($isMissingSoi) {
         $cntMissingSoi++;
@@ -956,13 +1132,47 @@ foreach ($psoiList as $psoi) {
         $soiState = ($hasCancel && $hasActive) ? 'Mixed' : ($hasCancel ? 'Cancel' : 'Active');
     }
 
-    // POC Status
-    $pocList = $pocByPsoProd[$key] ?? [];
+    // POC Status (Matched specifically with this item's stock orders and delivery date)
+    $itemStockOrders = [];
+    if (!empty($psoi['stockorder_no'])) {
+        $itemStockOrders[] = trim($psoi['stockorder_no']);
+    }
+    if (!empty($soiList)) {
+        foreach ($soiList as $s) {
+            if (!empty($s['stockorder_no']) && !in_array(trim($s['stockorder_no']), $itemStockOrders)) {
+                $itemStockOrders[] = trim($s['stockorder_no']);
+            }
+        }
+    }
+    if (isset($stockOrderByPsoProdDate[$keyWithDate])) {
+        foreach ($stockOrderByPsoProdDate[$keyWithDate] as $stk) {
+            if (!in_array($stk, $itemStockOrders)) {
+                $itemStockOrders[] = $stk;
+            }
+        }
+    }
+
+    $pocList = [];
+    if (!empty($itemStockOrders)) {
+        foreach ($itemStockOrders as $stk) {
+            if (isset($pocByStockOrder[$stk])) {
+                foreach ($pocByStockOrder[$stk] as $pocItem) {
+                    if (trim($pocItem['psono']) === $psono && !in_array($pocItem['id'], array_column($pocList, 'id'))) {
+                        $pocList[] = $pocItem;
+                    }
+                }
+            }
+        }
+    }
+
     if (empty($pocList)) {
         if ($pid === 'BOX_PACKING' || stripos($psoi['product_name'] ?? '', 'Box Packing') !== false) {
             $pocList = $pocByPsoProd[$psono . '___BOX_PACKING'] ?? ($pocByPsoProd[$psono . '___0'] ?? []);
+        } else if (($psoiProductCount[$keyProd] ?? 0) === 1) {
+            $pocList = $pocByPsoProd[$keyProd] ?? [];
         }
     }
+
     $isMissingPoc = empty($pocList);
     if ($isMissingPoc) {
         $cntMissingPoc++;
@@ -982,14 +1192,22 @@ foreach ($psoiList as $psoi) {
     }
 
     // RSA Status
-    $rsaList = $rsaByPsoProd[$key] ?? [];
-    if (!empty($psoi['stockorder_no']) && isset($rsaByStockOrder[trim($psoi['stockorder_no'])])) {
-        foreach ($rsaByStockOrder[trim($psoi['stockorder_no'])] as $rsaItem) {
-            if (!in_array($rsaItem['id'], array_column($rsaList, 'id')) && (empty($rsaItem['productid']) || strval($rsaItem['productid']) === strval($pid))) {
-                $rsaList[] = $rsaItem;
+    $rsaList = [];
+    if (!empty($itemStockOrders)) {
+        foreach ($itemStockOrders as $stk) {
+            if (isset($rsaByStockOrder[$stk])) {
+                foreach ($rsaByStockOrder[$stk] as $rsaItem) {
+                    if (!in_array($rsaItem['id'], array_column($rsaList, 'id')) && (empty($rsaItem['productid']) || strval($rsaItem['productid']) === strval($pid))) {
+                        $rsaList[] = $rsaItem;
+                    }
+                }
             }
         }
     }
+    if (empty($rsaList) && ($psoiProductCount[$keyProd] ?? 0) === 1) {
+        $rsaList = $rsaByPsoProd[$keyProd] ?? [];
+    }
+
     $rsaState = 'N/A';
     if (!empty($rsaList)) {
         $hasCancel = false;
@@ -1020,7 +1238,8 @@ foreach ($psoiList as $psoi) {
         $cntParentCancelChildActive++;
         $parentCancelMismatchList[] = [
             'psono' => $psono,
-            'product_id' => $pid
+            'product_id' => $pid,
+            'expecteddeliverydate' => $expectedDeliveryDate
         ];
     }
 
@@ -1039,7 +1258,8 @@ foreach ($psoiList as $psoi) {
         $totalMismatches++;
         $mismatchListForGlobalSync[] = [
             'psono' => $psono,
-            'product_id' => $pid
+            'product_id' => $pid,
+            'expecteddeliverydate' => $expectedDeliveryDate
         ];
 
         if ($isParentCancelChildActive) {
@@ -1047,9 +1267,19 @@ foreach ($psoiList as $psoi) {
         } else if ($psoiState === 'Cancel') {
             $cntPsoiCancelChildActive++;
             $mismatchType = 'psoi_cancel_child_active';
+            $psoiCancelChildActiveList[] = [
+                'psono' => $psono,
+                'product_id' => $pid,
+                'expecteddeliverydate' => $expectedDeliveryDate
+            ];
         } else {
             $cntPsoiActiveChildCancel++;
             $mismatchType = 'psoi_active_child_cancel';
+            $psoiActiveChildCancelList[] = [
+                'psono' => $psono,
+                'product_id' => $pid,
+                'expecteddeliverydate' => $expectedDeliveryDate
+            ];
         }
     } else {
         if ($psoiState === 'Cancel') {
@@ -1064,6 +1294,7 @@ foreach ($psoiList as $psoi) {
     $auditItems[] = [
         'psono' => $psono,
         'product_id' => $pid,
+        'expecteddeliverydate' => $expectedDeliveryDate,
         'product_name' => $psoi['product_name'] ?? 'N/A',
         'stockorder_no' => $psoi['stockorder_no'] ?? '',
         'quantity' => $psoi['quantity'] ?? 0,
@@ -1666,6 +1897,12 @@ $elapsedTime = round(microtime(true) - $timeStart, 3);
             </div>
         </div>
         <div class="header-actions">
+            <button class="btn btn-sm" onclick="syncPsoiCancelledToChildren()" <?php echo empty($psoiCancelChildActiveList) ? 'disabled' : ''; ?> style="background: #ea580c; border: 1px solid #c2410c; color: #ffffff; font-weight: 700; box-shadow: 0 4px 14px rgba(234, 88, 12, 0.35);" title="Cancel other tables for items where Provisional Item is Cancelled (matching psono + product_id + expecteddeliverydate)">
+                <i class="fa-solid fa-ban"></i> Cancel Other Tables for Cancelled PSO Items (<?php echo $cntPsoiCancelChildActive; ?>)
+            </button>
+            <button class="btn btn-sm" onclick="syncPsoiActiveToChildren()" <?php echo empty($psoiActiveChildCancelList) ? 'disabled' : ''; ?> style="background: #0284c7; border: 1px solid #0369a1; color: #ffffff; font-weight: 700; box-shadow: 0 4px 14px rgba(2, 132, 199, 0.35);" title="Activate other tables for items where Provisional Item is Active (matching psono + product_id + expecteddeliverydate)">
+                <i class="fa-solid fa-check-double"></i> Activate Other Tables for Active PSO Items (<?php echo $cntPsoiActiveChildCancel; ?>)
+            </button>
             <button class="btn btn-danger btn-sm" onclick="syncParentCancelledMismatches()" <?php echo empty($parentCancelMismatchList) ? 'disabled' : ''; ?> style="background: #dc2626; border-color: #b91c1c; font-weight: 700; box-shadow: 0 4px 14px rgba(220, 38, 38, 0.4);">
                 <i class="fa-solid fa-triangle-exclamation"></i> Cancel Everywhere for Cancelled Orders (<?php echo $cntParentCancelChildActive; ?>)
             </button>
@@ -1890,6 +2127,8 @@ $elapsedTime = round(microtime(true) - $timeStart, 3);
 const rawData = <?php echo json_encode($auditItems, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
 const allMismatchesData = <?php echo json_encode($mismatchListForGlobalSync); ?>;
 const parentCancelMismatchesData = <?php echo json_encode($parentCancelMismatchList); ?>;
+const psoiCancelChildActiveData = <?php echo json_encode($psoiCancelChildActiveList); ?>;
+const psoiActiveChildCancelData = <?php echo json_encode($psoiActiveChildCancelList); ?>;
 
 let currentFilter = 'mismatch'; // Default to showing differences!
 let currentSearch = '';
@@ -1924,7 +2163,8 @@ function applyFilterAndSearch() {
             const matchPid = String(item.product_id).includes(q);
             const matchClient = (item.clientname || '').toLowerCase().includes(q);
             const matchStock = (item.stockorder_no || '').toLowerCase().includes(q);
-            if (!matchOrder && !matchProd && !matchPid && !matchClient && !matchStock) {
+            const matchDate = (item.expecteddeliverydate || '').toLowerCase().includes(q);
+            if (!matchOrder && !matchProd && !matchPid && !matchClient && !matchStock && !matchDate) {
                 return false;
             }
         }
@@ -1973,7 +2213,7 @@ function renderTable() {
 
     let html = '';
     for (const item of pageItems) {
-        const rowKey = `${item.psono}___${item.product_id}`;
+        const rowKey = `${item.psono}___${item.product_id}___${item.expecteddeliverydate || ''}`;
         const isChecked = selectedKeys.has(rowKey) ? 'checked' : '';
         const mismatchClass = item.is_mismatch ? 'row-mismatch' : '';
 
@@ -2004,7 +2244,7 @@ function renderTable() {
                     <span class="badge badge-na"><i class="fa-solid fa-minus"></i> No SOI</span>
                     <button class="btn btn-sm" style="background: ${btnBg}; border: 1px solid ${btnBorder}; color: ${btnColor}; padding: 3px 8px; font-size: 11px; border-radius: 6px; cursor: pointer; white-space: nowrap;"
                             title="Insert entry into krf_sales_order_items with status as per Provisional Items (${targetStatusText})"
-                            onclick="insertMissingSoi('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', '${escapeHtml(targetStatusText)}', ${item.psoi_id})">
+                            onclick="insertMissingSoi('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', '${escapeHtml(targetStatusText)}', ${item.psoi_id}, '${escapeHtml(item.expecteddeliverydate || '')}')">
                         <i class="fa-solid ${btnIcon} me-1"></i> Insert SOI (${escapeHtml(targetStatusText)})
                     </button>
                 </div>
@@ -2033,7 +2273,7 @@ function renderTable() {
                     <span class="badge badge-na"><i class="fa-solid fa-minus"></i> No POC</span>
                     <button class="btn btn-sm" style="background: ${btnBg}; border: 1px solid ${btnBorder}; color: ${btnColor}; padding: 3px 8px; font-size: 11px; border-radius: 6px; cursor: pointer; white-space: nowrap;"
                             title="Insert entry into krf_productionorder_consumed with status as per Provisional Items (${targetStatusText})"
-                            onclick="insertMissingPoc('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', '${escapeHtml(targetStatusText)}', ${item.psoi_id})">
+                            onclick="insertMissingPoc('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', '${escapeHtml(targetStatusText)}', ${item.psoi_id}, '${escapeHtml(item.expecteddeliverydate || '')}')">
                         <i class="fa-solid ${btnIcon} me-1"></i> Insert POC (${escapeHtml(targetStatusText)})
                     </button>
                 </div>
@@ -2074,7 +2314,7 @@ function renderTable() {
         }
 
         html += `
-            <tr class="${mismatchClass}" id="row-${escapeHtml(item.psono)}-${escapeHtml(item.product_id)}">
+            <tr class="${mismatchClass}" id="row-${escapeHtml(item.psono)}-${escapeHtml(item.product_id)}-${escapeHtml(item.expecteddeliverydate || 'nodate')}">
                 <td>
                     <input type="checkbox" class="row-chk" data-key="${escapeHtml(rowKey)}" ${isChecked} onchange="toggleRowSelect(this, '${escapeHtml(rowKey)}')">
                 </td>
@@ -2089,6 +2329,9 @@ function renderTable() {
                 <td>
                     <div class="product-title">${escapeHtml(item.product_name)}</div>
                     <div class="cell-subtext">Product ID: <strong>#${escapeHtml(item.product_id)}</strong> | Qty: <strong>${escapeHtml(String(item.quantity))}</strong></div>
+                    <div class="cell-subtext" style="color: #38bdf8; font-weight: 600;">
+                        <i class="fa-regular fa-calendar-days me-1"></i> Expected Delivery: <strong>${escapeHtml(item.expecteddeliverydate || 'N/A')}</strong>
+                    </div>
                     ${item.stockorder_no ? `<div class="cell-subtext">Stock Order: <code>${escapeHtml(item.stockorder_no)}</code></div>` : ''}
                 </td>
                 <td>
@@ -2112,10 +2355,10 @@ function renderTable() {
                 </td>
                 <td style="text-align: right;">
                     <div class="actions-cell" style="justify-content: flex-end;">
-                        <button class="btn btn-danger btn-sm" title="Mark Cancel in All Tables" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Cancel', 'all')">
+                        <button class="btn btn-danger btn-sm" title="Mark Cancel in All Tables" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Cancel', 'all', '${escapeHtml(item.expecteddeliverydate || '')}')">
                             <i class="fa-solid fa-ban"></i> Cancel
                         </button>
-                        <button class="btn btn-success btn-sm" title="Mark Active in All Tables" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Active', 'all')">
+                        <button class="btn btn-success btn-sm" title="Mark Active in All Tables" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Active', 'all', '${escapeHtml(item.expecteddeliverydate || '')}')">
                             <i class="fa-solid fa-check"></i> Active
                         </button>
                         <div class="dropdown">
@@ -2124,28 +2367,28 @@ function renderTable() {
                             </button>
                             <div class="dropdown-menu">
                                 ${(!item.soi_list || item.soi_list.length === 0) ? `
-                                    <a class="dropdown-item" style="color: #60a5fa; font-weight: 600;" onclick="insertMissingSoi('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', '${escapeHtml(item.psoi_state === 'Cancel' ? 'Cancelled' : 'Confirmed')}', ${item.psoi_id})">
+                                    <a class="dropdown-item" style="color: #60a5fa; font-weight: 600;" onclick="insertMissingSoi('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', '${escapeHtml(item.psoi_state === 'Cancel' ? 'Cancelled' : 'Confirmed')}', ${item.psoi_id}, '${escapeHtml(item.expecteddeliverydate || '')}')">
                                         <i class="fa-solid fa-plus-circle text-primary"></i> Insert into SOI (${escapeHtml(item.psoi_state === 'Cancel' ? 'Cancelled' : 'Confirmed')})
                                     </a>
                                     <div class="dropdown-divider"></div>
                                 ` : ''}
                                 ${(!item.poc_list || item.poc_list.length === 0) ? `
-                                    <a class="dropdown-item" style="color: #c084fc; font-weight: 600;" onclick="insertMissingPoc('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', '${escapeHtml(item.psoi_state === 'Cancel' ? 'Cancelled' : 'Confirmed')}', ${item.psoi_id})">
+                                    <a class="dropdown-item" style="color: #c084fc; font-weight: 600;" onclick="insertMissingPoc('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', '${escapeHtml(item.psoi_state === 'Cancel' ? 'Cancelled' : 'Confirmed')}', ${item.psoi_id}, '${escapeHtml(item.expecteddeliverydate || '')}')">
                                         <i class="fa-solid fa-plus-circle" style="color: #c084fc;"></i> Insert into POC (${escapeHtml(item.psoi_state === 'Cancel' ? 'Cancelled' : 'Confirmed')})
                                     </a>
                                     <div class="dropdown-divider"></div>
                                 ` : ''}
-                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Cancel', 'psoi')"><i class="fa-solid fa-ban text-danger"></i> Cancel PSOI Only</a>
-                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Active', 'psoi')"><i class="fa-solid fa-check text-success"></i> Activate PSOI Only</a>
+                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Cancel', 'psoi', '${escapeHtml(item.expecteddeliverydate || '')}')"><i class="fa-solid fa-ban text-danger"></i> Cancel PSOI Only</a>
+                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Active', 'psoi', '${escapeHtml(item.expecteddeliverydate || '')}')"><i class="fa-solid fa-check text-success"></i> Activate PSOI Only</a>
                                 <div class="dropdown-divider"></div>
-                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Cancel', 'soi')"><i class="fa-solid fa-ban text-danger"></i> Cancel SOI Only</a>
-                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Active', 'soi')"><i class="fa-solid fa-check text-success"></i> Activate SOI Only</a>
+                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Cancel', 'soi', '${escapeHtml(item.expecteddeliverydate || '')}')"><i class="fa-solid fa-ban text-danger"></i> Cancel SOI Only</a>
+                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Active', 'soi', '${escapeHtml(item.expecteddeliverydate || '')}')"><i class="fa-solid fa-check text-success"></i> Activate SOI Only</a>
                                 <div class="dropdown-divider"></div>
-                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Cancel', 'poc')"><i class="fa-solid fa-ban text-danger"></i> Cancel POC Only</a>
-                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Active', 'poc')"><i class="fa-solid fa-check text-success"></i> Activate POC Only</a>
+                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Cancel', 'poc', '${escapeHtml(item.expecteddeliverydate || '')}')"><i class="fa-solid fa-ban text-danger"></i> Cancel POC Only</a>
+                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Active', 'poc', '${escapeHtml(item.expecteddeliverydate || '')}')"><i class="fa-solid fa-check text-success"></i> Activate POC Only</a>
                                 <div class="dropdown-divider"></div>
-                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Cancel', 'rsa')"><i class="fa-solid fa-ban text-danger"></i> Cancel RSA Only</a>
-                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Active', 'rsa')"><i class="fa-solid fa-check text-success"></i> Activate RSA Only</a>
+                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Cancel', 'rsa', '${escapeHtml(item.expecteddeliverydate || '')}')"><i class="fa-solid fa-ban text-danger"></i> Cancel RSA Only</a>
+                                <a class="dropdown-item" onclick="updateItem('${escapeHtml(item.psono)}', '${escapeHtml(item.product_id)}', 'Active', 'rsa', '${escapeHtml(item.expecteddeliverydate || '')}')"><i class="fa-solid fa-check text-success"></i> Activate RSA Only</a>
                             </div>
                         </div>
                     </div>
@@ -2222,7 +2465,7 @@ function toggleSelectAll(chk) {
     const pageItems = filteredItems.slice(startIdx, startIdx + size);
 
     pageItems.forEach(item => {
-        const key = `${item.psono}___${item.product_id}`;
+        const key = `${item.psono}___${item.product_id}___${item.expecteddeliverydate || ''}`;
         if (isChecked) {
             selectedKeys.add(key);
         } else {
@@ -2252,12 +2495,12 @@ function updateBulkActionBar() {
     const btnBulkInsertPoc = document.getElementById('btnBulkInsertPoc');
 
     const hasMissingSoiInSelection = Array.from(selectedKeys).some(k => {
-        const item = rawData.find(d => `${d.psono}___${d.product_id}` === k);
+        const item = rawData.find(d => `${d.psono}___${d.product_id}___${d.expecteddeliverydate || ''}` === k);
         return item && item.is_missing_soi;
     });
 
     const hasMissingPocInSelection = Array.from(selectedKeys).some(k => {
-        const item = rawData.find(d => `${d.psono}___${d.product_id}` === k);
+        const item = rawData.find(d => `${d.psono}___${d.product_id}___${d.expecteddeliverydate || ''}` === k);
         return item && item.is_missing_poc;
     });
 
@@ -2288,7 +2531,7 @@ function updateBulkActionBar() {
 // -------------------------------------------------------------------------
 // INSERT MISSING SALES ITEM CALLS
 // -------------------------------------------------------------------------
-async function insertMissingSoi(psono, productId, targetStatus, psoiId) {
+async function insertMissingSoi(psono, productId, targetStatus, psoiId, expectedDeliveryDate = '') {
     const isCancel = (targetStatus === 'Cancelled' || targetStatus === 'Cancel');
     const actionColor = isCancel ? '#ef4444' : '#10b981';
     const statusLabel = isCancel ? 'Cancelled' : 'Confirmed';
@@ -2298,7 +2541,7 @@ async function insertMissingSoi(psono, productId, targetStatus, psoiId) {
 
     const confirm = await Swal.fire({
         title: `Insert into Sales Order Items?`,
-        html: `Order: <b>${escapeHtml(psono)}</b><br>Product ID: <b>#${escapeHtml(productId)}</b><br><br>Status will be set to: ${statusBadge} <br><div style="font-size: 11.5px; color: #94a3b8; margin-top: 6px;">(Auto-matched to Provisional Items status)</div>`,
+        html: `Order: <b>${escapeHtml(psono)}</b><br>Product ID: <b>#${escapeHtml(productId)}</b>${expectedDeliveryDate ? `<br>Delivery Date: <b>${escapeHtml(expectedDeliveryDate)}</b>` : ''}<br><br>Status will be set to: ${statusBadge} <br><div style="font-size: 11.5px; color: #94a3b8; margin-top: 6px;">(Auto-matched to Provisional Items status)</div>`,
         icon: 'question',
         showCancelButton: true,
         confirmButtonColor: actionColor,
@@ -2320,6 +2563,7 @@ async function insertMissingSoi(psono, productId, targetStatus, psoiId) {
         formData.append('action', 'insert_missing_soi');
         formData.append('psono', psono);
         formData.append('product_id', productId);
+        formData.append('expecteddeliverydate', expectedDeliveryDate);
         formData.append('psoi_id', psoiId || 0);
         formData.append('target_status', statusLabel);
 
@@ -2357,7 +2601,7 @@ async function insertMissingSoi(psono, productId, targetStatus, psoiId) {
 // -------------------------------------------------------------------------
 // INSERT MISSING CONSUMED STOCK (POC) CALLS
 // -------------------------------------------------------------------------
-async function insertMissingPoc(psono, productId, targetStatus, psoiId) {
+async function insertMissingPoc(psono, productId, targetStatus, psoiId, expectedDeliveryDate = '') {
     const isCancel = (targetStatus === 'Cancelled' || targetStatus === 'Cancel');
     const actionColor = isCancel ? '#ef4444' : '#10b981';
     const statusLabel = isCancel ? 'Cancelled' : 'Confirmed';
@@ -2367,7 +2611,7 @@ async function insertMissingPoc(psono, productId, targetStatus, psoiId) {
 
     const confirm = await Swal.fire({
         title: `Insert into Consumed Stock (POC)?`,
-        html: `Order: <b>${escapeHtml(psono)}</b><br>Product ID: <b>#${escapeHtml(productId)}</b><br><br>Status will be set to: ${statusBadge} <br><div style="font-size: 11.5px; color: #94a3b8; margin-top: 6px;">(Auto-matched to Provisional Items status)</div>`,
+        html: `Order: <b>${escapeHtml(psono)}</b><br>Product ID: <b>#${escapeHtml(productId)}</b>${expectedDeliveryDate ? `<br>Delivery Date: <b>${escapeHtml(expectedDeliveryDate)}</b>` : ''}<br><br>Status will be set to: ${statusBadge} <br><div style="font-size: 11.5px; color: #94a3b8; margin-top: 6px;">(Auto-matched to Provisional Items status)</div>`,
         icon: 'question',
         showCancelButton: true,
         confirmButtonColor: actionColor,
@@ -2389,6 +2633,7 @@ async function insertMissingPoc(psono, productId, targetStatus, psoiId) {
         formData.append('action', 'insert_missing_poc');
         formData.append('psono', psono);
         formData.append('product_id', productId);
+        formData.append('expecteddeliverydate', expectedDeliveryDate);
         formData.append('psoi_id', psoiId || 0);
         formData.append('target_status', statusLabel);
 
@@ -2426,7 +2671,7 @@ async function insertMissingPoc(psono, productId, targetStatus, psoiId) {
 async function bulkInsertMissingPoc() {
     const missingKeys = [];
     selectedKeys.forEach(k => {
-        const item = rawData.find(d => `${d.psono}___${d.product_id}` === k);
+        const item = rawData.find(d => `${d.psono}___${d.product_id}___${d.expecteddeliverydate || ''}` === k);
         if (item && item.is_missing_poc) {
             missingKeys.push(item);
         }
@@ -2465,6 +2710,7 @@ async function bulkInsertMissingPoc() {
         const payload = missingKeys.map(it => ({
             psono: it.psono,
             product_id: it.product_id,
+            expecteddeliverydate: it.expecteddeliverydate || '',
             psoi_id: it.psoi_id,
             target_status: it.psoi_state === 'Cancel' ? 'Cancelled' : 'Confirmed'
         }));
@@ -2505,7 +2751,7 @@ async function bulkInsertMissingPoc() {
 async function bulkInsertMissingSoi() {
     const missingKeys = [];
     selectedKeys.forEach(k => {
-        const item = rawData.find(d => `${d.psono}___${d.product_id}` === k);
+        const item = rawData.find(d => `${d.psono}___${d.product_id}___${d.expecteddeliverydate || ''}` === k);
         if (item && item.is_missing_soi) {
             missingKeys.push(item);
         }
@@ -2544,6 +2790,7 @@ async function bulkInsertMissingSoi() {
         const payload = missingKeys.map(it => ({
             psono: it.psono,
             product_id: it.product_id,
+            expecteddeliverydate: it.expecteddeliverydate || '',
             psoi_id: it.psoi_id,
             target_status: it.psoi_state === 'Cancel' ? 'Cancelled' : 'Confirmed'
         }));
@@ -2582,84 +2829,15 @@ async function bulkInsertMissingSoi() {
 }
 
 // -------------------------------------------------------------------------
-// INSERT MISSING CONSUMED STOCK (POC) CALLS
-// -------------------------------------------------------------------------
-async function insertMissingPoc(psono, productId, targetStatus, psoiId) {
-    const isCancel = (targetStatus === 'Cancelled' || targetStatus === 'Cancel');
-    const actionColor = isCancel ? '#ef4444' : '#10b981';
-    const statusLabel = isCancel ? 'Cancelled' : 'Confirmed';
-    const statusBadge = isCancel 
-        ? `<span style="color: #f87171; font-weight: bold; background: rgba(239, 68, 68, 0.15); padding: 2px 8px; border-radius: 4px;"><i class="fa-solid fa-ban me-1"></i>Cancelled (confirm: cancelled)</span>` 
-        : `<span style="color: #34d399; font-weight: bold; background: rgba(16, 185, 129, 0.15); padding: 2px 8px; border-radius: 4px;"><i class="fa-solid fa-check me-1"></i>Pending (confirm: Confirmed)</span>`;
-
-    const confirm = await Swal.fire({
-        title: `Insert into Consumed Stock (POC)?`,
-        html: `Order: <b>${escapeHtml(psono)}</b><br>Product ID: <b>#${escapeHtml(productId)}</b><br><br>Status will be set to: ${statusBadge} <br><div style="font-size: 11.5px; color: #94a3b8; margin-top: 6px;">(Auto-matched to Provisional Items status)</div>`,
-        icon: 'question',
-        showCancelButton: true,
-        confirmButtonColor: actionColor,
-        cancelButtonColor: '#334155',
-        confirmButtonText: `Yes, Insert as ${statusLabel}`
-    });
-
-    if (!confirm.isConfirmed) return;
-
-    Swal.fire({
-        title: 'Inserting Consumed Stock...',
-        text: 'Please wait while krf_productionorder_consumed record is created',
-        allowOutsideClick: false,
-        didOpen: () => Swal.showLoading()
-    });
-
-    try {
-        const formData = new FormData();
-        formData.append('action', 'insert_missing_poc');
-        formData.append('psono', psono);
-        formData.append('product_id', productId);
-        formData.append('psoi_id', psoiId || 0);
-        formData.append('target_status', statusLabel);
-
-        const response = await fetch(window.location.pathname, {
-            method: 'POST',
-            body: formData
-        });
-
-        const result = await response.json();
-        if (result.success) {
-            await Swal.fire({
-                icon: 'success',
-                title: 'Inserted Successfully!',
-                text: result.message,
-                timer: 1800,
-                showConfirmButton: false
-            });
-            location.reload();
-        } else {
-            Swal.fire({
-                icon: 'error',
-                title: 'Insert Failed',
-                text: result.message || 'Unknown error occurred.'
-            });
-        }
-    } catch (err) {
-        Swal.fire({
-            icon: 'error',
-            title: 'Request Failed',
-            text: err.message
-        });
-    }
-}
-
-// -------------------------------------------------------------------------
 // STATUS UPDATE CALLS
 // -------------------------------------------------------------------------
-async function updateItem(psono, productId, targetStatus, targetTable = 'all') {
+async function updateItem(psono, productId, targetStatus, targetTable = 'all', expectedDeliveryDate = '') {
     const tableLabel = targetTable === 'all' ? 'All Tables' : targetTable.toUpperCase();
     const actionColor = targetStatus === 'Cancel' ? '#ef4444' : '#10b981';
 
     const confirm = await Swal.fire({
         title: `Set status to ${targetStatus}?`,
-        html: `Order: <b>${escapeHtml(psono)}</b><br>Product ID: <b>#${escapeHtml(productId)}</b><br>Target: <b>${tableLabel}</b>`,
+        html: `Order: <b>${escapeHtml(psono)}</b><br>Product ID: <b>#${escapeHtml(productId)}</b>${expectedDeliveryDate ? `<br>Delivery Date: <b>${escapeHtml(expectedDeliveryDate)}</b>` : ''}<br>Target: <b>${tableLabel}</b>`,
         icon: targetStatus === 'Cancel' ? 'warning' : 'question',
         showCancelButton: true,
         confirmButtonColor: actionColor,
@@ -2681,6 +2859,7 @@ async function updateItem(psono, productId, targetStatus, targetTable = 'all') {
         formData.append('action', 'update_single');
         formData.append('psono', psono);
         formData.append('product_id', productId);
+        formData.append('expecteddeliverydate', expectedDeliveryDate);
         formData.append('target_status', targetStatus);
         formData.append('target_table', targetTable);
 
@@ -2742,7 +2921,7 @@ async function bulkUpdate(targetStatus) {
     const items = [];
     selectedKeys.forEach(k => {
         const parts = k.split('___');
-        items.push({ psono: parts[0], product_id: parts[1], target_table: 'all' });
+        items.push({ psono: parts[0], product_id: parts[1], expecteddeliverydate: parts[2] || '', target_table: 'all' });
     });
 
     try {
@@ -2899,6 +3078,150 @@ async function syncParentCancelledMismatches() {
             await Swal.fire({
                 icon: 'success',
                 title: 'Cancelled Everywhere!',
+                text: result.message
+            });
+            location.reload();
+        } else {
+            Swal.fire({
+                icon: 'error',
+                title: 'Sync Error',
+                text: result.message || 'Error occurred.'
+            });
+        }
+    } catch (err) {
+        Swal.fire({
+            icon: 'error',
+            title: 'Request Failed',
+            text: err.message
+        });
+    }
+}
+
+async function syncPsoiCancelledToChildren() {
+    const count = psoiCancelChildActiveData.length;
+    if (count === 0) {
+        Swal.fire({
+            icon: 'info',
+            title: 'No Mismatches Found',
+            text: 'There are currently no items where Provisional Item is Cancelled but other tables are Active!'
+        });
+        return;
+    }
+
+    const confirm = await Swal.fire({
+        title: `Cancel Other Tables for ${count} Cancelled Provisional Item(s)?`,
+        html: `These <b>${count}</b> items have Provisional Item status = <b>Cancelled</b>, but related records in other tables are still Active.<br><br>
+        This will cancel them across:<br>
+        1. <code>krf_sales_order_items</code> (matched on <code>psono</code> + <code>product_id</code> + <code>deliverydate</code>)<br>
+        2. <code>krf_productionorder_consumed</code> (matched on <code>psono</code> + <code>product_id</code> + linked stock orders)<br>
+        3. <code>krf_readystock_allocation</code> (matched on <code>productid</code> + linked stock orders)<br>
+        4. <code>krf_polyhouse_sowingschedule</code> <i>(skipped if Client is Trader)</i><br>
+        5. <code>krf_production_stockorder</code> <i>(skipped if Client is Trader)</i><br><br>
+        <span style="font-size: 11.5px; color: #a78bfa;"><i class="fa-solid fa-circle-info me-1"></i>Strict 3-condition match: <b>psono</b>, <b>productid</b>, and <b>expecteddeliverydate</b>!</span>`,
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonColor: '#ea580c',
+        cancelButtonColor: '#334155',
+        confirmButtonText: `Yes, Cancel All ${count} Item(s) in Other Tables`
+    });
+
+    if (!confirm.isConfirmed) return;
+
+    Swal.fire({
+        title: 'Cancelling Other Tables...',
+        text: `Processing ${count} item(s)...`,
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+    });
+
+    try {
+        const formData = new FormData();
+        formData.append('action', 'sync_all_mismatches');
+        formData.append('target_status', 'Cancel');
+        formData.append('mismatch_items', JSON.stringify(psoiCancelChildActiveData));
+
+        const response = await fetch(window.location.pathname, {
+            method: 'POST',
+            body: formData
+        });
+
+        const result = await response.json();
+        if (result.success) {
+            await Swal.fire({
+                icon: 'success',
+                title: 'Cancelled in Other Tables!',
+                text: result.message
+            });
+            location.reload();
+        } else {
+            Swal.fire({
+                icon: 'error',
+                title: 'Sync Error',
+                text: result.message || 'Error occurred.'
+            });
+        }
+    } catch (err) {
+        Swal.fire({
+            icon: 'error',
+            title: 'Request Failed',
+            text: err.message
+        });
+    }
+}
+
+async function syncPsoiActiveToChildren() {
+    const count = psoiActiveChildCancelData.length;
+    if (count === 0) {
+        Swal.fire({
+            icon: 'info',
+            title: 'No Mismatches Found',
+            text: 'There are currently no items where Provisional Item is Active but other tables are Cancelled!'
+        });
+        return;
+    }
+
+    const confirm = await Swal.fire({
+        title: `Activate Other Tables for ${count} Active Provisional Item(s)?`,
+        html: `These <b>${count}</b> items have Provisional Item status = <b>Confirmed / Active</b>, but related records in other tables are Cancelled.<br><br>
+        This will activate/restore them across:<br>
+        1. <code>krf_sales_order_items</code> (matched on <code>psono</code> + <code>product_id</code> + <code>deliverydate</code>)<br>
+        2. <code>krf_productionorder_consumed</code> (status = allocated, confirmstatus = Confirmed)<br>
+        3. <code>krf_readystock_allocation</code> (status = allocated)<br>
+        4. <code>krf_polyhouse_sowingschedule</code> <i>(status = pending)</i><br>
+        5. <code>krf_production_stockorder</code> <i>(status = Confirmed)</i><br><br>
+        <span style="font-size: 11.5px; color: #38bdf8;"><i class="fa-solid fa-circle-info me-1"></i>Strict 3-condition match: <b>psono</b>, <b>productid</b>, and <b>expecteddeliverydate</b>!</span>`,
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonColor: '#0284c7',
+        cancelButtonColor: '#334155',
+        confirmButtonText: `Yes, Activate All ${count} Item(s) in Other Tables`
+    });
+
+    if (!confirm.isConfirmed) return;
+
+    Swal.fire({
+        title: 'Activating Other Tables...',
+        text: `Processing ${count} item(s)...`,
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+    });
+
+    try {
+        const formData = new FormData();
+        formData.append('action', 'sync_all_mismatches');
+        formData.append('target_status', 'Active');
+        formData.append('mismatch_items', JSON.stringify(psoiActiveChildCancelData));
+
+        const response = await fetch(window.location.pathname, {
+            method: 'POST',
+            body: formData
+        });
+
+        const result = await response.json();
+        if (result.success) {
+            await Swal.fire({
+                icon: 'success',
+                title: 'Activated in Other Tables!',
                 text: result.message
             });
             location.reload();

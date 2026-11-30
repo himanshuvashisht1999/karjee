@@ -140,7 +140,7 @@ if (isset($_REQUEST['ajax_action'])) {
     header('Content-Type: application/json; charset=utf-8');
     $ajaxAction = trim($_REQUEST['ajax_action']);
 
-    // 1. Fetch List of Products that have Open Stock
+    // 1. Fetch List of Products & Crops that have Open Stock
     if ($ajaxAction === 'get_products_list') {
         $filterTrader = trim($_REQUEST['trader_type'] ?? 'all');
 
@@ -155,6 +155,8 @@ if (isset($_REQUEST['ajax_action'])) {
             SELECT 
                 p.ProductID AS productid,
                 p.ProductName AS productname,
+                p.ProductTypeID AS subcategory_id,
+                COALESCE(sc.SubCategoryName, 'Other') AS crop_name,
                 COUNT(DISTINCT stk.id) AS order_count,
                 SUM(COALESCE(ph.total_ph_plants, stk.quantity, 0)) AS total_qty
             FROM krf_production_stockorder stk
@@ -174,33 +176,68 @@ if (isset($_REQUEST['ajax_action'])) {
                 HAVING total_ph_plants > 0
             ) ph ON ph.stockorder_no = stk.stockorder_no
             INNER JOIN product_master p ON p.ProductID = stk.productid
+            LEFT JOIN plant_subcategory_master sc ON sc.SubCategoryID = p.ProductTypeID
             WHERE (stk.projectid = {$projectid} OR '{$projectid}' = '0' OR stk.projectid = '17')
+              AND (stk.tedit IS NULL OR stk.tedit = '' OR stk.tedit = '0')
               AND stk.status IN ('Confirmed', 'confirmed')
-              AND LOWER(TRIM(COALESCE(stk.status, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed')
-              AND LOWER(TRIM(COALESCE(stk.workingstatus, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed')
+              AND LOWER(TRIM(COALESCE(stk.status, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')
+              AND LOWER(TRIM(COALESCE(stk.workingstatus, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')
               {$traderFilterSql}
-            GROUP BY p.ProductID, p.ProductName
-            ORDER BY p.ProductName ASC
+            GROUP BY p.ProductID, p.ProductName, p.ProductTypeID, sc.SubCategoryName
+            ORDER BY sc.SubCategoryName ASC, p.ProductName ASC
         ";
         $pRes = $krfconn->query($prodSql);
         $products = [];
+        $cropsMap = [];
         if ($pRes) {
             while ($pRow = $pRes->fetch_assoc()) {
-                $products[] = [
-                    'productid'   => (int)$pRow['productid'],
-                    'productname' => $pRow['productname'],
-                    'order_count' => (int)$pRow['order_count'],
-                    'total_qty'   => (int)$pRow['total_qty']
+                $subCatId = (int)$pRow['subcategory_id'];
+                $cropName = trim((string)$pRow['crop_name']);
+                if (empty($cropName)) $cropName = 'Other';
+                $orderCount = (int)$pRow['order_count'];
+                $totalQty = (int)$pRow['total_qty'];
+
+                $pItem = [
+                    'productid'      => (int)$pRow['productid'],
+                    'productname'    => $pRow['productname'],
+                    'subcategory_id' => $subCatId,
+                    'crop_name'      => $cropName,
+                    'order_count'    => $orderCount,
+                    'total_qty'      => $totalQty
                 ];
+                $products[] = $pItem;
+
+                if (!isset($cropsMap[$subCatId])) {
+                    $cropsMap[$subCatId] = [
+                        'subcategory_id' => $subCatId,
+                        'crop_name'      => $cropName,
+                        'order_count'    => 0,
+                        'product_count'  => 0,
+                        'total_qty'      => 0
+                    ];
+                }
+                $cropsMap[$subCatId]['product_count']++;
+                $cropsMap[$subCatId]['order_count'] += $orderCount;
+                $cropsMap[$subCatId]['total_qty'] += $totalQty;
             }
         }
-        echo json_encode(['status' => true, 'data' => $products]);
+        $crops = array_values($cropsMap);
+        usort($crops, function($a, $b) {
+            return strcasecmp($a['crop_name'], $b['crop_name']);
+        });
+
+        echo json_encode([
+            'status' => true,
+            'crops'  => $crops,
+            'data'   => $products
+        ]);
         exit;
     }
 
-    // 2. Fetch Open Stock Data (Filtered by Product, Location, Trader/Farmer, Date)
+    // 2. Fetch Open Stock Data (Filtered by Crop, Product, Location, Trader/Farmer, Date)
     if ($ajaxAction === 'get_openstock_data') {
         $filterProduct = trim($_REQUEST['product_id'] ?? 'all');
+        $filterCrop = trim($_REQUEST['crop_id'] ?? $_REQUEST['subcategory_id'] ?? 'all');
         $filterLocation = trim($_REQUEST['location_id'] ?? 'all');
         $filterTrader = trim($_REQUEST['trader_type'] ?? 'all');
         $returnarray = [];
@@ -212,6 +249,12 @@ if (isset($_REQUEST['ajax_action'])) {
             $prodWhere = " AND stk.productid = {$pId} ";
         }
 
+        $cropWhere = "";
+        if ($filterCrop !== 'all' && $filterCrop !== '' && (int)$filterCrop > 0) {
+            $cId = (int)$filterCrop;
+            $cropWhere = " AND p.ProductTypeID = {$cId} ";
+        }
+
         $traderWhereA = "";
         if ($filterTrader === 'trader') {
             $traderWhereA = " AND (stk.clientid = 'C00001' OR COALESCE(cl.is_trader, 0) = 1) ";
@@ -219,14 +262,12 @@ if (isset($_REQUEST['ajax_action'])) {
             $traderWhereA = " AND stk.clientid != 'C00001' AND COALESCE(cl.is_trader, 0) != 1 ";
         }
 
-        $statusWhereA = "";
-        if ($filterProduct !== 'all' && (int)$filterProduct > 0) {
-            // When filtering by a specific product, retrieve all production orders of that product (delivered or not)
-            $statusWhereA = "";
-        } else {
-            $statusWhereA = " AND stk.status IN ('Confirmed', 'confirmed')
-              AND LOWER(TRIM(COALESCE(stk.status, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed')
-              AND LOWER(TRIM(COALESCE(stk.workingstatus, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed') ";
+        // Always exclude cancelled, removed, or soft-deleted production stock orders from krf_production_stockorder
+        $statusWhereA = " AND (stk.tedit IS NULL OR stk.tedit = '' OR stk.tedit = '0')
+          AND LOWER(TRIM(COALESCE(stk.status, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')
+          AND LOWER(TRIM(COALESCE(stk.workingstatus, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted') ";
+        if ($filterProduct === 'all' && $filterCrop === 'all') {
+            $statusWhereA .= " AND stk.status IN ('Confirmed', 'confirmed') ";
         }
 
         // A. Primary Query: Production Stock Orders (Active, Non-Dispatched, Non-Cancelled, or All for selected product)
@@ -237,6 +278,8 @@ if (isset($_REQUEST['ajax_action'])) {
                 stk.projectid,
                 stk.clientid,
                 stk.productid,
+                p.ProductTypeID AS subcategory_id,
+                COALESCE(sc.SubCategoryName, 'Other') AS crop_name,
                 stk.sowinglocationid,
                 p.ProductName AS productname,
                 stk.stockorder_no,
@@ -330,10 +373,13 @@ if (isset($_REQUEST['ajax_action'])) {
             ) AS so ON NULLIF(TRIM(stk.psono), '') IS NOT NULL AND so.psono = stk.psono AND so.projectid = stk.projectid
             LEFT JOIN product_master AS p
                 ON p.ProductID = stk.productid
+            LEFT JOIN plant_subcategory_master AS sc
+                ON sc.SubCategoryID = p.ProductTypeID
         ";
         $qry = $osBaseSelect . "
             WHERE (stk.projectid = {$projectid} OR '{$projectid}' = '0' OR stk.projectid = '17')
               {$prodWhere}
+              {$cropWhere}
               {$traderWhereA}
               {$statusWhereA}
             ORDER BY p.ProductName ASC, stk.expected_delivery_date ASC, stk.id ASC
@@ -349,6 +395,8 @@ if (isset($_REQUEST['ajax_action'])) {
                 if ($stkNo !== '') {
                     $emittedStockNos[$stkNo] = true;
                 }
+                $row['subcategory_id'] = (int)($row['subcategory_id'] ?? 0);
+                $row['crop_name'] = trim((string)($row['crop_name'] ?? 'Other'));
                 $row['stksno'] = (int)$row['stksno'];
                 $row['stkqty'] = (int)$row['stkqty'];
                 $row['dispatchqty'] = (int)($row['dispatchqty'] ?? 0);
@@ -384,6 +432,9 @@ if (isset($_REQUEST['ajax_action'])) {
             $extraProdWhere = ($filterProduct !== 'all' && (int)$filterProduct > 0)
                 ? " AND stk.productid = " . (int)$filterProduct
                 : "";
+            $extraCropWhere = ($filterCrop !== 'all' && (int)$filterCrop > 0)
+                ? " AND p.ProductTypeID = " . (int)$filterCrop
+                : "";
 
             $candRes = $krfconn->query("
                 SELECT stk.stockorder_no, stk.psono, stk.productid, stk.workingstatus, stk.quantity, stk.dispatchqty,
@@ -391,6 +442,8 @@ if (isset($_REQUEST['ajax_action'])) {
                 FROM krf_production_stockorder stk
                 LEFT JOIN krf_client_master cl
                     ON cl.projectid = stk.projectid AND cl.client_id = stk.clientid
+                LEFT JOIN product_master p
+                    ON p.ProductID = stk.productid
                 LEFT JOIN (
                     SELECT psono, projectid, MAX(status) AS so_status
                     FROM krf_sales_order
@@ -398,7 +451,11 @@ if (isset($_REQUEST['ajax_action'])) {
                     GROUP BY psono, projectid
                 ) so ON so.psono = stk.psono AND so.projectid = stk.projectid
                 WHERE (stk.projectid = {$projectid} OR '{$projectid}' = '0' OR stk.projectid = '17')
+                  AND (stk.tedit IS NULL OR stk.tedit = '' OR stk.tedit = '0')
+                  AND LOWER(TRIM(COALESCE(stk.status, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')
+                  AND LOWER(TRIM(COALESCE(stk.workingstatus, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')
                   {$extraProdWhere}
+                  {$extraCropWhere}
                   AND stk.clientid != 'C00001'
                   AND COALESCE(cl.is_trader, 0) != 1
                   AND NULLIF(TRIM(stk.psono), '') IS NOT NULL
@@ -426,14 +483,20 @@ if (isset($_REQUEST['ajax_action'])) {
             }
             if (!empty($cancelCand)) {
                 $addOrderRows(
-                    $krfconn->query($osBaseSelect . " WHERE stk.stockorder_no IN (" . implode(',', $cancelCand) . ")"),
+                    $krfconn->query($osBaseSelect . " WHERE stk.stockorder_no IN (" . implode(',', $cancelCand) . ")
+                      AND (stk.tedit IS NULL OR stk.tedit = '' OR stk.tedit = '0')
+                      AND LOWER(TRIM(COALESCE(stk.status, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')
+                      AND LOWER(TRIM(COALESCE(stk.workingstatus, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')"),
                     'cancelled_order_stock',
                     'Surplus due to Client Order Cancelled'
                 );
             }
             if (!empty($surplusCand)) {
                 $addOrderRows(
-                    $krfconn->query($osBaseSelect . " WHERE stk.stockorder_no IN (" . implode(',', $surplusCand) . ")"),
+                    $krfconn->query($osBaseSelect . " WHERE stk.stockorder_no IN (" . implode(',', $surplusCand) . ")
+                      AND (stk.tedit IS NULL OR stk.tedit = '' OR stk.tedit = '0')
+                      AND LOWER(TRIM(COALESCE(stk.status, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')
+                      AND LOWER(TRIM(COALESCE(stk.workingstatus, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')"),
                     'client_surplus',
                     'Surplus After Dispatched'
                 );
@@ -1010,9 +1073,9 @@ if (isset($_REQUEST['ajax_action'])) {
 
             $rItem['locationname'] = !empty($locNames) ? implode(', ', $locNames) : 'N/A';
             
-            // Total plants = plants still in the polyhouse (dispatched trays not counted)
-            $rItem['total_plants'] = $calc['ph_plants'];
-            $rItem['total_trays'] = max(0, $totPhTraysVal - $fdTrays);
+            // Total polyhouse plants against production stock order
+            $rItem['total_plants'] = $totPhPlantsVal;
+            $rItem['total_trays'] = $totPhTraysVal;
             $rItem['rejected_moved_plants'] = $rejMvQty;
             $rItem['rejected_moved_trays'] = $rejMvTrays;
 
@@ -1113,6 +1176,9 @@ if (isset($_REQUEST['ajax_action'])) {
                 FROM krf_production_stockorder 
                 WHERE productid = {$productId} 
                   AND (projectid = {$projectid} OR '{$projectid}' = '0' OR projectid = '17')
+                  AND (tedit IS NULL OR tedit = '' OR tedit = '0')
+                  AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')
+                  AND LOWER(TRIM(COALESCE(workingstatus, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')
             ");
             if ($pSoRes) {
                 while ($pRow = $pSoRes->fetch_assoc()) {
@@ -1314,6 +1380,9 @@ if (isset($_REQUEST['ajax_action'])) {
                 FROM krf_production_stockorder 
                 WHERE productid = {$productId} 
                   AND (projectid = {$projectid} OR '{$projectid}' = '0' OR projectid = '17')
+                  AND (tedit IS NULL OR tedit = '' OR tedit = '0')
+                  AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')
+                  AND LOWER(TRIM(COALESCE(workingstatus, ''))) NOT IN ('cancelled', 'cancel', 'remove', 'removed', 'delete', 'deleted')
             ");
             if ($pSoRes) {
                 while ($pRow = $pSoRes->fetch_assoc()) {
@@ -1678,8 +1747,8 @@ if (isset($_REQUEST['ajax_action'])) {
         $rejPlantsOne = (int)($phSum['rej_plants'] ?? 0);
         $isRsoOne = (strncasecmp($stockOrderNo, 'RSO-', 4) === 0 || strncasecmp($stockOrderNo, 'SO-', 3) === 0);
         $rsoPlantsOne = $isRsoOne ? (int)($phSum['rso_plants'] ?? 0) : 0;
-        $totPhPlants = max(0, $phAllPlants - $fdPlantsOne);                       // still in polyhouse
-        $totPhTrays = max(0, (int)($phSum['total_trays'] ?? 0) - (int)($phSum['fd_trays'] ?? 0));
+        $totPhPlants = $phAllPlants;                                              // total polyhouse plants against production stock order
+        $totPhTrays = (int)($phSum['total_trays'] ?? 0);
 
         // Trays still waiting in sowing / germination
         $pendTraysOne = 0;
@@ -2408,18 +2477,28 @@ if (isset($_REQUEST['ajax_action'])) {
   <!-- Filter & Selector Toolbar -->
   <div class="filter-bar-card">
     <div class="row g-3 align-items-end">
-      <!-- 1. Product Selector Dropdown -->
-      <div class="col-lg-4 col-md-6 col-12">
+      <!-- 1. Crop Name (Subcategory) Selector Dropdown -->
+      <div class="col-lg-3 col-md-6 col-12">
         <label class="form-label-custom">
-          <i class="fa fa-seedling text-success me-1"></i> Select Product (Product Wise):
+          <i class="fa fa-leaf text-success me-1"></i> Crop Name:
+        </label>
+        <select id="selectCropFilter" class="form-select">
+          <option value="all">Loading crops...</option>
+        </select>
+      </div>
+
+      <!-- 2. Product Selector Dropdown (Dependent on Selected Crop) -->
+      <div class="col-lg-3 col-md-6 col-12">
+        <label class="form-label-custom">
+          <i class="fa fa-seedling text-teal me-1"></i> Select Product (Product Wise):
         </label>
         <select id="selectOpenStockProduct" class="form-select">
           <option value="all">Loading products...</option>
         </select>
       </div>
 
-      <!-- 2. Order Category Filter (Trader vs Farmer/Client vs All) -->
-      <div class="col-lg-3 col-md-6 col-12">
+      <!-- 3. Order Category Filter (Trader vs Farmer/Client vs All) -->
+      <div class="col-lg-2 col-md-4 col-12">
         <label class="form-label-custom">
           <i class="fa fa-user-tag text-info me-1"></i> Order Category:
         </label>
@@ -2430,8 +2509,8 @@ if (isset($_REQUEST['ajax_action'])) {
         </select>
       </div>
 
-      <!-- 3. Location Filter -->
-      <div class="col-lg-3 col-md-6 col-12">
+      <!-- 4. Location Filter -->
+      <div class="col-lg-2 col-md-4 col-12">
         <label class="form-label-custom">
           <i class="fa fa-map-marker-alt text-danger me-1"></i> Location:
         </label>
@@ -2440,8 +2519,8 @@ if (isset($_REQUEST['ajax_action'])) {
         </select>
       </div>
 
-      <!-- 4. Stock Type Filter -->
-      <div class="col-lg-2 col-md-6 col-12">
+      <!-- 5. Stock Type Filter -->
+      <div class="col-lg-2 col-md-4 col-12">
         <label class="form-label-custom">
           <i class="fa fa-layer-group text-primary me-1"></i> Stock Source:
         </label>
@@ -2577,7 +2656,7 @@ if (isset($_REQUEST['ajax_action'])) {
             <th style="min-width: 140px; text-align: left;">LOCATION</th>
             <th class="text-center" style="min-width: 135px; white-space: nowrap;">READY DATE RANGE</th>
             <th class="text-center" style="min-width: 95px; white-space: nowrap;">ORDER QTY</th>
-            <th class="text-center text-primary" style="min-width: 95px; white-space: nowrap;" title="Plants still in the polyhouse (dispatched trays are not counted)">PH. PLANTS</th>
+            <th class="text-center text-primary" style="min-width: 95px; white-space: nowrap;" title="Total polyhouse plants recorded against production stock order">PH. PLANTS</th>
             <th class="text-center" style="min-width: 100px; white-space: nowrap; color: #d97706;">REJ. / MOVED</th>
             <th class="text-center" style="min-width: 95px; white-space: nowrap;" title="Confirmed allocation still to be dispatched">CONF. ALLOC</th>
             <th class="text-center" style="min-width: 105px; white-space: nowrap;">UNCONF. ALLOC</th>
@@ -3110,31 +3189,88 @@ $(document).ready(function() {
   const loginRoleId = parseInt($('body').data('loginroleid') || 1);
   let allStockItems = [];
   let availableLocations = new Set();
+  let allCropsList = [];
+  let allProductsList = [];
 
   // -------------------------------------------------------------
-  // 1. Initialize Product Selector Dropdown
+  // 1. Initialize Crop & Product Selector Dropdowns
   // -------------------------------------------------------------
-  function loadProductsDropdown() {
+  function loadProductsDropdown(callback) {
     const selectedTrader = $('#selectTraderFilter').val() || 'all';
+    const currentCropId = $('#selectCropFilter').val() || 'all';
+    const currentProdId = $('#selectOpenStockProduct').val() || 'all';
+
     $.getJSON('openstockproduct.php', { ajax_action: 'get_products_list', trader_type: selectedTrader }, function(resp) {
-      if (resp && resp.status && resp.data) {
-        let opts = `<option value="all">-- All Products with Open Stock (${resp.data.length} Products) --</option>`;
-        resp.data.forEach(p => {
-          opts += `<option value="${p.productid}">${p.productname} (${p.order_count} Orders - ${Number(p.total_qty).toLocaleString()} plants)</option>`;
+      if (resp && resp.status) {
+        allCropsList = resp.crops || [];
+        allProductsList = resp.data || [];
+
+        // 1. Populate Crop Dropdown
+        let cropOpts = `<option value="all">-- All Crops (${allCropsList.length} Crops) --</option>`;
+        allCropsList.forEach(c => {
+          const isSel = (String(c.subcategory_id) === String(currentCropId)) ? 'selected' : '';
+          cropOpts += `<option value="${c.subcategory_id}" ${isSel}>${escapeHtml(c.crop_name)} (${c.product_count} Prods - ${c.order_count} Orders)</option>`;
         });
-        $('#selectOpenStockProduct').html(opts);
-        $('#selectOpenStockProduct').select2({
-          theme: 'bootstrap-5',
-          placeholder: 'Search and select product...'
-        });
+        $('#selectCropFilter').html(cropOpts);
+        if (!$('#selectCropFilter').hasClass('select2-hidden-accessible')) {
+          $('#selectCropFilter').select2({
+            theme: 'bootstrap-5',
+            placeholder: 'Search and select crop...'
+          });
+        }
+
+        // 2. Populate Dependent Product Dropdown based on current crop selection
+        const activeCropId = $('#selectCropFilter').val() || 'all';
+        populateProductsDropdown(activeCropId, currentProdId);
+
+        if (typeof callback === 'function') {
+          callback();
+        }
       }
     });
+  }
+
+  function populateProductsDropdown(cropId = 'all', selectedProdId = 'all') {
+    const filtered = (cropId === 'all')
+      ? allProductsList
+      : allProductsList.filter(p => String(p.subcategory_id) === String(cropId));
+
+    let cropName = '';
+    if (cropId !== 'all') {
+      const match = allCropsList.find(c => String(c.subcategory_id) === String(cropId));
+      if (match) cropName = match.crop_name;
+    }
+
+    const headerText = cropName ? `-- All ${cropName} Products (${filtered.length} Products) --` : `-- All Products with Open Stock (${filtered.length} Products) --`;
+    let opts = `<option value="all">${escapeHtml(headerText)}</option>`;
+
+    let hasSelected = false;
+    filtered.forEach(p => {
+      const isSel = (String(p.productid) === String(selectedProdId)) ? 'selected' : '';
+      if (isSel) hasSelected = true;
+      opts += `<option value="${p.productid}" ${isSel}>${escapeHtml(p.productname)} (${p.order_count} Orders - ${Number(p.total_qty).toLocaleString()} plants)</option>`;
+    });
+
+    $('#selectOpenStockProduct').html(opts);
+    if (!hasSelected) {
+      $('#selectOpenStockProduct').val('all');
+    }
+
+    if (!$('#selectOpenStockProduct').hasClass('select2-hidden-accessible')) {
+      $('#selectOpenStockProduct').select2({
+        theme: 'bootstrap-5',
+        placeholder: 'Search and select product...'
+      });
+    } else {
+      $('#selectOpenStockProduct').trigger('change.select2');
+    }
   }
 
   // -------------------------------------------------------------
   // 2. Fetch & Render Open Stock Table
   // -------------------------------------------------------------
   function fetchOpenStock() {
+    const selectedCrop = $('#selectCropFilter').val() || 'all';
     const selectedProduct = $('#selectOpenStockProduct').val() || 'all';
     const selectedLocation = $('#selectLocationFilter').val() || 'all';
     const selectedTrader = $('#selectTraderFilter').val() || 'all';
@@ -3154,6 +3290,7 @@ $(document).ready(function() {
       type: 'GET',
       data: {
         ajax_action: 'get_openstock_data',
+        crop_id: selectedCrop,
         product_id: selectedProduct,
         location_id: selectedLocation,
         trader_type: selectedTrader
@@ -3199,6 +3336,7 @@ $(document).ready(function() {
   // 2B. In-Memory Render Engine (Supports Date Filter & Opening Balance)
   // -------------------------------------------------------------
   function renderOpenStockTable() {
+    const selectedCrop = $('#selectCropFilter').val() || 'all';
     const selectedProduct = $('#selectOpenStockProduct').val() || 'all';
     const selectedLocation = ($('#selectLocationFilter').val() || 'all').toLowerCase().trim();
     const selectedStockType = $('#selectStockTypeFilter').val() || 'all';
@@ -3231,6 +3369,17 @@ $(document).ready(function() {
     const productOrder = [];
 
     allStockItems.forEach(item => {
+      // Filter by crop if specified
+      if (selectedCrop !== 'all' && selectedCrop !== '') {
+        const itemCropId = String(item.subcategory_id || '');
+        if (itemCropId !== String(selectedCrop)) return;
+      }
+
+      // Filter by product if specified
+      if (selectedProduct !== 'all' && selectedProduct !== '') {
+        const itemProdId = String(item.productid || '');
+        if (itemProdId !== String(selectedProduct)) return;
+      }
       // Filter by location if specified
       if (selectedLocation !== 'all' && selectedLocation !== '') {
         const itemLoc = (item.locationname || '').toLowerCase();
@@ -3257,6 +3406,8 @@ $(document).ready(function() {
         productGroups[pid] = {
           productid: pid,
           productname: item.productname || 'N/A',
+          subcategory_id: item.subcategory_id || 0,
+          crop_name: item.crop_name || '',
           all_orders: [],
           open_stock_orders: [],
           delivered_orders: [],
@@ -3700,7 +3851,7 @@ $(document).ready(function() {
                       <th style="min-width: 180px; text-align: left;">LOCATION / POLYHOUSE</th>
                       <th class="text-center" style="min-width: 125px;">EXPECTED READY DATE</th>
                       <th class="text-center" style="min-width: 90px;">ORDER QTY</th>
-                      <th class="text-center text-primary" style="min-width: 95px; white-space: nowrap;" title="Plants still in the polyhouse (dispatched trays are not counted)">PH. PLANTS</th>
+                      <th class="text-center text-primary" style="min-width: 95px; white-space: nowrap;" title="Total polyhouse plants recorded against production stock order">PH. PLANTS</th>
                       <th class="text-center" style="min-width: 100px; color: #d97706; white-space: nowrap;">REJ. / MOVED</th>
                       <th class="text-center" style="min-width: 90px;" title="Confirmed allocation still to be dispatched">CONF. ALLOC</th>
                       <th class="text-center" style="min-width: 95px;">UNCONF. ALLOC</th>
@@ -3742,7 +3893,14 @@ $(document).ready(function() {
     updateSummaryBadges();
 
     const selProdText = $('#selectOpenStockProduct option:selected').text();
-    $('#lblProductTitle').text(selectedProduct === 'all' ? 'All Products' : selProdText);
+    const selCropText = $('#selectCropFilter option:selected').text();
+    let displayTitle = 'All Products';
+    if (selectedProduct !== 'all') {
+      displayTitle = selProdText;
+    } else if (selectedCrop !== 'all') {
+      displayTitle = selCropText;
+    }
+    $('#lblProductTitle').text(displayTitle);
 
     // If single product selected, expand it automatically
     if (selectedProduct !== 'all' && renderedProductsCount === 1) {
@@ -3864,7 +4022,7 @@ $(document).ready(function() {
     }
     // All trays dispatched / moved: say so instead of showing the old sowing trays
     if (!item.polyhouse_details && item.polyhouse_extra) {
-      polyhouseHtml = '<div class="small text-muted" style="font-size:0.75rem;">No trays left in polyhouse</div>';
+      polyhouseHtml = '<div class="small text-danger fw-semibold" style="color: #dc3545 !important; font-weight: 600; font-size: 0.75rem;">No trays left in polyhouse</div>';
     }
     // Trays no longer in the polyhouse (Rej. / Moved, Dispatched) on their own line
     if (item.polyhouse_extra) {
@@ -4449,6 +4607,13 @@ $(document).ready(function() {
   // -------------------------------------------------------------
   // 6. Event Listeners for Filters (Date, Presets, Locations, Source)
   // -------------------------------------------------------------
+  // Crop Name filter change -> update dependent products dropdown and fetch open stock
+  $('#selectCropFilter').on('change', function() {
+    const selectedCrop = $(this).val() || 'all';
+    populateProductsDropdown(selectedCrop, 'all');
+    fetchOpenStock();
+  });
+
   $('#selectOpenStockProduct').on('change', fetchOpenStock);
 
   // Preset dates generator

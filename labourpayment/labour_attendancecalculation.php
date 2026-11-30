@@ -1151,6 +1151,20 @@ if (isset($_GET['vw']) && $_GET['vw'] == 1) {
                     </div>
                   </div>
 
+                  <!-- Verification Remark Section (With Action Do) -->
+                  <div class="mb-3" id="bvm-remark-container">
+                    <label class="form-label small fw-bold text-muted mb-1 d-flex justify-content-between align-items-center">
+                      <span>
+                        <i class="ti ti-message-dots text-primary me-1"></i> Remark <span class="text-danger" id="bvm-remark-req-star" style="display: none;">*</span>
+                      </span>
+                      <small class="text-muted fw-normal" id="bvm-remark-subtext">(Optional)</small>
+                    </label>
+                    <textarea class="form-control form-control-sm bg-light border-0 fw-semibold" id="bvm-verify-remark" name="verifyremark_text" rows="2" placeholder="Write verification remark here..."></textarea>
+                    
+                    <!-- Quick Remark Suggestion Chips -->
+                    <div class="d-flex flex-wrap gap-1 mt-1.5" id="bvm-quick-remark-tags"></div>
+                  </div>
+
                   <div class="mb-2">
                     <label class="form-label small fw-bold text-muted mb-1">
                       <i class="ti ti-upload me-1 text-primary"></i> Upload / Replace Document (Optional)
@@ -1266,6 +1280,7 @@ $(document).ready(function() {
             $('#bvm-unverify-reason-container').slideUp(200);
             $('#bvm-verify-source-container').slideUp(200);
         }
+        updateBvmRemarkUI(v);
     });
 
     // Toggle Display Name input when Checkbox 3 is toggled
@@ -1278,6 +1293,51 @@ $(document).ready(function() {
         }
     });
 });
+
+function updateBvmRemarkUI(status) {
+    var $subtext = $('#bvm-remark-subtext');
+    var $star = $('#bvm-remark-req-star');
+    var $textarea = $('#bvm-verify-remark');
+    var $tags = $('#bvm-quick-remark-tags');
+
+    var tagsHtml = '';
+    if (status === 'Verified') {
+        $subtext.text('(Optional)').removeClass('text-danger').addClass('text-muted');
+        $star.hide();
+        $textarea.attr('placeholder', 'Write verification remark (e.g. Passbook verified, online bank confirmed)...');
+        var vTags = ["Passbook Verified", "Online Bank Verified", "Account & Name Matched", "Original Document Checked"];
+        tagsHtml = vTags.map(function(t) {
+            return '<button type="button" class="btn btn-sm py-0 px-2 rounded-pill border bg-white text-secondary" style="font-size:10.5px; border-color:#e2e8f0 !important;" onclick="addBvmRemarkTag(\'' + t + '\')">+ ' + t + '</button>';
+        }).join('');
+    } else if (status === 'Pending') {
+        $subtext.text('(Optional)').removeClass('text-danger').addClass('text-muted');
+        $star.hide();
+        $textarea.attr('placeholder', 'Write additional un-verify remark / notes...');
+        var pTags = ["Mismatch Account No", "Mismatch IFSC Code", "Mismatch Account Holder Name", "Clear Document Required"];
+        tagsHtml = pTags.map(function(t) {
+            return '<button type="button" class="btn btn-sm py-0 px-2 rounded-pill border bg-white text-secondary" style="font-size:10.5px; border-color:#e2e8f0 !important;" onclick="addBvmRemarkTag(\'' + t + '\')">+ ' + t + '</button>';
+        }).join('');
+    } else if (status === 'Rejected') {
+        $subtext.text('(Required for rejection)').removeClass('text-muted').addClass('text-danger fw-semibold');
+        $star.show();
+        $textarea.attr('placeholder', 'Write reason for rejecting bank verification (Required)...');
+        var rTags = ["Invalid A/C or IFSC Code", "Name Mismatch with Bank Record", "Blurred / Unreadable Document", "Account Inactive / Dormant"];
+        tagsHtml = rTags.map(function(t) {
+            return '<button type="button" class="btn btn-sm py-0 px-2 rounded-pill border bg-white text-danger" style="font-size:10.5px; border-color:#fca5a5 !important; background-color:#fef2f2 !important;" onclick="addBvmRemarkTag(\'' + t + '\')">+ ' + t + '</button>';
+        }).join('');
+    }
+    $tags.html(tagsHtml);
+}
+
+function addBvmRemarkTag(tagText) {
+    var cur = $('#bvm-verify-remark').val().trim();
+    if (!cur) {
+        $('#bvm-verify-remark').val(tagText);
+    } else if (cur.indexOf(tagText) === -1) {
+        $('#bvm-verify-remark').val(cur + ', ' + tagText);
+    }
+    $('#bvm-verify-remark').focus();
+}
 
 function updateBvmStatusBadge(vStat) {
     if (vStat === 'Verified') {
@@ -1582,15 +1642,17 @@ function renderCalculatedTable() {
         if (!r.HasBankDetails) {
             bankBadge = ' <span class="badge bg-danger-subtle text-danger border border-danger-subtle ms-1" style="font-size:10px; font-weight:600; padding:2px 6px; border-radius:4px;" title="Missing Bank Account Details"><i class="ti ti-building-bank"></i> No Bank</span>';
         } else {
-            var isVerified = (r.VerifyStatus || '').toLowerCase() === 'verified';
-            if (isVerified) {
-                var vRemark = (r.VerifyRemark || r.verifyremark || '').trim();
+            var vStatusStr = (r.VerifyStatus || '').toLowerCase();
+            var vRemark = (r.VerifyRemark || r.verifyremark || '').trim();
+            if (vStatusStr === 'verified') {
                 var verifiedLabel = vRemark ? 'Bank Verified (' + htmlEscape(vRemark) + ')' : 'Bank Verified';
-                bankBadge = ' <span class="badge bg-success-subtle text-success border border-success-subtle ms-1" role="button" onclick="event.stopPropagation(); event.preventDefault(); openBankVerifyModal(\'' + r.EmployeeID + '\');" style="font-size:10px; font-weight:600; padding:2px 6px; border-radius:4px; cursor:pointer;" title="Bank Verified: ' + htmlEscape(r.BankName || '') + ' | A/C: ' + htmlEscape(r.AccountNumber || '') + (vRemark ? ' | Source: ' + htmlEscape(vRemark) : '') + ' (Click to review/edit)"><i class="ti ti-circle-check"></i> ' + verifiedLabel + '</span>';
+                bankBadge = ' <span class="badge bg-success-subtle text-success border border-success-subtle ms-1" role="button" onclick="event.stopPropagation(); event.preventDefault(); openBankVerifyModal(\'' + r.EmployeeID + '\');" style="font-size:10px; font-weight:600; padding:2px 6px; border-radius:4px; cursor:pointer;" title="Bank Verified: ' + htmlEscape(r.BankName || '') + ' | A/C: ' + htmlEscape(r.AccountNumber || '') + (vRemark ? ' | Remark: ' + htmlEscape(vRemark) : '') + ' (Click to review/edit)"><i class="ti ti-circle-check"></i> ' + verifiedLabel + '</span>';
+            } else if (vStatusStr === 'rejected') {
+                var rejLabel = vRemark ? 'Bank Rejected (' + htmlEscape(vRemark) + ')' : 'Bank Rejected';
+                bankBadge = ' <span class="badge bg-danger-subtle text-danger border border-danger-subtle ms-1" role="button" onclick="event.stopPropagation(); event.preventDefault(); openBankVerifyModal(\'' + r.EmployeeID + '\');" style="font-size:10px; font-weight:600; padding:2px 6px; border-radius:4px; cursor:pointer;" title="Bank Rejected: ' + htmlEscape(r.BankName || '') + ' | A/C: ' + htmlEscape(r.AccountNumber || '') + (vRemark ? ' | Remark: ' + htmlEscape(vRemark) : '') + ' (Click to review/edit)"><i class="ti ti-circle-x"></i> ' + rejLabel + '</span>';
             } else {
-                var unverifyRemark = (r.VerifyRemark || r.verifyremark || '').trim();
-                var unverifyLabel = unverifyRemark ? 'Un-Verified (' + htmlEscape(unverifyRemark) + ')' : 'Un-Verified';
-                bankBadge = ' <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1" role="button" onclick="event.stopPropagation(); event.preventDefault(); openBankVerifyModal(\'' + r.EmployeeID + '\');" style="font-size:10px; font-weight:600; padding:2px 6px; border-radius:4px; cursor:pointer;" title="Bank Un-Verified: ' + htmlEscape(r.BankName || '') + ' | A/C: ' + htmlEscape(r.AccountNumber || '') + (unverifyRemark ? ' | Remark: ' + htmlEscape(unverifyRemark) : '') + ' (Click to verify/edit)"><i class="ti ti-alert-triangle"></i> ' + unverifyLabel + '</span>';
+                var unverifyLabel = vRemark ? 'Un-Verified (' + htmlEscape(vRemark) + ')' : 'Un-Verified';
+                bankBadge = ' <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1" role="button" onclick="event.stopPropagation(); event.preventDefault(); openBankVerifyModal(\'' + r.EmployeeID + '\');" style="font-size:10px; font-weight:600; padding:2px 6px; border-radius:4px; cursor:pointer;" title="Bank Un-Verified: ' + htmlEscape(r.BankName || '') + ' | A/C: ' + htmlEscape(r.AccountNumber || '') + (vRemark ? ' | Remark: ' + htmlEscape(vRemark) : '') + ' (Click to verify/edit)"><i class="ti ti-alert-triangle"></i> ' + unverifyLabel + '</span>';
             }
         }
 
@@ -1798,7 +1860,8 @@ function downloadLabourAttendanceExport(filename, reportTitle, sheetName, datase
         var payable = pDays + (hDays * 0.5);
         var accNo = (r.AccountNumber !== undefined && r.AccountNumber !== null) ? String(r.AccountNumber).trim() : '';
         var unvRem = (r.VerifyRemark || r.verifyremark || '').trim();
-        var verifyStat = !r.HasBankDetails ? 'No Bank' : ((r.VerifyStatus || '').toLowerCase() === 'verified' ? 'Verified' : (unvRem ? 'Un-Verify (' + unvRem + ')' : 'Un-Verify'));
+        var vStatLower = (r.VerifyStatus || '').toLowerCase();
+        var verifyStat = !r.HasBankDetails ? 'No Bank' : (vStatLower === 'verified' ? (unvRem ? 'Verified (' + unvRem + ')' : 'Verified') : (vStatLower === 'rejected' ? (unvRem ? 'Rejected (' + unvRem + ')' : 'Rejected') : (unvRem ? 'Un-Verify (' + unvRem + ')' : 'Un-Verify')));
 
         aoa.push([
             idx + 1,
@@ -2044,6 +2107,24 @@ function openBankVerifyModal(empId) {
         $('#bvm-verify-source-container').hide();
     }
 
+    // Populate Custom Remark in Textarea
+    var cleanRemark = curRemark;
+    cleanRemark = cleanRemark.replace(/^(Online\/Bank|Physical Document)\s*[-–:|]\s*/i, '');
+    if (cleanRemark === 'Online/Bank' || cleanRemark === 'Physical Document') {
+        cleanRemark = '';
+    }
+    if (vStat === 'Pending') {
+        var pRem = cleanRemark;
+        pRem = pRem.replace(/Mismatch Account No/gi, '')
+                   .replace(/Mismatch IFSC Code/gi, '')
+                   .replace(/Mismatch Account holder Name\s*\([^)]*\)/gi, '')
+                   .replace(/Mismatch Account holder Name/gi, '')
+                   .replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
+        cleanRemark = pRem;
+    }
+    $('#bvm-verify-remark').val(cleanRemark);
+    updateBvmRemarkUI(vStat);
+
     updateBvmStatusBadge(vStat);
 
     // Document Preview Handling
@@ -2117,6 +2198,8 @@ function saveBankDetailsAndVerification(e) {
     }
 
     var verifyRemark = '';
+    var customRemark = ($('#bvm-verify-remark').val() || '').trim();
+
     if (vStatus === 'Verified') {
         var vSource = $('input[name="bvm_verify_source"]:checked').val();
         if (!vSource) {
@@ -2128,17 +2211,25 @@ function saveBankDetailsAndVerification(e) {
             $('#bvm_src_online').focus();
             return;
         }
-        verifyRemark = vSource;
+        if (customRemark) {
+            if (customRemark.toLowerCase().indexOf(vSource.toLowerCase()) === 0) {
+                verifyRemark = customRemark;
+            } else {
+                verifyRemark = vSource + ' - ' + customRemark;
+            }
+        } else {
+            verifyRemark = vSource;
+        }
     } else if (vStatus === 'Pending') {
         var isMismatchAcc  = $('#bvm-chk-mismatch-acc').is(':checked');
         var isMismatchIfsc = $('#bvm-chk-mismatch-ifsc').is(':checked');
         var isMismatchName = $('#bvm-chk-mismatch-name').is(':checked');
 
-        if (!isMismatchAcc && !isMismatchIfsc && !isMismatchName) {
+        if (!isMismatchAcc && !isMismatchIfsc && !isMismatchName && !customRemark) {
             Swal.fire({
                 icon: 'warning',
-                title: 'Reason Required',
-                text: 'Please select at least 1 reason for Un-Verified Bank Details.'
+                title: 'Reason or Remark Required',
+                text: 'Please select at least 1 reason or write a remark for Un-Verified Bank Details.'
             });
             $('#bvm-chk-mismatch-acc').focus();
             return;
@@ -2164,7 +2255,24 @@ function saveBankDetailsAndVerification(e) {
             }
             remarks.push('Mismatch Account holder Name (' + displayName + ')');
         }
+        if (customRemark) {
+            var alreadyIn = remarks.some(function(r) { return r.toLowerCase() === customRemark.toLowerCase(); });
+            if (!alreadyIn) {
+                remarks.push(customRemark);
+            }
+        }
         verifyRemark = remarks.join(', ');
+    } else if (vStatus === 'Rejected') {
+        if (!customRemark) {
+            Swal.fire({
+                icon: 'warning',
+                title: 'Rejection Remark Required',
+                text: 'Please write a remark / reason for rejecting the bank verification.'
+            });
+            $('#bvm-verify-remark').focus();
+            return;
+        }
+        verifyRemark = customRemark;
     }
 
     formData.set('companyid', companyid || '');

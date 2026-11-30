@@ -2283,7 +2283,7 @@ function fetchEmployeeCalculatedAttendance($conn, $companyID, $subCompanyID, $pr
     }
 
     $conn->query("SET NAMES 'UTF8'");
-    $sql = "SELECT a.* FROM hrm_EmployeeCalculateAttendance a JOIN hrm_EmployeesMaster e ON a.EmployeeID = e.EmployeeID WHERE a.CompanyID = ? AND a.SubCompanyID = ? AND a.ProjectID = ? AND a.AttendanceYear = ? AND a.AttendanceMonth = ? $condition";
+    $sql = "SELECT a.*, IFNULL(e.isAttendanceRequired, 'yes') as isAttendanceRequired FROM hrm_EmployeeCalculateAttendance a JOIN hrm_EmployeesMaster e ON a.EmployeeID = e.EmployeeID WHERE a.CompanyID = ? AND a.SubCompanyID = ? AND a.ProjectID = ? AND a.AttendanceYear = ? AND a.AttendanceMonth = ? $condition";
     if ($stmt = $conn->prepare($sql)) {
         // Bind parameters dynamically
         if ($filterBy === "EmployeeID" && !empty($filterValue)) {
@@ -4268,6 +4268,37 @@ function saveCalculatedAttendance(
             $LateDeductionDays = floatval($row["LateDeductionDays"] ?? 0);
             $LateDeductionRemark = $row["LateDeductionRemark"] ?? "";
 
+            // Check if employee attendance is required
+            $empCheckAtt = $conn->query("SELECT isAttendanceRequired FROM hrm_EmployeesMaster WHERE EmployeeID = '{$EmployeeID}' LIMIT 1");
+            $isAttReq = 'yes';
+            if ($empCheckAtt && $empRow = $empCheckAtt->fetch_assoc()) {
+                $isAttReq = strtolower(trim($empRow['isAttendanceRequired'] ?? 'yes'));
+            }
+            if ($isAttReq === 'no') {
+                $totMthDays = intval($row["TotalDaysInMonth"] ?? 0);
+                if ($totMthDays <= 0) {
+                    $totMthDays = intval(date("t", strtotime("$year-$month-01")));
+                }
+                $LateArrivals = 0;
+                $LateDeductionDays = 0;
+                $LateDeductionRemark = "Attendance Not Required";
+                $Comments = "Attendance Not Required - Full days credited by " . $loginname;
+                $row["TotalDaysInMonth"] = $totMthDays;
+                $row["WorkingDaysInMonth"] = $totMthDays;
+                $row["WeekOffs"] = 0;
+                $row["HoliDays"] = 0;
+                $row["PresentDays"] = $totMthDays;
+                $row["AbsentDays"] = 0;
+                $row["Leaves"] = 0;
+                $row["HalfDays"] = 0;
+                $row["ExtraHoursWorked"] = "00:00";
+                $row["SandwichConverted"] = 0;
+                $row["CalculatedPresentDays"] = $totMthDays;
+                $row["LOP"] = 0;
+                $row["TotalPayableDays"] = $totMthDays;
+                $row["ExtraWorkingDays"] = 0;
+            }
+
             // -------------------------
             // PARAMETER LIST (Matches Table)
             // -------------------------
@@ -4475,7 +4506,7 @@ function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, 
         }
     }
 
-    $emp_sql = "SELECT EmployeeID, FirstName, LastName, InTime FROM hrm_EmployeesMaster
+    $emp_sql = "SELECT EmployeeID, FirstName, LastName, InTime, IFNULL(isAttendanceRequired, 'yes') as isAttendanceRequired FROM hrm_EmployeesMaster
         WHERE companyid=? AND subcompanyid=? AND projectid=? AND lcase(Status)='active'";
 
     $stmt = $conn->prepare($emp_sql);
@@ -4488,8 +4519,55 @@ function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, 
         $EmployeeName = trim($emp['FirstName'] . " " . $emp['LastName']);
         $GrossSalary = isset($empSalMap[$EmployeeID]) ? $empSalMap[$EmployeeID] : 0;
         $scheduledInTime = !empty($emp['InTime']) ? date('H:i:s', strtotime($emp['InTime'])) : '09:00:00';
+        $isAttReq = strtolower(trim($emp['isAttendanceRequired'] ?? 'yes'));
 
         $isCalculated = (isset($savedAttMap[$EmployeeID]) || isset($savedSalMap[$EmployeeID])) ? 1 : 0;
+
+        // If attendance is NOT required, employee gets 100% full month payable days without attendance
+        if ($isAttReq === 'no') {
+            $PresentDays = $TotalDaysInMonth;
+            $HalfDays = 0;
+            $Leaves = 0;
+            $Holidays = 0;
+            $WeekOffs = 0;
+            $AbsentDays = 0;
+            $SandwichDays = 0;
+            $extraHours = 0;
+            $lateCount = 0;
+            $lateDeductionDays = 0;
+            $computedLateDeductionDays = 0;
+            $lateDeductionRemark = "Attendance Not Required";
+            $CalculatedPresentDays = $TotalDaysInMonth;
+            $TotalPayableDays = $TotalDaysInMonth;
+            $LOP = 0;
+            $ExtraWorkingDays = 0;
+
+            $final[] = [
+                "EmployeeID" => $EmployeeID,
+                "EmployeeName" => $EmployeeName,
+                "GrossSalary" => $GrossSalary,
+                "TotalDaysInMonth" => $TotalDaysInMonth,
+                "PresentDays" => $PresentDays,
+                "HalfDays" => $HalfDays,
+                "CalculatedPresentDays" => $CalculatedPresentDays,
+                "Leaves" => $Leaves,
+                "Holidays" => $Holidays,
+                "WeekOffs" => $WeekOffs,
+                "AbsentDays" => $AbsentDays,
+                "SandwichConverted" => $SandwichDays,
+                "ExtraHoursWorked" => convertHoursToReadable($extraHours),
+                "LateArrivals" => $lateCount,
+                "LateDeductionDays" => $lateDeductionDays,
+                "computedLateDeductionDays" => $computedLateDeductionDays,
+                "LateDeductionRemark" => $lateDeductionRemark,
+                "LOP" => $LOP,
+                "ExtraWorkingDays" => $ExtraWorkingDays,
+                "TotalPayableDays" => $TotalPayableDays,
+                "isCalculated" => $isCalculated,
+                "isAttendanceRequired" => "no"
+            ];
+            continue;
+        }
 
         $shiftData = getShiftHours($conn, $EmployeeID);
         $FULL_DAY_HOURS = convertTimeToDecimal($shiftData['full']);

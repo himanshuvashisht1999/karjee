@@ -44,3 +44,122 @@ tr.osr-var.open .osr-caret { transform: rotate(90deg); }
 .osr-tiles .proc-tile .val { font-size: 16px; }
 .osr-tiles .proc-tile .tile-ic { width: 26px; height: 26px; font-size: 12px; }
 @media (max-width: 900px) { .osr-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Open for sale by expected delivery period */
+.osr-table td.osr-open-click { cursor: pointer; white-space: nowrap; }
+.osr-table td.osr-open-click:hover, .osr-table td.osr-open-click.on { background: #dcefdc; text-decoration: underline dotted; }
+.osr-cal { font-size: 11px; color: #2e7d32; opacity: .7; margin-left: 4px; }
+.osr-table tbody tr.osr-per-row td { background: #f6fbf6; padding: 6px 12px 12px !important; }
+.osr-per { border: 1px solid #cfe5cf; border-radius: 8px; background: #fff; overflow: hidden; max-width: 760px; margin-left: auto; }
+.osr-per-h { font-weight: 700; font-size: 13px; color: #1b5e20; padding: 8px 12px; background: #eaf5ea; border-bottom: 1px solid #cfe5cf; }
+.osr-per-t { width: 100%; border-collapse: collapse; font-size: 13px; color: #111; }
+.osr-per-t th { font-weight: 700; color: #374151; padding: 6px 12px; border-bottom: 1px solid #e5e7eb; background: #fafafa; }
+.osr-per-t td { padding: 6px 12px; border-bottom: 1px solid #f0f0f0; white-space: nowrap; }
+.osr-per-t .num { text-align: right; }
+.osr-per-t td:nth-child(3) { font-weight: 700; color: #1b5e20; }
+.osr-per-t tr.ready td:first-child { color: #1b5e20; font-weight: 700; }
+.osr-per-t tr.none td { color: #6b7280; }
+.osr-per-t .fa-calendar { color: #2e7d32; margin-right: 4px; }
+
+/* Full page table: no small scroll box; the page scrolls and the header / total rows stay in view */
+#osrPage .proc-table-wrap { max-height: none; min-height: 0; overflow: visible; }
+#osrPage .proc-table-wrap > .proc-table.osr-table { min-width: 0; }
+@media (max-width: 900px) {
+    #osrPage .proc-table-wrap { overflow-x: auto; }
+    #osrPage .proc-table-wrap > .proc-table.osr-table { min-width: 760px; }
+}
+/* Date table inside a row: its header must not float over the main header */
+#osrPage .osr-per-t thead th {
+    position: static !important; background: #fafafa !important; color: #374151 !important;
+    font-size: 12.5px; padding: 6px 12px !important; border-bottom: 1px solid #e5e7eb;
+}
+/* The card clips its content, which stops the sticky header / total; let it overflow on this page */
+#osrPage > .proc-card { overflow: visible; }
+/* Header sticks just below the app top bar (offset set by the page script in --osr-top), total row sticks to the bottom */
+#osrPage .osr-table thead th { top: var(--osr-top, 0px); z-index: 5; }
+#osrPage .osr-table tfoot td { z-index: 5; }
+
+/* Popup: open for sale per location and period */
+#perModal .osr-per-sub { font-size: 13px; color: rgba(255,255,255,.9) !important; margin-top: 2px; }
+#perModal .osr-per-sub .osr-short { color: #ffd6d6 !important; }
+#perModal .osr-per-filters { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 8px; }
+#perModal .osr-per-filters > div { flex: 1 1 200px; }
+#perModal .osr-per-help { font-size: 12px; color: #6b7280; margin-bottom: 10px; }
+#perModal .osr-per-t { width: 100%; border-collapse: collapse; font-size: 13.5px; color: #111; }
+#perModal .osr-per-t thead th { position: sticky; top: -16px; background: #1b5e20 !important; color: #fff !important; font-weight: 700; font-size: 13px; text-transform: none; letter-spacing: 0; padding: 8px 12px; z-index: 2; }
+#perModal .osr-per-t td { padding: 7px 12px; border-bottom: 1px solid #eef0ee; white-space: nowrap; }
+#perModal .osr-per-t td:first-child { width: 22px; }
+#perModal .osr-per-t tr.osr-per-loc td { background: #eaf5ea; font-weight: 800; color: #1b5e20; border-top: 2px solid #cfe5cf; }
+#perModal .osr-per-t tr.osr-per-loc .fa-map-marker { margin-right: 6px; }
+#perModal .osr-per-t tr.osr-per-loc .osr-sub { font-weight: 500; color: #4b5563; margin-left: 8px; font-size: 12px; }
+#perModal .osr-per-t .osr-per-open { font-weight: 700; color: #1b5e20; }
+#perModal .osr-per-t .osr-neg { color: #c62828; }
+#perModal .osr-per-t tr.ready td:nth-child(2) { color: #1b5e20; font-weight: 700; }
+#perModal .osr-per-t tr.none td { color: #6b7280; }
+#perModal .osr-per-t .fa-calendar { color: #2e7d32; margin-right: 4px; }
+#perModal .osr-per-t tfoot td { background: #1b5e20; color: #fff; font-weight: 800; padding: 8px 12px; }
+
+/* Popup: scroll inside the body (the page loads Bootstrap 4.0, which has no .modal-dialog-scrollable),
+   and sit above the app's fixed top bar */
+#perModal { z-index: 100050; }
+body.modal-open .modal-backdrop { z-index: 100040; }
+#perModal .modal-dialog { margin-top: 2vh; margin-bottom: 2vh; }
+#perModal .modal-content { max-height: 96vh; display: flex; flex-direction: column; overflow: hidden; }
+#perModal .modal-header, #perModal .modal-footer { flex: 0 0 auto; }
+#perModal .modal-body { flex: 1 1 auto; overflow-y: auto; min-height: 0; }
+
+/* Whole row opens the popup */
+#osrPage .osr-table tr.osr-row { cursor: pointer; }
+#osrPage .osr-table tr.osr-row:hover td { background: #eef7ee; }
+
+/* Big popup (almost full screen) with a "Plants per location" section; shared with Open Stock (Full) */
+#perModal .osf-modal-full { max-width: 96vw; width: 96vw; margin: 2vh auto; }
+#perModal .osf-modal-full .modal-content { height: 96vh; }
+#perModal .osf-modal-full .modal-body { padding: 16px 22px; }
+#perModal .osf-sec-h { font-weight: 800; font-size: 15px; color: #1b5e20; margin: 14px 0 8px; }
+#perModal .osf-sec-h .fa { margin-right: 6px; }
+#perModal .osf-sec-wrap { margin-bottom: 6px; overflow-x: auto; }
+#perModal .osf-loc-t thead th { position: static; }
+#perModal .osf-loc-t td { font-size: 13.5px; }
+#perModal .osf-loc-t td.osr-open { font-weight: 800; color: #1b5e20; background: #f1f8f1; }
+#perModal .osf-loc-t td.osr-total { font-weight: 700; }
+#perModal .osf-loc-t td.zero { color: #c0c4c8; }
+
+/* Crop list + crop detail (ready date / variety / location / trays), like the sales sheet */
+#osrPage .osr-table tr.osr-crop-row { cursor: pointer; }
+#osrPage .osr-table tr.osr-crop-row:hover td { background: #eef7ee; }
+#osrPage .osr-table tr.osr-crop-row.open td { background: #e3f1e3; }
+#osrPage .osr-table tr.osr-crop-row .osr-crop { font-size: 14px; }
+#osrPage .osr-table tr.osr-detail-row > td { background: #f6fbf6; padding: 4px 12px 14px !important; }
+.osr-detail { border: 1px solid #cfe5cf; border-radius: 8px; overflow: hidden; background: #fff; }
+.osr-detail-h { background: #1b5e20; color: #fff; text-align: center; font-weight: 800; letter-spacing: .5px; padding: 6px; font-size: 14px; }
+.osr-detail-t { width: 100%; border-collapse: collapse; font-size: 13.5px; color: #111; }
+#osrPage .osr-detail-t thead th { position: static; background: #e8f5e9 !important; color: #1b5e20 !important; font-weight: 800;
+    padding: 7px 10px !important; border-bottom: 1px solid #cfe5cf; font-size: 13px; white-space: nowrap; }
+.osr-detail-t td { padding: 7px 10px; border-bottom: 1px solid #eef0ee; white-space: nowrap; }
+.osr-detail-t .num { text-align: right; font-variant-numeric: tabular-nums; }
+.osr-detail-t tr.osr-dline { cursor: pointer; }
+.osr-detail-t tr.osr-dline:hover td { background: #f1f8f1; }
+.osr-detail-t td.osr-ready { font-weight: 800; color: #1b5e20; }
+.osr-detail-t td.osr-dvar { font-weight: 700; }
+.osr-detail-t td.osr-dtotal { font-weight: 700; }
+.osr-detail-t td.osr-dopen { font-weight: 800; color: #1b5e20; background: #f6fbf6; }
+/* Open Stock: two tiles (Total plants, Total trays) */
+#osrPage .osr-tiles.osr-tiles-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* View switch (Each date / Total by date) and Free stock only */
+#osrPage .osr-sumbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+#osrPage .osr-view { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+#osrPage .osr-view .btn-group .btn { border: 1px solid #cfe5cf; color: #1b5e20; font-weight: 600; padding: 4px 12px; font-size: 13px; }
+#osrPage .osr-view .btn-group .btn.active { background: #1b5e20 !important; color: #fff !important; border-color: #1b5e20; }
+#osrPage .osr-free { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 13.5px; font-weight: 600; color: #1b5e20; cursor: pointer; }
+#osrPage .osr-free input { width: 16px; height: 16px; accent-color: #1b5e20; }
+.osr-detail-t .osr-dadd { display: block; font-size: 11px; font-weight: 500; color: #6b7280; }
+
+/* Detail lines are not clickable any more (no popup) */
+.osr-detail-t tr.osr-dline { cursor: default; }
+/* Select2 in the filter bar: same height as the other fields */
+#osrPage .pf-bar .select2-container { width: 100% !important; }
+#osrPage .pf-bar .select2-container--default .select2-selection--single { height: 38px; border-radius: 8px; }
+#osrPage .pf-bar .select2-container--default .select2-selection--single .select2-selection__rendered { line-height: 36px; }
+#osrPage .pf-bar .select2-container--default .select2-selection--single .select2-selection__arrow { height: 36px; }

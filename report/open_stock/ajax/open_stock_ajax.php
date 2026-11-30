@@ -11,7 +11,9 @@
  *                   Waiting = consumed_qty - dispatchedqty (user, 2026-11-29).
  *   Open for sale = Total - Farmer orders (worked out on the page).
  *
- *   list : one row per batch + product, with its numbers per farm location.
+ *   list : one row per batch + product, with its numbers per farm location + tray type (trays, plants,
+ *          orders) and its expected
+ *          delivery date (krf_production_stockorder) for the 3-periods-a-month view.
  */
 ob_start();
 error_reporting(E_ALL);
@@ -64,20 +66,24 @@ try {
         // 1. Plants per batch + product + location
         $statuses = os_in_list(OS_REPORT_STATUSES);
         $net = "GREATEST(CAST(IFNULL(NULLIF(p.qtypertray,''),0) AS SIGNED) - IFNULL(p.failurecount,0), 0)";
+        // ...and per tray type (plants per tray), with the number of trays
         $sql = "SELECT p.stockorder_no AS so, p.productid, IFNULL(p.locationid,'') AS loc,
-                       SUM({$net}) AS total
+                       CAST(IFNULL(NULLIF(p.qtypertray,''),0) AS SIGNED) AS size,
+                       COUNT(*) AS trays, SUM({$net}) AS total
                 FROM krf_polyhouse_plant_details p
                 WHERE " . os_live_row('p') . " AND p.projectid = '{$pid}'
                   AND p.status IN ({$statuses})
                   AND NOT (p.roottype = 'Scion'
                            AND p.productid IN (SELECT ProductID FROM product_master WHERE IsGrafted = 'Grafted'))
-                GROUP BY p.stockorder_no, p.productid, loc";
+                GROUP BY p.stockorder_no, p.productid, loc, size";
         $res = $krfconn->query($sql);
         if (!$res) throw new RuntimeException($krfconn->error);
-        $batches = [];   // so => [productid => [loc => [total]]]
+        $batches = [];   // so => [productid => ["loc|size" => [loc, size, trays, total]]]
         while ($r = $res->fetch_assoc()) {
             if ((int)$r['total'] <= 0) continue;
-            $batches[$r['so']][(string)$r['productid']][$locName($r['loc'])] = ['total' => (int)$r['total']];
+            $l = $locName($r['loc']);
+            $batches[$r['so']][(string)$r['productid']][$l . '|' . (int)$r['size']] =
+                ['loc' => $l, 'size' => (int)$r['size'], 'trays' => (int)$r['trays'], 'total' => (int)$r['total']];
         }
 
         // 2. Farmer orders per batch + product (only batches that have counted trays)
@@ -106,7 +112,19 @@ try {
             $orders[$so][$prod] = ($orders[$so][$prod] ?? 0) + (int)$r['qty'];
         }
 
-        // 3. Rows; an order is for the whole batch, so it is shared over locations by their plants
+        // 3. Expected delivery date per batch (krf_production_stockorder), for the period view
+        $dates = [];   // so => Y-m-d
+        $res = $krfconn->query("SELECT stockorder_no, MIN(expected_delivery_date) AS d
+                                FROM krf_production_stockorder
+                                WHERE projectid = '{$pid}' AND expected_delivery_date IS NOT NULL
+                                  AND expected_delivery_date > '1000-01-01'
+                                GROUP BY stockorder_no");
+        if (!$res) throw new RuntimeException($krfconn->error);
+        while ($r = $res->fetch_assoc()) {
+            if (isset($batches[$r['stockorder_no']])) $dates[(string)$r['stockorder_no']] = substr((string)$r['d'], 0, 10);
+        }
+
+        // 4. Rows; an order is for the whole batch, so it is shared over locations (and tray types) by their plants
         $rows = [];
         foreach ($batches as $so => $prods) {
             foreach ($prods as $prod => $locs) {
@@ -114,11 +132,13 @@ try {
                 $ord = (int)($orders[$so][$prod] ?? 0);
                 $share = $ord > 0 ? os_share($ord, array_map(function ($l) { return $l['total']; }, $locs)) : [];
                 $out = [];
-                foreach ($locs as $l => $n) {
-                    $out[] = ['loc' => $l, 'total' => $n['total'], 'orders' => $share[$l] ?? 0];
+                foreach ($locs as $k => $n) {
+                    // one entry per location + tray type; the page adds them up per location
+                    $out[] = ['loc' => $n['loc'], 'size' => $n['size'], 'trays' => $n['trays'], 'total' => $n['total'], 'orders' => $share[$k] ?? 0];
                 }
                 $rows[] = [
                     'batch' => (string)$so, 'productid' => $prod, 'product' => $p['name'],
+                    'date' => $dates[$so] ?? '',   // expected delivery date ('' = not set)
                     'crop' => $p['crop'], 'variety' => $p['variety'], 'type' => $p['grafted'] ? 'Grafted' : 'Non-grafted',
                     'locs' => $out,
                 ];

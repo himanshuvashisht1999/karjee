@@ -111,7 +111,7 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                 }
                 $DateOfJoining = $empdata[0]['DateOfJoining'];
                 if($empdata[0]['DesignationID']){
-                    $DsN=fetchDesignationsMaster($hrmconn,$companyid, 'DesignationID', $eDkey[0]['DesignationID']);
+                    $DsN=fetchDesignationsMaster($hrmconn,$companyid, 'DesignationID', $empdata[0]['DesignationID']);
                     $DesignationName = $DsN[0]['DesignationName']; 
                 }
                 $DesignationID = $empdata[0]['DesignationID'];
@@ -179,7 +179,7 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
 
             $finalNetSalary = number_format(max(0, $calculatedNetSalary), 2, '.', '');
 
-            $payslipdata[]=array('EmployeeID'=>$slckey['EmployeeID'], 'EmployeeName'=>$EmployeeName, 'DateOfBirth'=>$DateOfBirth, 'DateOfJoining'=>$DateOfJoining, 'DesignationName'=>$DesignationName, 'DepartmentName'=>$DepartmentName, 'Email'=>$Email, 'MobileNo'=>$MobileNo, 'TotalDaysInMonth'=>$TotalDaysInMonth, 'PresentDays'=>$PresentDays, 'AbsentDays'=>$AbsentDays, 'CalculatedPresentDays'=>$CalculatedPresentDays, 'EPFDeduction'=>$EPFDeduction, 'ESICDeduction'=>$ESICDeduction, 'IncomeTaxDeduction'=>$IncomeTaxDeduction, 'otherDeduction'=>$otherDeduction, 'GrossSalary'=>$slckey['GrossSalary']??'0.00', 'BasicSalary'=>$slckey['BasicSalary']??'0.00', 'HRA'=>$slckey['HRA']??'0.00', 'Conveyance'=>$slckey['Conveyance']??'0.00', 'Allowances'=>$slckey['Allowances']??'0.00', 'NetSalary'=>$finalNetSalary, 'SalaryID'=>$slckey['SalaryID'], 'SalaryYear'=>$slckey['SalaryYear'], 'SalaryMonth'=>$slckey['SalaryMonth']);
+            $payslipdata[]=array('EmployeeID'=>$slckey['EmployeeID'], 'EmployeeName'=>$EmployeeName, 'DateOfBirth'=>$DateOfBirth, 'DateOfJoining'=>$DateOfJoining, 'DesignationName'=>$DesignationName, 'DepartmentName'=>$DepartmentName, 'Email'=>$Email, 'MobileNo'=>$MobileNo, 'TotalDaysInMonth'=>$TotalDaysInMonth, 'PresentDays'=>$PresentDays, 'AbsentDays'=>$AbsentDays, 'CalculatedPresentDays'=>$CalculatedPresentDays, 'EPFDeduction'=>$EPFDeduction, 'ESICDeduction'=>$ESICDeduction, 'IncomeTaxDeduction'=>$IncomeTaxDeduction, 'otherDeduction'=>$otherDeduction, 'GrossSalary'=>$slckey['GrossSalary']??'0.00', 'BasicSalary'=>$slckey['BasicSalary']??'0.00', 'HRA'=>$slckey['HRA']??'0.00', 'Conveyance'=>$slckey['Conveyance']??'0.00', 'Allowances'=>$slckey['Allowances']??'0.00', 'ArrearAmount'=>$slckey['ArrearAmount']??'0.00', 'NetSalary'=>$finalNetSalary, 'SalaryID'=>$slckey['SalaryID'], 'SalaryYear'=>$slckey['SalaryYear'], 'SalaryMonth'=>$slckey['SalaryMonth']);
 
         }
     }
@@ -412,6 +412,451 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
         echo json_encode(['status' => 'error', 'message' => 'Update failed: ' . $e->getMessage()]);
     }
     exit;
+}
+
+if (!function_exists('getActualHrmTableName')) {
+    function getActualHrmTableName($conn, $name) {
+        static $cache = [];
+        $key = strtolower($name);
+        if (isset($cache[$key])) return $cache[$key];
+        $q = @$conn->query("SHOW TABLES LIKE '" . $conn->real_escape_string($name) . "'");
+        if ($q && $q->num_rows > 0) {
+            $row = $q->fetch_array();
+            $cache[$key] = $row[0];
+            return $row[0];
+        }
+        $all = @$conn->query("SHOW TABLES");
+        if ($all) {
+            while ($row = $all->fetch_array()) {
+                if (strcasecmp($row[0], $name) === 0) {
+                    $cache[$key] = $row[0];
+                    return $row[0];
+                }
+            }
+        }
+        $cache[$key] = $name;
+        return $name;
+    }
+}
+
+if (!function_exists('ensureEmployeeArrearTableExists')) {
+    function ensureEmployeeArrearTableExists($hrmconn) {
+        static $checked = false;
+        if ($checked) return;
+        try {
+            $tblArrear = getActualHrmTableName($hrmconn, 'hrm_employeearrear');
+            $sql = "CREATE TABLE IF NOT EXISTS `{$tblArrear}` (
+              `ArrearID` int(11) NOT NULL AUTO_INCREMENT,
+              `CompanyID` varchar(50) DEFAULT NULL,
+              `SubCompanyID` varchar(50) DEFAULT NULL,
+              `ProjectID` varchar(50) DEFAULT NULL,
+              `EmployeeID` int(11) NOT NULL,
+              `SalaryYear` int(4) NOT NULL,
+              `SalaryMonth` int(2) NOT NULL,
+              `ArrearAmount` decimal(12,2) NOT NULL DEFAULT 0.00,
+              `ArrearDate` date DEFAULT NULL,
+              `ArrearType` varchar(100) DEFAULT 'Salary Revision',
+              `Remarks` text DEFAULT NULL,
+              `Status` varchar(20) DEFAULT 'Approved',
+              `SalaryID` int(11) DEFAULT NULL,
+              `CreatedBy` varchar(100) DEFAULT NULL,
+              `CreatedAt` timestamp NOT NULL DEFAULT current_timestamp(),
+              `UpdatedAt` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+              PRIMARY KEY (`ArrearID`),
+              KEY `idx_emp_month` (`EmployeeID`,`SalaryYear`,`SalaryMonth`),
+              KEY `idx_project` (`ProjectID`),
+              KEY `idx_status` (`Status`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;";
+            @$hrmconn->query($sql);
+
+            $tblSalary = getActualHrmTableName($hrmconn, 'hrm_employeecalculatedsalary');
+            $checkCol = @$hrmconn->query("SHOW COLUMNS FROM `{$tblSalary}` LIKE 'ArrearAmount'");
+            if ($checkCol && $checkCol->num_rows == 0) {
+                @$hrmconn->query("ALTER TABLE `{$tblSalary}` ADD COLUMN `ArrearAmount` decimal(12,2) NOT NULL DEFAULT 0.00 AFTER `OvertimePay`");
+            }
+        } catch (Throwable $ignore) {
+            // Suppress error
+        }
+        $checked = true;
+    }
+}
+
+if($action == "fetchEmployeeArrearList"){
+    if (ob_get_length()) ob_clean();
+    header('Content-Type: application/json');
+    try {
+        ensureEmployeeArrearTableExists($hrmconn);
+
+        $tblArrear = getActualHrmTableName($hrmconn, 'hrm_employeearrear');
+        $tblEmp = getActualHrmTableName($hrmconn, 'hrm_employeesmaster');
+        $tblDept = getActualHrmTableName($hrmconn, 'hrm_departmentmaster');
+        $tblDesig = getActualHrmTableName($hrmconn, 'hrm_designationsmaster');
+
+        $projectid = $_POST['projectid'] ?? $_GET['projectid'] ?? '';
+        $salaryYear = intval($_POST['salary_year'] ?? $_GET['salary_year'] ?? date('Y'));
+        $salaryMonth = isset($_POST['salary_month']) && $_POST['salary_month'] !== '' && $_POST['salary_month'] !== 'all' ? intval($_POST['salary_month']) : null;
+        $statusFilter = trim($_POST['status'] ?? $_GET['status'] ?? '');
+
+        $whereClauses = ["(a.Status IS NULL OR a.Status != 'Rejected')"];
+        $params = [];
+        $types = "";
+
+        if (!empty($projectid)) {
+            $whereClauses[] = "a.ProjectID = ?";
+            $params[] = $projectid;
+            $types .= "s";
+        }
+        if ($salaryYear > 0) {
+            $whereClauses[] = "a.SalaryYear = ?";
+            $params[] = $salaryYear;
+            $types .= "i";
+        }
+        if ($salaryMonth !== null && $salaryMonth > 0) {
+            $whereClauses[] = "a.SalaryMonth = ?";
+            $params[] = $salaryMonth;
+            $types .= "i";
+        }
+        if (!empty($statusFilter) && $statusFilter !== 'all') {
+            $whereClauses[] = "a.Status = ?";
+            $params[] = $statusFilter;
+            $types .= "s";
+        }
+
+        $whereSql = implode(" AND ", $whereClauses);
+
+        $sql = "SELECT a.ArrearID, a.CompanyID, a.SubCompanyID, a.ProjectID, a.EmployeeID, a.SalaryYear, a.SalaryMonth, 
+                       a.ArrearAmount, a.ArrearDate, a.ArrearType, a.Remarks, a.Status, a.SalaryID, a.CreatedBy, a.CreatedAt,
+                       CONCAT_WS(' ', IFNULL(e.TitleName, ''), IFNULL(e.FirstName, ''), IFNULL(e.MiddleName, ''), IFNULL(e.LastName, '')) AS FullName,
+                       e.Email, e.MobileNo,
+                       d.DepartmentName, des.DesignationName
+                FROM `{$tblArrear}` a
+                LEFT JOIN `{$tblEmp}` e ON a.EmployeeID = e.EmployeeID AND (e.tedit IS NULL OR e.tedit = '')
+                LEFT JOIN `{$tblDept}` d ON e.DepartmentID = d.DepartmentID
+                LEFT JOIN `{$tblDesig}` des ON e.DesignationID = des.DesignationID
+                WHERE $whereSql
+                ORDER BY a.SalaryYear DESC, a.SalaryMonth DESC, a.ArrearID DESC";
+
+        $stmt = $hrmconn->prepare($sql);
+        if (!$stmt) {
+            echo json_encode(['status' => 'error', 'message' => 'Database prepare error: ' . $hrmconn->error, 'data' => [], 'kpi' => []]);
+            exit;
+        }
+        if (!empty($params)) {
+            $stmt->bind_param($types, ...$params);
+        }
+        $stmt->execute();
+        $res = $stmt->get_result();
+        $rows = [];
+        $totalArrearSelected = 0;
+
+        while($r = $res->fetch_assoc()){
+            $r['FullName'] = preg_replace('/\s+/', ' ', trim($r['FullName'] ?? ''));
+            $r['ArrearAmountRaw'] = floatval($r['ArrearAmount']);
+            $r['MonthName'] = date('F', mktime(0, 0, 0, intval($r['SalaryMonth']), 10));
+            $r['SalaryMonthFormatted'] = $r['MonthName'] . ' ' . $r['SalaryYear'];
+            $r['ArrearDateFormatted'] = !empty($r['ArrearDate']) ? date('d-M-Y', strtotime($r['ArrearDate'])) : '-';
+            $totalArrearSelected += $r['ArrearAmountRaw'];
+            $rows[] = $r;
+        }
+        $stmt->close();
+
+        // Calculate overall KPIs for current year
+        $curYear = intval(date('Y'));
+        $projEsc = !empty($projectid) ? " AND a.ProjectID = '" . $hrmconn->real_escape_string($projectid) . "'" : "";
+        $kpiSql = "SELECT 
+                    COUNT(DISTINCT a.EmployeeID) as TotalEmployees,
+                    IFNULL(SUM(CASE WHEN a.SalaryYear = $curYear THEN a.ArrearAmount ELSE 0 END), 0) as TotalCurYearArrear,
+                    IFNULL(SUM(CASE WHEN a.Status = 'Processed' THEN a.ArrearAmount ELSE 0 END), 0) as TotalProcessed,
+                    IFNULL(SUM(CASE WHEN a.Status != 'Processed' THEN a.ArrearAmount ELSE 0 END), 0) as TotalPending
+                   FROM `{$tblArrear}` a
+                   WHERE (a.Status IS NULL OR a.Status != 'Rejected') $projEsc";
+        $kpiRes = $hrmconn->query($kpiSql);
+        $kpiData = $kpiRes ? $kpiRes->fetch_assoc() : [
+            'TotalEmployees' => 0, 'TotalCurYearArrear' => 0, 'TotalProcessed' => 0, 'TotalPending' => 0
+        ];
+
+        echo json_encode([
+            'status' => 'success',
+            'data' => $rows,
+            'kpi' => [
+                'TotalEmployees' => intval($kpiData['TotalEmployees'] ?? 0),
+                'TotalCurYearArrear' => floatval($kpiData['TotalCurYearArrear'] ?? 0),
+                'SelectedMonthArrear' => $totalArrearSelected,
+                'TotalProcessed' => floatval($kpiData['TotalProcessed'] ?? 0),
+                'TotalPending' => floatval($kpiData['TotalPending'] ?? 0),
+            ]
+        ]);
+    } catch (Throwable $e) {
+        echo json_encode([
+            'status' => 'error',
+            'message' => 'Server error: ' . $e->getMessage(),
+            'data' => [],
+            'kpi' => [
+                'TotalEmployees' => 0,
+                'TotalCurYearArrear' => 0,
+                'SelectedMonthArrear' => 0,
+                'TotalProcessed' => 0,
+                'TotalPending' => 0
+            ]
+        ]);
+    }
+    exit;
+}else if($action == "fetchEmployeeArrearHistory"){
+    if (ob_get_length()) ob_clean();
+    header('Content-Type: application/json');
+    try {
+        ensureEmployeeArrearTableExists($hrmconn);
+
+        $tblArrear = getActualHrmTableName($hrmconn, 'hrm_employeearrear');
+        $tblEmp = getActualHrmTableName($hrmconn, 'hrm_employeesmaster');
+        $tblDept = getActualHrmTableName($hrmconn, 'hrm_departmentmaster');
+        $tblDesig = getActualHrmTableName($hrmconn, 'hrm_designationsmaster');
+
+        $projectid = $_POST['projectid'] ?? $_GET['projectid'] ?? '';
+        $employeeID = $_POST['EmployeeID'] ?? $_GET['EmployeeID'] ?? null;
+        $historyYear = intval($_POST['year'] ?? $_GET['year'] ?? date('Y'));
+
+        $whereClauses = ["(a.Status IS NULL OR a.Status != 'Rejected')"];
+        $params = [];
+        $types = "";
+
+        if (!empty($projectid)) {
+            $whereClauses[] = "a.ProjectID = ?";
+            $params[] = $projectid;
+            $types .= "s";
+        }
+        if ($historyYear > 0) {
+            $whereClauses[] = "a.SalaryYear = ?";
+            $params[] = $historyYear;
+            $types .= "i";
+        }
+        if (!empty($employeeID)) {
+            $whereClauses[] = "a.EmployeeID = ?";
+            $params[] = $employeeID;
+            $types .= "s";
+        }
+
+        $whereSql = implode(" AND ", $whereClauses);
+
+        $sql = "SELECT a.ArrearID, a.CompanyID, a.SubCompanyID, a.ProjectID, a.EmployeeID, a.SalaryYear, a.SalaryMonth, 
+                       a.ArrearAmount, a.ArrearDate, a.ArrearType, a.Remarks, a.Status, a.SalaryID, a.CreatedBy, a.CreatedAt,
+                       CONCAT_WS(' ', IFNULL(e.TitleName, ''), IFNULL(e.FirstName, ''), IFNULL(e.MiddleName, ''), IFNULL(e.LastName, '')) AS FullName,
+                       d.DepartmentName, des.DesignationName
+                FROM `{$tblArrear}` a
+                LEFT JOIN `{$tblEmp}` e ON a.EmployeeID = e.EmployeeID AND (e.tedit IS NULL OR e.tedit = '')
+                LEFT JOIN `{$tblDept}` d ON e.DepartmentID = d.DepartmentID
+                LEFT JOIN `{$tblDesig}` des ON e.DesignationID = des.DesignationID
+                WHERE $whereSql
+                ORDER BY a.SalaryYear DESC, a.SalaryMonth DESC, a.ArrearDate DESC, a.ArrearID DESC";
+
+        $stmt = $hrmconn->prepare($sql);
+        if (!$stmt) {
+            echo json_encode(['status' => 'error', 'message' => 'Database prepare error: ' . $hrmconn->error, 'data' => []]);
+            exit;
+        }
+        if (!empty($params)) {
+            $stmt->bind_param($types, ...$params);
+        }
+        $stmt->execute();
+        $res = $stmt->get_result();
+        $rows = [];
+        $sumAmount = 0;
+        while($r = $res->fetch_assoc()){
+            $r['FullName'] = preg_replace('/\s+/', ' ', trim($r['FullName'] ?? ''));
+            $r['ArrearAmountRaw'] = floatval($r['ArrearAmount']);
+            $r['MonthName'] = date('F', mktime(0, 0, 0, intval($r['SalaryMonth']), 10));
+            $r['SalaryMonthFormatted'] = $r['MonthName'] . ' ' . $r['SalaryYear'];
+            $r['ArrearDateFormatted'] = !empty($r['ArrearDate']) ? date('d-M-Y', strtotime($r['ArrearDate'])) : '-';
+            $sumAmount += $r['ArrearAmountRaw'];
+            $rows[] = $r;
+        }
+        $stmt->close();
+
+        echo json_encode([
+            'status' => 'success',
+            'year' => $historyYear,
+            'data' => $rows,
+            'total_amount' => $sumAmount,
+            'count' => count($rows)
+        ]);
+    } catch (Throwable $e) {
+        echo json_encode([
+            'status' => 'error',
+            'message' => 'Server error: ' . $e->getMessage(),
+            'year' => $historyYear ?? date('Y'),
+            'data' => [],
+            'total_amount' => 0,
+            'count' => 0
+        ]);
+    }
+    exit;
+}else if($action == "getEmployeeCalculatedSalaryMonths"){
+    if (ob_get_length()) ob_clean();
+    header('Content-Type: application/json');
+    try {
+        ensureEmployeeArrearTableExists($hrmconn);
+        $tblSalary = getActualHrmTableName($hrmconn, 'hrm_employeecalculatedsalary');
+
+        $employeeID = intval($_POST['EmployeeID'] ?? $_GET['EmployeeID'] ?? 0);
+        $salaryYear = intval($_POST['SalaryYear'] ?? $_GET['SalaryYear'] ?? date('Y'));
+
+        if ($employeeID <= 0 || $salaryYear <= 0) {
+            echo json_encode([
+                'status' => 'success',
+                'employee_id' => $employeeID,
+                'salary_year' => $salaryYear,
+                'calculated_months' => []
+            ]);
+            exit;
+        }
+
+        $stmt = $hrmconn->prepare("SELECT DISTINCT SalaryMonth FROM `{$tblSalary}` WHERE EmployeeID = ? AND SalaryYear = ? ORDER BY SalaryMonth ASC");
+        $calcMonths = [];
+        if ($stmt) {
+            $stmt->bind_param("ii", $employeeID, $salaryYear);
+            $stmt->execute();
+            $res = $stmt->get_result();
+            while ($r = $res->fetch_assoc()) {
+                $calcMonths[] = intval($r['SalaryMonth']);
+            }
+            $stmt->close();
+        }
+
+        echo json_encode([
+            'status' => 'success',
+            'employee_id' => $employeeID,
+            'salary_year' => $salaryYear,
+            'calculated_months' => $calcMonths
+        ]);
+    } catch (Throwable $e) {
+        echo json_encode([
+            'status' => 'error',
+            'message' => 'Server error: ' . $e->getMessage(),
+            'employee_id' => $employeeID ?? 0,
+            'salary_year' => $salaryYear ?? date('Y'),
+            'calculated_months' => []
+        ]);
+    }
+    exit;
+}else if($action == "saveEmployeeArrear"){
+    if (ob_get_length()) ob_clean();
+    header('Content-Type: application/json');
+    try {
+        ensureEmployeeArrearTableExists($hrmconn);
+        $tblArrear = getActualHrmTableName($hrmconn, 'hrm_employeearrear');
+        $tblSalary = getActualHrmTableName($hrmconn, 'hrm_employeecalculatedsalary');
+
+        $arrearID = intval($_POST['ArrearID'] ?? 0);
+        $employeeID = intval($_POST['EmployeeID'] ?? 0);
+        $salaryYear = intval($_POST['SalaryYear'] ?? date('Y'));
+        $salaryMonth = intval($_POST['SalaryMonth'] ?? date('n'));
+        $arrearAmount = round(floatval($_POST['ArrearAmount'] ?? 0), 2);
+        $arrearDate = !empty($_POST['ArrearDate']) ? trim($_POST['ArrearDate']) : date('Y-m-d');
+        $arrearType = trim($_POST['ArrearType'] ?? 'Salary Revision');
+        $remarks = trim($_POST['Remarks'] ?? $_POST['ArrearRemark'] ?? '');
+        $companyid = $_POST['companyid'] ?? '';
+        $subcompanyid = $_POST['subcompanyid'] ?? '';
+        $projectid = $_POST['projectid'] ?? '';
+        $createdBy = trim($_POST['loginname'] ?? $_SESSION['loginname'] ?? 'Admin');
+
+        if ($employeeID <= 0) {
+            echo json_encode(['status' => 'error', 'message' => 'Please select a valid employee.']);
+            exit;
+        }
+        if ($arrearAmount <= 0) {
+            echo json_encode(['status' => 'error', 'message' => 'Arrear amount must be greater than 0.']);
+            exit;
+        }
+        if ($salaryMonth < 1 || $salaryMonth > 12) {
+            echo json_encode(['status' => 'error', 'message' => 'Please select a valid salary month (1-12).']);
+            exit;
+        }
+        if ($salaryYear < 2000 || $salaryYear > 2099) {
+            echo json_encode(['status' => 'error', 'message' => 'Please enter a valid salary year.']);
+            exit;
+        }
+
+        // Validation: Already calculated salary month cannot be selected for arrear allocation
+        $chkSal = $hrmconn->prepare("SELECT SalaryID FROM `{$tblSalary}` WHERE EmployeeID = ? AND SalaryYear = ? AND SalaryMonth = ? LIMIT 1");
+        if ($chkSal) {
+            $chkSal->bind_param("iii", $employeeID, $salaryYear, $salaryMonth);
+            $chkSal->execute();
+            $resSal = $chkSal->get_result()->fetch_assoc();
+            $chkSal->close();
+            if ($resSal) {
+                $mName = date('F', mktime(0, 0, 0, $salaryMonth, 10));
+                echo json_encode([
+                    'status' => 'error', 
+                    'message' => "Salary for {$mName} {$salaryYear} has already been calculated for this employee. Arrear cannot be allocated against an already calculated salary month."
+                ]);
+                exit;
+            }
+        }
+
+        if ($arrearID > 0) {
+            $chk = $hrmconn->query("SELECT Status, SalaryID FROM `{$tblArrear}` WHERE ArrearID = $arrearID LIMIT 1");
+            if ($chk && $rChk = $chk->fetch_assoc()) {
+                if ($rChk['Status'] === 'Processed') {
+                    echo json_encode(['status' => 'error', 'message' => 'This arrear has already been processed in salary and cannot be edited.']);
+                    exit;
+                }
+            }
+            $stmt = $hrmconn->prepare("UPDATE `{$tblArrear}` SET EmployeeID = ?, SalaryYear = ?, SalaryMonth = ?, ArrearAmount = ?, ArrearDate = ?, ArrearType = ?, Remarks = ?, CompanyID = ?, SubCompanyID = ?, ProjectID = ?, CreatedBy = ? WHERE ArrearID = ?");
+            $stmt->bind_param("iiidsssssssi", $employeeID, $salaryYear, $salaryMonth, $arrearAmount, $arrearDate, $arrearType, $remarks, $companyid, $subcompanyid, $projectid, $createdBy, $arrearID);
+            if ($stmt->execute()) {
+                $stmt->close();
+                echo json_encode(['status' => 'success', 'message' => 'Arrear updated successfully!']);
+            } else {
+                echo json_encode(['status' => 'error', 'message' => 'Database error: ' . $hrmconn->error]);
+            }
+        } else {
+            $stmt = $hrmconn->prepare("INSERT INTO `{$tblArrear}` (CompanyID, SubCompanyID, ProjectID, EmployeeID, SalaryYear, SalaryMonth, ArrearAmount, ArrearDate, ArrearType, Remarks, Status, CreatedBy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Approved', ?)");
+            $stmt->bind_param("sssiidsssss", $companyid, $subcompanyid, $projectid, $employeeID, $salaryYear, $salaryMonth, $arrearAmount, $arrearDate, $arrearType, $remarks, $createdBy);
+            if ($stmt->execute()) {
+                $newId = $stmt->insert_id;
+                $stmt->close();
+                echo json_encode(['status' => 'success', 'message' => 'Arrear allocated successfully against salary month!', 'arrear_id' => $newId]);
+            } else {
+                echo json_encode(['status' => 'error', 'message' => 'Database error: ' . $hrmconn->error]);
+            }
+        }
+    } catch (Throwable $e) {
+        echo json_encode(['status' => 'error', 'message' => 'Server error: ' . $e->getMessage()]);
+    }
+    exit;
+}else if($action == "deleteEmployeeArrear"){
+    if (ob_get_length()) ob_clean();
+    header('Content-Type: application/json');
+    try {
+        ensureEmployeeArrearTableExists($hrmconn);
+        $tblArrear = getActualHrmTableName($hrmconn, 'hrm_employeearrear');
+
+        $arrearID = intval($_POST['ArrearID'] ?? 0);
+        if ($arrearID <= 0) {
+            echo json_encode(['status' => 'error', 'message' => 'Invalid Arrear ID.']);
+            exit;
+        }
+
+        $chk = $hrmconn->query("SELECT Status, SalaryID FROM `{$tblArrear}` WHERE ArrearID = $arrearID LIMIT 1");
+        if ($chk && $rChk = $chk->fetch_assoc()) {
+            if ($rChk['Status'] === 'Processed') {
+                echo json_encode(['status' => 'error', 'message' => 'This arrear has already been processed in salary and cannot be deleted.']);
+                exit;
+            }
+        }
+
+        $del = $hrmconn->prepare("UPDATE `{$tblArrear}` SET Status = 'Rejected' WHERE ArrearID = ?");
+        $del->bind_param("i", $arrearID);
+        if ($del->execute()) {
+            $del->close();
+            echo json_encode(['status' => 'success', 'message' => 'Arrear entry deleted successfully.']);
+        } else {
+            echo json_encode(['status' => 'error', 'message' => 'Database error: ' . $hrmconn->error]);
+        }
+    } catch (Throwable $e) {
+        echo json_encode(['status' => 'error', 'message' => 'Server error: ' . $e->getMessage()]);
+    }
+    exit;
 }else if($action=="InsertOrUpdateCalculatedAttendance_Payroll"){
     $companyid = $_POST['companyid'] ?? null;
     $subcompanyid = $_POST['subcompanyid'] ?? null;
@@ -503,6 +948,278 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
         }
     }
     echo json_encode($returnmsg);
+}else if($action=="fetchAttendanceRequirementList"){
+    if (ob_get_length()) ob_clean();
+    header('Content-Type: application/json');
+    try {
+        $tblEmp = getActualHrmTableName($hrmconn, 'hrm_employeesmaster');
+        $tblDept = getActualHrmTableName($hrmconn, 'hrm_departmentmaster');
+        $tblDesig = getActualHrmTableName($hrmconn, 'hrm_designationsmaster');
+
+        $projectid = $_POST['projectid'] ?? $_GET['projectid'] ?? '';
+        $companyid = $_POST['companyid'] ?? $_GET['companyid'] ?? '';
+        $subcompanyid = $_POST['subcompanyid'] ?? $_GET['subcompanyid'] ?? '';
+        $filterReq = strtolower(trim($_POST['filter'] ?? $_GET['filter'] ?? 'no')); // 'no', 'yes', 'all'
+        $status = trim($_POST['status'] ?? $_GET['status'] ?? 'Active');
+        $departmentId = trim($_POST['department_id'] ?? $_GET['department_id'] ?? '');
+        $search = trim($_POST['search'] ?? $_GET['search'] ?? '');
+
+        // 1. KPI Counts for the project / active employees
+        $kpiTotal = 0;
+        $kpiNotReq = 0;
+        $kpiReq = 0;
+
+        $kpiSql = "SELECT 
+                    COUNT(*) as total_emp,
+                    SUM(CASE WHEN LOWER(IFNULL(isAttendanceRequired, 'yes')) = 'no' THEN 1 ELSE 0 END) as total_not_req,
+                    SUM(CASE WHEN LOWER(IFNULL(isAttendanceRequired, 'yes')) != 'no' THEN 1 ELSE 0 END) as total_req
+                   FROM `{$tblEmp}`
+                   WHERE (tedit IS NULL OR tedit = '') AND Status = 'Active'";
+        if (!empty($projectid)) {
+            $kpiSql .= " AND projectid = '" . $hrmconn->real_escape_string($projectid) . "'";
+        }
+        $kpiRes = $hrmconn->query($kpiSql);
+        if ($kpiRes && $kRow = $kpiRes->fetch_assoc()) {
+            $kpiTotal = intval($kRow['total_emp']);
+            $kpiNotReq = intval($kRow['total_not_req']);
+            $kpiReq = intval($kRow['total_req']);
+        }
+
+        // 2. Fetch Department List for Filter
+        $departments = [];
+        $deptSql = "SELECT DISTINCT d.DepartmentID, d.DepartmentName 
+                    FROM `{$tblDept}` d
+                    INNER JOIN `{$tblEmp}` e ON d.DepartmentID = e.DepartmentID
+                    WHERE (e.tedit IS NULL OR e.tedit = '')
+                    ORDER BY d.DepartmentName ASC";
+        $deptRes = $hrmconn->query($deptSql);
+        if ($deptRes) {
+            while ($dRow = $deptRes->fetch_assoc()) {
+                if (!empty($dRow['DepartmentID']) && !empty($dRow['DepartmentName'])) {
+                    $departments[] = $dRow;
+                }
+            }
+        }
+
+        // 3. Main Data Query with Filters
+        $where = ["(e.tedit IS NULL OR e.tedit = '')"];
+        $params = [];
+        $types = "";
+
+        if (!empty($projectid)) {
+            $where[] = "e.projectid = ?";
+            $params[] = $projectid;
+            $types .= "s";
+        }
+        if (!empty($status) && $status !== 'all') {
+            $where[] = "e.Status = ?";
+            $params[] = $status;
+            $types .= "s";
+        }
+        if (!empty($departmentId) && $departmentId !== 'all') {
+            $where[] = "e.DepartmentID = ?";
+            $params[] = $departmentId;
+            $types .= "s";
+        }
+
+        // Filter by isAttendanceRequired: 'no' (default), 'yes', 'all'
+        if ($filterReq === 'no') {
+            $where[] = "LOWER(IFNULL(e.isAttendanceRequired, 'yes')) = 'no'";
+        } else if ($filterReq === 'yes') {
+            $where[] = "LOWER(IFNULL(e.isAttendanceRequired, 'yes')) != 'no'";
+        }
+
+        if (!empty($search)) {
+            $where[] = "(e.EmployeeID LIKE ? OR e.FirstName LIKE ? OR e.LastName LIKE ? OR e.MobileNo LIKE ? OR d.DepartmentName LIKE ? OR des.DesignationName LIKE ?)";
+            $searchParam = "%{$search}%";
+            $params[] = $searchParam;
+            $params[] = $searchParam;
+            $params[] = $searchParam;
+            $params[] = $searchParam;
+            $params[] = $searchParam;
+            $params[] = $searchParam;
+            $types .= "ssssss";
+        }
+
+        $whereClause = implode(" AND ", $where);
+        $sql = "SELECT e.EmployeeID, e.TitleName, e.FirstName, e.MiddleName, e.LastName,
+                       CONCAT_WS(' ', IFNULL(e.TitleName, ''), IFNULL(e.FirstName, ''), IFNULL(e.MiddleName, ''), IFNULL(e.LastName, '')) AS FullName,
+                       e.Email, e.MobileNo, e.DateOfJoining, e.DateOfResignation, e.Status,
+                       IFNULL(e.isAttendanceRequired, 'yes') as isAttendanceRequired,
+                       e.remark, e.updated_at,
+                       d.DepartmentID, d.DepartmentName,
+                       des.DesignationID, des.DesignationName
+                FROM `{$tblEmp}` e
+                LEFT JOIN `{$tblDept}` d ON e.DepartmentID = d.DepartmentID
+                LEFT JOIN `{$tblDesig}` des ON e.DesignationID = des.DesignationID
+                WHERE $whereClause
+                ORDER BY e.EmployeeID ASC";
+
+        $stmt = $hrmconn->prepare($sql);
+        if (!$stmt) {
+            echo json_encode(['status' => 'error', 'message' => 'Prepare failed: ' . $hrmconn->error, 'data' => [], 'kpi' => []]);
+            exit;
+        }
+        if (!empty($params)) {
+            $stmt->bind_param($types, ...$params);
+        }
+        $stmt->execute();
+        $res = $stmt->get_result();
+        $rows = [];
+        while ($r = $res->fetch_assoc()) {
+            $r['isAttendanceRequiredNormalized'] = (strtolower(trim($r['isAttendanceRequired'] ?? 'yes')) === 'no') ? 'NO' : 'YES';
+            $rows[] = $r;
+        }
+        $stmt->close();
+
+        echo json_encode([
+            'status' => 'success',
+            'data' => $rows,
+            'kpi' => [
+                'totalEmployees' => $kpiTotal,
+                'totalNotRequired' => $kpiNotReq,
+                'totalRequired' => $kpiReq
+            ],
+            'departments' => $departments
+        ]);
+        exit;
+    } catch (Throwable $e) {
+        echo json_encode(['status' => 'error', 'message' => $e->getMessage(), 'data' => [], 'kpi' => []]);
+        exit;
+    }
+}else if($action=="updateEmployeeAttendanceRequirement"){
+    if (ob_get_length()) ob_clean();
+    header('Content-Type: application/json');
+    try {
+        $tblEmp = getActualHrmTableName($hrmconn, 'hrm_employeesmaster');
+        $employeeId = intval($_POST['EmployeeID'] ?? 0);
+        $reqVal = strtolower(trim($_POST['isAttendanceRequired'] ?? 'yes'));
+        $reqVal = ($reqVal === 'no') ? 'no' : 'yes';
+        $remark = trim($_POST['remark'] ?? '');
+
+        if ($employeeId <= 0) {
+            echo json_encode(['status' => 'error', 'message' => 'Invalid Employee ID']);
+            exit;
+        }
+
+        if (!empty($remark)) {
+            $stmt = $hrmconn->prepare("UPDATE `{$tblEmp}` SET isAttendanceRequired = ?, remark = ?, updated_at = NOW() WHERE EmployeeID = ?");
+            $stmt->bind_param("ssi", $reqVal, $remark, $employeeId);
+        } else {
+            $stmt = $hrmconn->prepare("UPDATE `{$tblEmp}` SET isAttendanceRequired = ?, updated_at = NOW() WHERE EmployeeID = ?");
+            $stmt->bind_param("si", $reqVal, $employeeId);
+        }
+
+        if (!$stmt->execute()) {
+            echo json_encode(['status' => 'error', 'message' => 'Update failed: ' . $stmt->error]);
+            exit;
+        }
+        $stmt->close();
+
+        // If marked as 'no', also update current month's calculated attendance if already generated
+        if ($reqVal === 'no') {
+            $curYear = date('Y');
+            $curMonth = date('n');
+            $tblCalcAtt = getActualHrmTableName($hrmconn, 'hrm_employeecalculateattendance');
+            @$hrmconn->query("UPDATE `{$tblCalcAtt}` 
+                             SET CalculatedPresentDays = TotalDaysInMonth, 
+                                 TotalPayableDays = TotalDaysInMonth, 
+                                 AbsentDays = 0, 
+                                 LOP = 0, 
+                                 LateArrivals = 0, 
+                                 LateDeductionDays = 0, 
+                                 latedeductiondays = 0 
+                             WHERE EmployeeID = '{$employeeId}' 
+                               AND (AttendanceYear = '{$curYear}' OR AttendanceYear = " . intval($curYear) . ") 
+                               AND (AttendanceMonth = '{$curMonth}' OR AttendanceMonth = " . intval($curMonth) . ")");
+        }
+
+        $disp = ($reqVal === 'no') ? 'NO (Attendance Not Required)' : 'YES (Attendance Required)';
+        echo json_encode(['status' => 'success', 'message' => "Attendance requirement marked as {$disp} successfully for Employee #{$employeeId}."]);
+        exit;
+    } catch (Throwable $e) {
+        echo json_encode(['status' => 'error', 'message' => $e->getMessage()]);
+        exit;
+    }
+}else if($action=="bulkUpdateAttendanceRequirement"){
+    if (ob_get_length()) ob_clean();
+    header('Content-Type: application/json');
+    try {
+        $tblEmp = getActualHrmTableName($hrmconn, 'hrm_employeesmaster');
+        $employeeIds = $_POST['employee_ids'] ?? [];
+        if (is_string($employeeIds)) {
+            $employeeIds = json_decode($employeeIds, true) ?? [];
+        }
+        $reqVal = strtolower(trim($_POST['isAttendanceRequired'] ?? 'yes'));
+        $reqVal = ($reqVal === 'no') ? 'no' : 'yes';
+        $remark = trim($_POST['remark'] ?? '');
+
+        if (!is_array($employeeIds) || empty($employeeIds)) {
+            echo json_encode(['status' => 'error', 'message' => 'No employees selected']);
+            exit;
+        }
+
+        $updatedCount = 0;
+        foreach ($employeeIds as $eid) {
+            $empId = intval($eid);
+            if ($empId <= 0) continue;
+            if (!empty($remark)) {
+                $st = $hrmconn->prepare("UPDATE `{$tblEmp}` SET isAttendanceRequired = ?, remark = ?, updated_at = NOW() WHERE EmployeeID = ?");
+                $st->bind_param("ssi", $reqVal, $remark, $empId);
+            } else {
+                $st = $hrmconn->prepare("UPDATE `{$tblEmp}` SET isAttendanceRequired = ?, updated_at = NOW() WHERE EmployeeID = ?");
+                $st->bind_param("si", $reqVal, $empId);
+            }
+            if ($st->execute()) {
+                $updatedCount++;
+            }
+            $st->close();
+        }
+
+        $disp = ($reqVal === 'no') ? 'NO (Attendance Not Required)' : 'YES (Attendance Required)';
+        echo json_encode(['status' => 'success', 'message' => "Marked {$updatedCount} employee(s) as {$disp} successfully."]);
+        exit;
+    } catch (Throwable $e) {
+        echo json_encode(['status' => 'error', 'message' => $e->getMessage()]);
+        exit;
+    }
+}else if($action=="getActiveEmployeesForRequirementDropdown"){
+    if (ob_get_length()) ob_clean();
+    header('Content-Type: application/json');
+    try {
+        $tblEmp = getActualHrmTableName($hrmconn, 'hrm_employeesmaster');
+        $tblDept = getActualHrmTableName($hrmconn, 'hrm_departmentmaster');
+        $tblDesig = getActualHrmTableName($hrmconn, 'hrm_designationsmaster');
+        $projectid = $_POST['projectid'] ?? $_GET['projectid'] ?? '';
+
+        $sql = "SELECT e.EmployeeID,
+                       CONCAT_WS(' ', IFNULL(e.TitleName, ''), IFNULL(e.FirstName, ''), IFNULL(e.MiddleName, ''), IFNULL(e.LastName, '')) AS FullName,
+                       IFNULL(e.isAttendanceRequired, 'yes') as isAttendanceRequired,
+                       e.remark,
+                       d.DepartmentName,
+                       des.DesignationName
+                FROM `{$tblEmp}` e
+                LEFT JOIN `{$tblDept}` d ON e.DepartmentID = d.DepartmentID
+                LEFT JOIN `{$tblDesig}` des ON e.DesignationID = des.DesignationID
+                WHERE (e.tedit IS NULL OR e.tedit = '') AND e.Status = 'Active'";
+        if (!empty($projectid)) {
+            $sql .= " AND e.projectid = '" . $hrmconn->real_escape_string($projectid) . "'";
+        }
+        $sql .= " ORDER BY e.EmployeeID ASC";
+        $res = $hrmconn->query($sql);
+        $list = [];
+        if ($res) {
+            while ($row = $res->fetch_assoc()) {
+                $row['isAttendanceRequiredNormalized'] = (strtolower(trim($row['isAttendanceRequired'])) === 'no') ? 'NO' : 'YES';
+                $list[] = $row;
+            }
+        }
+        echo json_encode(['status' => 'success', 'data' => $list]);
+        exit;
+    } catch (Throwable $e) {
+        echo json_encode(['status' => 'error', 'message' => $e->getMessage(), 'data' => []]);
+        exit;
+    }
 }else if($action=="checkPendingAttendanceAndLeave"){
     $companyid = $_POST['companyid'] ?? null;
     $subcompanyid = $_POST['subcompanyid'] ?? null;
@@ -519,12 +1236,15 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
         $startDate = "$year-$month-01";
         $endDate = date('Y-m-t', strtotime($startDate));
 
-        // 1. Check pending attendance requests
-        $attSql = "SELECT COUNT(*) as cnt FROM hrm_employeeattendance 
-                   WHERE ProjectID = ? 
-                     AND (tedit IS NULL OR tedit = '') 
-                     AND (ApprovalStatus = 'Pending' OR Status = 'Pending' OR Status = 'Edited') 
-                     AND AttendanceDate BETWEEN ? AND ?";
+        // 1. Check pending attendance requests (exclude employees where attendance is not required)
+        $tblEmp = getActualHrmTableName($hrmconn, 'hrm_employeesmaster');
+        $attSql = "SELECT COUNT(*) as cnt FROM hrm_employeeattendance a
+                   JOIN `{$tblEmp}` em ON a.EmployeeID = em.EmployeeID
+                   WHERE a.ProjectID = ? 
+                     AND (a.tedit IS NULL OR a.tedit = '') 
+                     AND (a.ApprovalStatus = 'Pending' OR a.Status = 'Pending' OR a.Status = 'Edited') 
+                     AND a.AttendanceDate BETWEEN ? AND ?
+                     AND (em.isAttendanceRequired IS NULL OR LOWER(em.isAttendanceRequired) != 'no')";
         $stmtAtt = $hrmconn->prepare($attSql);
         if ($stmtAtt) {
             $stmtAtt->bind_param("sss", $projectid, $startDate, $endDate);
@@ -636,6 +1356,15 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                     $calEmpOtherDeduction = 0;
                     $calOvertimePay = 0;
                     $calArrearAmount = 0;
+                    ensureEmployeeArrearTableExists($hrmconn);
+                    $tblArrearName = getActualHrmTableName($hrmconn, 'hrm_employeearrear');
+                    $stArr = $hrmconn->prepare("SELECT IFNULL(SUM(ArrearAmount), 0) as totArr FROM `{$tblArrearName}` WHERE EmployeeID = ? AND SalaryYear = ? AND SalaryMonth = ? AND (Status IS NULL OR Status != 'Rejected')");
+                    if ($stArr) {
+                        $stArr->bind_param("iii", $empId, $attyear, $attmonth);
+                        $stArr->execute();
+                        $calArrearAmount = floatval($stArr->get_result()->fetch_assoc()['totArr'] ?? 0);
+                        $stArr->close();
+                    }
                     $EPFdata = [];
                     $ESICdata = [];
                     $deductionData = [];
@@ -824,11 +1553,16 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
     $CalculatedPresentDays=0;
     $emplt="";
     $sno=1;
+    $processedEmpIds = [];
     if(count($empatt)>0){
         foreach ($empatt as $calatkey) {
+            $processedEmpIds[] = $calatkey['EmployeeID'];
             // TotalDaysInMonth,WorkingDaysInMonth,WeekOffDays,TotalPayableDays
+            $daysinmonth = intval($calatkey['TotalDaysInMonth'] ?? 0);
+            if ($daysinmonth <= 0) {
+                $daysinmonth = intval(date("t", strtotime($salaryyearmonth . "-01")));
+            }
             $CalculatedPresentDays = (isset($calatkey['TotalPayableDays']) && $calatkey['TotalPayableDays'] !== '' && floatval($calatkey['TotalPayableDays']) >= 0) ? floatval($calatkey['TotalPayableDays']) : floatval($calatkey['CalculatedPresentDays']);
-            $daysinmonth = $calatkey['TotalDaysInMonth'];
             $workingdaysinmonth = $calatkey['WorkingDaysInMonth'];
             $emplist = fetchEmployeeData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $calatkey['EmployeeID']);
             // print_r($emplist);
@@ -836,6 +1570,10 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                 $empname="";
                 foreach ($emplist as $eemkey) {
                     $empname = $eemkey['FirstName'].' '.$eemkey['MiddleName'].' '.$eemkey['LastName'];
+                    $isAttReq = strtolower(trim($eemkey['isAttendanceRequired'] ?? 'yes'));
+                    if ($isAttReq === 'no') {
+                        $CalculatedPresentDays = floatval($daysinmonth);
+                    }
 
                     // checkcalculated Salary
                     $caltdsal = getEmployeeCalculatedSalary($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth, "EmployeeID", $eemkey['EmployeeID']);
@@ -861,6 +1599,16 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                     $calEmpOtherDeduction = 0;
                     $calOvertimePay = 0;
                     $calArrearAmount = 0;
+                    ensureEmployeeArrearTableExists($hrmconn);
+                    $tblArrearName = getActualHrmTableName($hrmconn, 'hrm_employeearrear');
+                    $stArr = $hrmconn->prepare("SELECT IFNULL(SUM(ArrearAmount), 0) as totArr FROM `{$tblArrearName}` WHERE EmployeeID = ? AND SalaryYear = ? AND SalaryMonth = ? AND (Status IS NULL OR Status != 'Rejected')");
+                    if ($stArr) {
+                        $empIdVal = intval($eemkey['EmployeeID']);
+                        $stArr->bind_param("iii", $empIdVal, $attyear, $attmonth);
+                        $stArr->execute();
+                        $calArrearAmount = floatval($stArr->get_result()->fetch_assoc()['totArr'] ?? 0);
+                        $stArr->close();
+                    }
                     $ttldeduction =0;
                     $netPayAmount = 0;
                     $AdvdeductionPerMonth=0;
@@ -886,7 +1634,6 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                         $calEmpTaxDeduction = 0;
                         $calEmpOtherDeduction = 0;
                         $calOvertimePay = 0;
-                        $calArrearAmount = 0;
                         $ttldeduction =0;
                         $netPayAmount = 0;
                         if(count($empddct)>0){
@@ -934,9 +1681,10 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                     }                    
 
                     $empDashUrl = 'empPanel/index.php?empid='.$eemkey['EmployeeID'].'&accessby=adminu';
-                    $empCombinedLink = '<a href="'.$empDashUrl.'" target="_blank" class="text-decoration-none" title="Click to open Employee Dashboard for attendance edit/correction"><span class="fw-bold text-danger me-1">'.$eemkey['EmployeeID'].'</span> - '.$empname.'</a> <sup>'.$calst.'</sup>';
+                    $noAttBadge = ($isAttReq === 'no') ? ' <sup><span class="badge bg-warning text-dark ms-1" style="font-size:10px;"><i class="ti ti-calendar-off me-1"></i>No Att Req</span></sup>' : '';
+                    $empCombinedLink = '<a href="'.$empDashUrl.'" target="_blank" class="text-decoration-none" title="Click to open Employee Dashboard for attendance edit/correction"><span class="fw-bold text-danger me-1">'.$eemkey['EmployeeID'].'</span> - '.$empname.'</a> <sup>'.$calst.'</sup>' . $noAttBadge;
 
-                    $emplt .= '<tr data-companyid="'.$companyid.'" data-subcompanyid="'.$subcompanyid.'" data-projectid="'.$projectid.'" data-employeeid="'.$eemkey['EmployeeID'].'" data-employeename="'.$empname.'" data-attendanceyear="'.$attyear.'" data-attendancemonth="'.$attmonth.'" data-calculatedstatus="'.$calculatedstatus.'" data-netpayableamount="'.$netPayAmount.'" data-roundoff="'.$roundOffVal.'" data-advdeduction="'.$AdvdeductionPerMonth.'">
+                    $emplt .= '<tr data-companyid="'.$companyid.'" data-subcompanyid="'.$subcompanyid.'" data-projectid="'.$projectid.'" data-employeeid="'.$eemkey['EmployeeID'].'" data-employeename="'.$empname.'" data-attendanceyear="'.$attyear.'" data-attendancemonth="'.$attmonth.'" data-calculatedstatus="'.$calculatedstatus.'" data-netpayableamount="'.$netPayAmount.'" data-roundoff="'.$roundOffVal.'" data-advdeduction="'.$AdvdeductionPerMonth.'" data-arrearamount="'.$calArrearAmount.'">
                        <td>'.$sno.'</td>
                        <td class="employeename text-start" style="text-align:left !important;">'.$empCombinedLink.'</td>
                        <td class="grosssalary fw-semibold text-dark">'.$grossSalaryMaster.'</td>
@@ -945,6 +1693,7 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                        <td class="hra">'.$calHRA.'</td>
                        <td class="allowances">'.$calConveyance.'</td>
                        <td class="allowances">'.$calAllowance.'</td>
+                       <td class="arrearamount fw-semibold text-primary">'.$calArrearAmount.'</td>
                        <td class="epfdeduction">'.$calEmpPFContribution.'</td>
                        <td class="esicdeduction">'.$calEmpESICContribution.'</td>
                        <td class="emptaxdeduction">'.$calEmpTaxDeduction.'</td>
@@ -956,8 +1705,145 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
             }
             $sno++;
         }
-    }else{
-        $emplt .= '';
+    }
+
+    // Also include any active employees whose attendance is NOT required (isAttendanceRequired = 'no') but not yet in $empatt
+    $allEligible = fetchEmployeeDataForSalaryCalculation($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth);
+    if (!empty($allEligible)) {
+        foreach ($allEligible as $eemkey) {
+            if (in_array($eemkey['EmployeeID'], $processedEmpIds)) {
+                continue;
+            }
+            $isAttReq = strtolower(trim($eemkey['isAttendanceRequired'] ?? 'yes'));
+            if ($isAttReq !== 'no') {
+                continue;
+            }
+            $processedEmpIds[] = $eemkey['EmployeeID'];
+
+            $daysinmonth = intval(date("t", strtotime($salaryyearmonth . "-01")));
+            $CalculatedPresentDays = floatval($daysinmonth);
+            $workingdaysinmonth = $daysinmonth;
+            $empname = trim($eemkey['FirstName'].' '.$eemkey['MiddleName'].' '.$eemkey['LastName']);
+
+            // checkcalculated Salary
+            $caltdsal = getEmployeeCalculatedSalary($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth, "EmployeeID", $eemkey['EmployeeID']);
+            $calculatedstatus = "";
+            $calst = "";
+            if (count($caltdsal) > 0) {
+                $calculatedstatus = "calculated";
+                $calst = "<span class='badge badge-pill badge-success'>calculated</span>";
+            }
+
+            // employee salary details
+            $empsl = fetchEmployeeSalaryData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $eemkey['EmployeeID'], $salaryyearmonth);
+            if (empty($empsl)) {
+                $empsl = fetchEmployeeSalaryData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $eemkey['EmployeeID'], null);
+            }
+            $calGross = 0;
+            $calBasic = 0;
+            $calHRA = 0;
+            $calConveyance = 0;
+            $calAllowance = 0;
+            $calEmpPFContribution = 0;
+            $calEmpESICContribution = 0;
+            $calEmpTaxDeduction = 0;
+            $calEmpOtherDeduction = 0;
+            $calOvertimePay = 0;
+            $calArrearAmount = 0;
+            ensureEmployeeArrearTableExists($hrmconn);
+            $tblArrearName = getActualHrmTableName($hrmconn, 'hrm_employeearrear');
+            $stArr = $hrmconn->prepare("SELECT IFNULL(SUM(ArrearAmount), 0) as totArr FROM `{$tblArrearName}` WHERE EmployeeID = ? AND SalaryYear = ? AND SalaryMonth = ? AND (Status IS NULL OR Status != 'Rejected')");
+            if ($stArr) {
+                $empIdVal = intval($eemkey['EmployeeID']);
+                $stArr->bind_param("iii", $empIdVal, $attyear, $attmonth);
+                $stArr->execute();
+                $calArrearAmount = floatval($stArr->get_result()->fetch_assoc()['totArr'] ?? 0);
+                $stArr->close();
+            }
+            $ttldeduction = 0;
+            $netPayAmount = 0;
+            $AdvdeductionPerMonth = 0;
+            $grossSalaryMaster = 0;
+            if (count($empsl) > 0) {
+                $emkkey = $empsl[0];
+                $grossSalaryMaster = floatval($emkkey['GrossSalary'] ?? 0);
+                $calGross = calculateGrossSalary($emkkey['GrossSalary'], $daysinmonth, $CalculatedPresentDays);
+                $calBasic = calculateBasicSalary($emkkey['BasicSalary'], $daysinmonth, $CalculatedPresentDays);
+                $calHRA = calculateHRASalary($emkkey['HRA'], $daysinmonth, $CalculatedPresentDays);
+                $calConveyance = calculateConveyanceSalary($emkkey['ConveyanceAllowance'], $daysinmonth, $CalculatedPresentDays);
+                $calAllowance = calculateAllowanceSalary($emkkey['SpecialAllowance'], $daysinmonth, $CalculatedPresentDays);
+
+                $empSalary = fetchEmployeeAdvanceMasterData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $eemkey['EmployeeID']);
+                $AdvdeductionPerMonth = min($empSalary[0]['NetAdvance'] ?? 0, $empSalary[0]['DeductionPerMonth'] ?? 0);
+
+                $empddct = getEmployeeDeductionsComponents($hrmconn, $companyid, $subcompanyid, $projectid, $eemkey['EmployeeID']);                            
+                if (count($empddct) > 0) {
+                    foreach ($empddct as $empddkey) {
+                        if ($empddkey['DeductionId'] == 1) {
+                            $pfDetails = calculatePFDetails_Salary($calBasic);
+                            $calEmpPFContribution = $pfDetails['employee_contribution'];
+                        } else if ($empddkey['DeductionId'] == 3) {
+                            $esicDetails = calculateESIC_Salary($emkkey['GrossSalary'], $calBasic);
+                            $calEmpESICContribution = $esicDetails['employee_contribution'];
+                        } else if ($empddkey['DeductionId'] == 4) {
+                            $dedType = strtolower($empddkey['EmployeeDeductionType'] ?? '');
+                            $dedBase = strtolower($empddkey['EmployeeDeductionBase'] ?? '');
+                            if ($dedType == "" || $dedType == "fixed") {
+                                $calEmpTaxDeduction = floatval($empddkey['EmployeeDeductionValue'] ?? 0);
+                            } else if ($dedType == "percentage") {
+                                if ($dedBase == "gross") {
+                                    $calEmpTaxDeduction = round(($calGross * floatval($empddkey['EmployeeDeductionValue'])) / 100, 2);
+                                } else if ($dedBase == "basic") {
+                                    $calEmpTaxDeduction = round(($calBasic * floatval($empddkey['EmployeeDeductionValue'])) / 100, 2);
+                                }
+                            }
+                        } else {
+                            $dedBase = strtolower($empddkey['EmployeeDeductionBase'] ?? '');
+                            if ($dedBase == "gross") {
+                                $calEmpOtherDeduction += calculateOtherDeduction_Salary($empddkey['EmployeeDeductionType'], $empddkey['EmployeeDeductionValue'], $calGross);
+                            } else if ($dedBase == "basic") {
+                                $calEmpOtherDeduction += calculateOtherDeduction_Salary($empddkey['EmployeeDeductionType'], $empddkey['EmployeeDeductionValue'], $calBasic);
+                            } else {
+                                $calEmpOtherDeduction += calculateOtherDeduction_Salary($empddkey['EmployeeDeductionType'], $empddkey['EmployeeDeductionValue'], "");
+                            }
+                        }
+                    }
+                }
+                $ttldeduction = floatval($calEmpPFContribution + $calEmpESICContribution + $calEmpTaxDeduction + $calEmpOtherDeduction);
+                $grossEarnings = floatval($calBasic + $calHRA + $calConveyance + $calAllowance + $calOvertimePay + $calArrearAmount);
+                $netSalaryBeforeAdv = floatval($grossEarnings - $ttldeduction);
+
+                if (floatval($AdvdeductionPerMonth) > floatval($netSalaryBeforeAdv)) {
+                    $AdvdeductionPerMonth = max(0, $netSalaryBeforeAdv);
+                }
+                $rawNetPayAmount = max(0, floatval($netSalaryBeforeAdv) - floatval($AdvdeductionPerMonth));
+                $netPayAmount = round($rawNetPayAmount);
+                $roundOffVal = round($netPayAmount - $rawNetPayAmount, 2);
+            }
+
+            $empDashUrl = 'empPanel/index.php?empid=' . $eemkey['EmployeeID'] . '&accessby=adminu';
+            $noAttBadge = ' <sup><span class="badge bg-warning text-dark ms-1" style="font-size:10px;"><i class="ti ti-calendar-off me-1"></i>No Att Req</span></sup>';
+            $empCombinedLink = '<a href="' . $empDashUrl . '" target="_blank" class="text-decoration-none"><span class="fw-bold text-danger me-1">' . $eemkey['EmployeeID'] . '</span> - ' . $empname . '</a> <sup>' . $calst . '</sup>' . $noAttBadge;
+
+            $emplt .= '<tr data-companyid="' . $companyid . '" data-subcompanyid="' . $subcompanyid . '" data-projectid="' . $projectid . '" data-employeeid="' . $eemkey['EmployeeID'] . '" data-employeename="' . $empname . '" data-attendanceyear="' . $attyear . '" data-attendancemonth="' . $attmonth . '" data-calculatedstatus="' . $calculatedstatus . '" data-netpayableamount="' . $netPayAmount . '" data-roundoff="' . $roundOffVal . '" data-advdeduction="' . $AdvdeductionPerMonth . '" data-arrearamount="' . $calArrearAmount . '">
+               <td>' . $sno . '</td>
+               <td class="employeename text-start" style="text-align:left !important;">' . $empCombinedLink . '</td>
+               <td class="grosssalary fw-semibold text-dark">' . $grossSalaryMaster . '</td>
+               <td class="presentdays">' . $CalculatedPresentDays . '</td>
+               <td class="basic">' . $calBasic . '</td>
+               <td class="hra">' . $calHRA . '</td>
+               <td class="allowances">' . $calConveyance . '</td>
+               <td class="allowances">' . $calAllowance . '</td>
+               <td class="arrearamount fw-semibold text-primary">' . $calArrearAmount . '</td>
+               <td class="epfdeduction">' . $calEmpPFContribution . '</td>
+               <td class="esicdeduction">' . $calEmpESICContribution . '</td>
+               <td class="emptaxdeduction">' . $calEmpTaxDeduction . '</td>
+               <td class="advdeduction" contenteditable="true">' . $AdvdeductionPerMonth . '</td>
+               <td class="otherdeduction">' . $calEmpOtherDeduction . '</td>
+               <td class="netpayable">' . $netPayAmount . '</td>
+           </tr>';
+            $sno++;
+        }
     }
     echo json_encode($emplt);   
 }else if($action=="CalculatedSalaryData"){
@@ -1045,27 +1931,6 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
             $currentEmpName = $empSalkey['employeename'] ?? '';
 
             try {
-                $empatt = fetchEmployeeCalculatedAttendance($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth, "EmployeeID", $currentEmpId);
-                if(empty($empatt)){
-                    $SalaryResultMsg[] = [
-                        'status' => 'error',
-                        'message' => 'Attendance not calculated for this month',
-                        'employeeid' => $currentEmpId,
-                        'employeename' => $currentEmpName
-                    ];
-                    continue;
-                }
-
-                $calatkey = $empatt[0];
-                $CalculatedPresentDays = (isset($calatkey['TotalPayableDays']) && $calatkey['TotalPayableDays'] !== '' && floatval($calatkey['TotalPayableDays']) >= 0) 
-                    ? floatval($calatkey['TotalPayableDays']) 
-                    : floatval($calatkey['CalculatedPresentDays'] ?? 0);
-                
-                $daysinmonth = intval($calatkey['TotalDaysInMonth'] ?? 0);
-                if($daysinmonth <= 0){
-                    $daysinmonth = intval(date("t", strtotime($salaryyearmonth . "-01")));
-                }
-
                 $emplist = fetchEmployeeData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $currentEmpId);
                 if(empty($emplist)){
                     $SalaryResultMsg[] = [
@@ -1080,6 +1945,36 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                 $eemkey = $emplist[0];
                 $empname = trim($eemkey['FirstName'] . ' ' . $eemkey['MiddleName'] . ' ' . $eemkey['LastName']);
                 if(empty($currentEmpName)) $currentEmpName = $empname;
+                $isAttReq = strtolower(trim($eemkey['isAttendanceRequired'] ?? 'yes'));
+
+                $empatt = fetchEmployeeCalculatedAttendance($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth, "EmployeeID", $currentEmpId);
+                if(empty($empatt)){
+                    if ($isAttReq === 'no') {
+                        $daysinmonth = intval(date("t", strtotime($salaryyearmonth . "-01")));
+                        $CalculatedPresentDays = floatval($daysinmonth);
+                    } else {
+                        $SalaryResultMsg[] = [
+                            'status' => 'error',
+                            'message' => 'Attendance not calculated for this month',
+                            'employeeid' => $currentEmpId,
+                            'employeename' => $currentEmpName
+                        ];
+                        continue;
+                    }
+                } else {
+                    $calatkey = $empatt[0];
+                    $daysinmonth = intval($calatkey['TotalDaysInMonth'] ?? 0);
+                    if($daysinmonth <= 0){
+                        $daysinmonth = intval(date("t", strtotime($salaryyearmonth . "-01")));
+                    }
+                    if ($isAttReq === 'no') {
+                        $CalculatedPresentDays = floatval($daysinmonth);
+                    } else {
+                        $CalculatedPresentDays = (isset($calatkey['TotalPayableDays']) && $calatkey['TotalPayableDays'] !== '' && floatval($calatkey['TotalPayableDays']) >= 0) 
+                            ? floatval($calatkey['TotalPayableDays']) 
+                            : floatval($calatkey['CalculatedPresentDays'] ?? 0);
+                    }
+                }
 
                 // Employee salary details (with fallback if dated version doesn't exist)
                 $empsl = fetchEmployeeSalaryData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $currentEmpId, $salaryyearmonth);
@@ -1118,6 +2013,15 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                 $calEmpOtherDeduction = 0;
                 $calOvertimePay = 0;
                 $calArrearAmount = 0;
+                ensureEmployeeArrearTableExists($hrmconn);
+                $tblArrearName = getActualHrmTableName($hrmconn, 'hrm_employeearrear');
+                $stArr = $hrmconn->prepare("SELECT IFNULL(SUM(ArrearAmount), 0) as totArr FROM `{$tblArrearName}` WHERE EmployeeID = ? AND SalaryYear = ? AND SalaryMonth = ? AND (Status IS NULL OR Status != 'Rejected')");
+                if ($stArr) {
+                    $stArr->bind_param("iii", $currentEmpId, $attyear, $attmonth);
+                    $stArr->execute();
+                    $calArrearAmount = floatval($stArr->get_result()->fetch_assoc()['totArr'] ?? 0);
+                    $stArr->close();
+                }
                 $EPFdata = [];
                 $ESICdata = [];
                 $deductionData = [];
@@ -1262,6 +2166,10 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                     $salId = intval($SalaryResult['SalaryID']);
                     @$hrmconn->query("UPDATE hrm_EmployeeCalculatedSalary SET NetSalary = '{$roundedNetSalary}', RoundOff = '{$roundOffVal}' WHERE SalaryID = '{$salId}'");
 
+                    // Update linked employee arrears to Processed status
+                    $tblArrearName = getActualHrmTableName($hrmconn, 'hrm_employeearrear');
+                    @$hrmconn->query("UPDATE `{$tblArrearName}` SET Status = 'Processed', SalaryID = '{$salId}' WHERE EmployeeID = '{$currentEmpId}' AND SalaryYear = '{$attyear}' AND SalaryMonth = '{$attmonth}' AND (Status IS NULL OR Status != 'Rejected')");
+
                     if(!empty($deductionData)){
                         foreach ($deductionData as &$ded) {
                             $ded['DeductedFromSalaryId'] = $salId;
@@ -1284,6 +2192,33 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
                         try {
                             insertEmployeeAdvanceSummary($hrmconn, '', $projectid, $currentEmpId, date('Y-m-d'), $AdvanceDeduction, '', '', '', $description, 'Debit', 'AdjustSalary', '', $MonthYearSalary, '', $salId);
                         } catch(Exception $ex) {}
+                    }
+
+                    if ($isAttReq === 'no') {
+                        // Keep hrm_EmployeeCalculateAttendance synchronized with 100% full payable days & 0 LOP
+                        $tblCalcAtt = getActualHrmTableName($hrmconn, 'hrm_employeecalculateattendance');
+                        $checkAtt = $hrmconn->prepare("SELECT AttendanceID FROM `{$tblCalcAtt}` WHERE EmployeeID = ? AND AttendanceYear = ? AND AttendanceMonth = ?");
+                        if ($checkAtt) {
+                            $checkAtt->bind_param("iii", $currentEmpId, $attyear, $attmonth);
+                            $checkAtt->execute();
+                            $attRes = $checkAtt->get_result();
+                            if ($attRes->num_rows > 0) {
+                                $updAtt = $hrmconn->prepare("UPDATE `{$tblCalcAtt}` 
+                                    SET TotalDaysInMonth = ?, WorkingDaysInMonth = ?, PresentDays = ?, CalculatedPresentDays = ?, TotalPayableDays = ?, AbsentDays = 0, LOP = 0, LateArrivals = 0, LateDeductionDays = 0, latedeductiondays = 0, Comments = 'Attendance Not Required - Full Salary Calculated' 
+                                    WHERE EmployeeID = ? AND AttendanceYear = ? AND AttendanceMonth = ?");
+                                $updAtt->bind_param("dddddiii", $daysinmonth, $daysinmonth, $daysinmonth, $daysinmonth, $daysinmonth, $currentEmpId, $attyear, $attmonth);
+                                $updAtt->execute();
+                                $updAtt->close();
+                            } else {
+                                $insAtt = $hrmconn->prepare("INSERT INTO `{$tblCalcAtt}` 
+                                    (EmployeeID, CompanyID, SubCompanyID, ProjectID, AttendanceYear, AttendanceMonth, TotalDaysInMonth, WorkingDaysInMonth, WeekOffDays, HoliDays, PresentDays, AbsentDays, TotalApproveLeave, HalfDays, LateArrivals, ExtraWorkingDays, CalculatedPresentDays, LOP, TotalPayableDays, Comments, created_by) 
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, 0, 0, 0, ?, 0, ?, 'Attendance Not Required - Full Salary Calculated', ?)");
+                                $insAtt->bind_param("isssiiddddds", $currentEmpId, $companyid, $subcompanyid, $projectid, $attyear, $attmonth, $daysinmonth, $daysinmonth, $daysinmonth, $daysinmonth, $daysinmonth, $loginname);
+                                $insAtt->execute();
+                                $insAtt->close();
+                            }
+                            $checkAtt->close();
+                        }
                     }
                 }
 
@@ -2321,14 +3256,14 @@ function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Projec
     }
 
     // Initialize totals
-    $ttl_gs = $ttl_bs = $ttl_hs = $ttl_as = $ttl_ditax = $ttl_dpf = $ttl_dsi = $ttl_dod = $ttl_ntpay = 0;
+    $ttl_gs = $ttl_bs = $ttl_hs = $ttl_conv = $ttl_as = $ttl_arr = $ttl_ditax = $ttl_dpf = $ttl_dsi = $ttl_dod = $ttl_ntpay = 0;
 
     ob_start(); // Start capturing HTML
     ?>
     <table id="SalaryReporthtml" style="color:black;">
         <thead>
-            <tr><th colspan="16" style="font-weight:bold; font-size:16px; color: black;">Company Name: <?php echo $projectname; ?></th></tr>
-            <tr><th colspan="16" style="font-weight:bold; font-size:16px; color: black;">Titile : Salary Sheet Report for the Month of <?php echo $salaryyearmonth; ?></th></tr>
+            <tr><th colspan="18" style="font-weight:bold; font-size:16px; color: black;">Company Name: <?php echo $projectname; ?></th></tr>
+            <tr><th colspan="18" style="font-weight:bold; font-size:16px; color: black;">Titile : Salary Sheet Report for the Month of <?php echo $salaryyearmonth; ?></th></tr>
             <tr>
                 <th style="width:50px;">S. No.</th>
                 <th>Employee Name</th>
@@ -2337,6 +3272,8 @@ function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Projec
                 <th>Basic Salary</th>
                 <th>HRA</th>
                 <th>Conveyance</th>
+                <th>Allowances</th>
+                <th>Arr. Amount</th>
                 <th>Itax Deduction</th>
                 <th>EPF Deduction</th>
                 <th>ESIC Deduction</th>
@@ -2389,6 +3326,7 @@ function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Projec
             $calcNet = floatval(($row['BasicSalary'] ?? 0) + ($row['HRA'] ?? 0) + ($row['Conveyance'] ?? 0) + ($row['Allowances'] ?? 0) + ($row['OvertimePay'] ?? 0) + ($row['ArrearAmount'] ?? 0)) - (floatval($INCOMTAX + $EPF + $ESIC + $OtherDeduction) + floatval($row['AdvanceDeduction'] ?? 0));
             $netSalaryVal = (isset($row['NetSalary']) && floatval($row['NetSalary']) > 0) ? floatval($row['NetSalary']) : max(0, $calcNet);
             $netSalaryFormatted = number_format($netSalaryVal, 2, '.', '');
+            $arrAmt = floatval($row['ArrearAmount'] ?? 0);
             ?>
             <tr>
                 <td><center><?php echo $i++; ?></center></td>
@@ -2397,7 +3335,9 @@ function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Projec
                 <td style="mso-number-format:'\@';"><center><?php echo $row['GrossSalary']; ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $row['BasicSalary']; ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $row['HRA']; ?></center></td>
+                <td style="mso-number-format:'\@';"><center><?php echo $row['Conveyance'] ?? 0; ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $row['Allowances']; ?></center></td>
+                <td style="mso-number-format:'\@';"><center><?php echo $arrAmt; ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $INCOMTAX; ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $EPF; ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $ESIC; ?></center></td>
@@ -2413,7 +3353,9 @@ function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Projec
             $ttl_gs += $row['GrossSalary'];
             $ttl_bs += $row['BasicSalary'];
             $ttl_hs += $row['HRA'];
+            $ttl_conv += ($row['Conveyance'] ?? 0);
             $ttl_as += $row['Allowances'];
+            $ttl_arr += $arrAmt;
             $ttl_ditax += $INCOMTAX;
             $ttl_dpf += $EPF;
             $ttl_dsi += $ESIC;
@@ -2428,7 +3370,9 @@ function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Projec
                 <td><center><?php echo $ttl_gs; ?></center></td>
                 <td><center><?php echo $ttl_bs; ?></center></td>
                 <td><center><?php echo $ttl_hs; ?></center></td>
+                <td><center><?php echo $ttl_conv; ?></center></td>
                 <td><center><?php echo $ttl_as; ?></center></td>
+                <td><center><?php echo $ttl_arr; ?></center></td>
                 <td><center><?php echo $ttl_ditax; ?></center></td>
                 <td><center><?php echo $ttl_dpf; ?></center></td>
                 <td><center><?php echo $ttl_dsi; ?></center></td>

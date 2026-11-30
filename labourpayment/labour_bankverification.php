@@ -844,6 +844,20 @@ if (count($dddr) > 0) {
               </div>
             </div>
 
+            <!-- Verification Remark Section (With Action Do) -->
+            <div class="col-md-12" id="edit_remark_container">
+              <label class="form-label small fw-bold text-muted mb-1 d-flex justify-content-between align-items-center">
+                <span>
+                  <i class="ti ti-message-dots text-primary me-1"></i> Remark <span class="text-danger" id="edit_remark_req_star" style="display: none;">*</span>
+                </span>
+                <small class="text-muted fw-normal" id="edit_remark_subtext">(Optional)</small>
+              </label>
+              <textarea class="form-control form-control-sm bg-light border-0 fw-semibold" id="edit_verify_remark" name="verifyremark_text" rows="2" placeholder="Write verification remark here..."></textarea>
+              
+              <!-- Quick Remark Suggestion Chips -->
+              <div class="d-flex flex-wrap gap-1 mt-1.5" id="edit_quick_remark_tags"></div>
+            </div>
+
             <!-- Cancel Cheque / Passbook File Upload & Preview -->
             <div class="col-md-12">
               <label class="form-label small fw-bold text-muted">Attach Cheque / Passbook Document (Optional / Replace)</label>
@@ -1341,7 +1355,7 @@ $(document).ready(function() {
           <label class="form-label small fw-bold text-success mb-2 d-block">
             <i class="ti ti-shield-check me-1"></i> What is the verification source? <span class="text-danger">*</span>
           </label>
-          <div class="d-flex flex-column gap-2">
+          <div class="d-flex flex-column gap-2 mb-2">
             <div class="form-check">
               <input class="form-check-input" type="radio" name="swal_quick_verify_source" id="swal_quick_online" value="Online/Bank" checked>
               <label class="form-check-label small fw-semibold cursor-pointer text-dark" for="swal_quick_online">
@@ -1354,6 +1368,10 @@ $(document).ready(function() {
                 2. Physical Document
               </label>
             </div>
+          </div>
+          <div class="mt-2 pt-2 border-top border-success-subtle">
+            <label class="form-label small fw-bold text-muted mb-1 d-block"><i class="ti ti-message-dots text-success me-1"></i> Remark (Optional)</label>
+            <input type="text" class="form-control form-control-sm bg-white" id="swal_quick_verify_remark" placeholder="Write remark (e.g. Passbook checked)...">
           </div>
         </div>
       `,
@@ -1369,7 +1387,8 @@ $(document).ready(function() {
           Swal.showValidationMessage('Please select a verification source');
           return false;
         }
-        return source;
+        const remark = ($('#swal_quick_verify_remark').val() || '').trim();
+        return remark ? `${source} - ${remark}` : source;
       }
     }).then((result) => {
       if (result.isConfirmed && result.value) {
@@ -1445,7 +1464,47 @@ $(document).ready(function() {
       $('#edit_unverify_reason_container').slideUp(200);
       $('#edit_verify_source_container').slideUp(200);
     }
+    updateEditRemarkUI(val);
   });
+
+  function updateEditRemarkUI(status) {
+    const $subtext = $('#edit_remark_subtext');
+    const $star = $('#edit_remark_req_star');
+    const $textarea = $('#edit_verify_remark');
+    const $tags = $('#edit_quick_remark_tags');
+
+    let tagsHtml = '';
+    if (status === 'Verified') {
+      $subtext.text('(Optional)').removeClass('text-danger').addClass('text-muted');
+      $star.hide();
+      $textarea.attr('placeholder', 'Write verification remark (e.g. Passbook verified, online bank confirmed)...');
+      const vTags = ["Passbook Verified", "Online Bank Verified", "Account & Name Matched", "Original Document Checked"];
+      tagsHtml = vTags.map(t => `<button type="button" class="btn btn-sm py-0 px-2 rounded-pill border bg-white text-secondary" style="font-size:10.5px; border-color:#e2e8f0 !important;" onclick="window.addEditRemarkTag('${t}')">+ ${t}</button>`).join('');
+    } else if (status === 'Pending') {
+      $subtext.text('(Optional)').removeClass('text-danger').addClass('text-muted');
+      $star.hide();
+      $textarea.attr('placeholder', 'Write additional un-verify remark / notes...');
+      const pTags = ["Mismatch Account No", "Mismatch IFSC Code", "Mismatch Account Holder Name", "Clear Document Required"];
+      tagsHtml = pTags.map(t => `<button type="button" class="btn btn-sm py-0 px-2 rounded-pill border bg-white text-secondary" style="font-size:10.5px; border-color:#e2e8f0 !important;" onclick="window.addEditRemarkTag('${t}')">+ ${t}</button>`).join('');
+    } else if (status === 'Rejected') {
+      $subtext.text('(Required for rejection)').removeClass('text-muted').addClass('text-danger fw-semibold');
+      $star.show();
+      $textarea.attr('placeholder', 'Write reason for rejecting bank verification (Required)...');
+      const rTags = ["Invalid A/C or IFSC Code", "Name Mismatch with Bank Record", "Blurred / Unreadable Document", "Account Inactive / Dormant"];
+      tagsHtml = rTags.map(t => `<button type="button" class="btn btn-sm py-0 px-2 rounded-pill border bg-white text-danger" style="font-size:10.5px; border-color:#fca5a5 !important; background-color:#fef2f2 !important;" onclick="window.addEditRemarkTag('${t}')">+ ${t}</button>`).join('');
+    }
+    $tags.html(tagsHtml);
+  }
+
+  window.addEditRemarkTag = function(tagText) {
+    const cur = $('#edit_verify_remark').val().trim();
+    if (!cur) {
+      $('#edit_verify_remark').val(tagText);
+    } else if (cur.indexOf(tagText) === -1) {
+      $('#edit_verify_remark').val(cur + ', ' + tagText);
+    }
+    $('#edit_verify_remark').focus();
+  };
 
   // Toggle display name when Checkbox 3 is toggled
   $('#edit_chk_mismatch_name').on('change', function() {
@@ -1503,6 +1562,24 @@ $(document).ready(function() {
         }
       }
     }
+
+    // Populate Custom Remark in Textarea
+    let cleanRemark = curRemark;
+    cleanRemark = cleanRemark.replace(/^(Online\/Bank|Physical Document)\s*[-–:|]\s*/i, '');
+    if (cleanRemark === 'Online/Bank' || cleanRemark === 'Physical Document') {
+      cleanRemark = '';
+    }
+    if (curStatus.toLowerCase() === 'pending') {
+      let pRem = cleanRemark;
+      pRem = pRem.replace(/Mismatch Account No/gi, '')
+                 .replace(/Mismatch IFSC Code/gi, '')
+                 .replace(/Mismatch Account holder Name\s*\([^)]*\)/gi, '')
+                 .replace(/Mismatch Account holder Name/gi, '')
+                 .replace(/^[\s,;:-]+|[\s,;:-]+$/g, '');
+      cleanRemark = pRem;
+    }
+    $('#edit_verify_remark').val(cleanRemark);
+    updateEditRemarkUI(curStatus);
 
     if (curStatus.toLowerCase() === 'pending') {
       $('#edit_unverify_reason_container').show();
@@ -1563,6 +1640,8 @@ $(document).ready(function() {
 
     const vStat = $('#edit_verifystatus').val();
     let verifyRemark = '';
+    const customRemark = ($('#edit_verify_remark').val() || '').trim();
+
     if (vStat === 'Verified') {
       const vSource = $('input[name="edit_verify_source"]:checked').val();
       if (!vSource) {
@@ -1570,14 +1649,22 @@ $(document).ready(function() {
         $('#edit_source_online').focus();
         return;
       }
-      verifyRemark = vSource;
+      if (customRemark) {
+        if (customRemark.toLowerCase().indexOf(vSource.toLowerCase()) === 0) {
+          verifyRemark = customRemark;
+        } else {
+          verifyRemark = `${vSource} - ${customRemark}`;
+        }
+      } else {
+        verifyRemark = vSource;
+      }
     } else if (vStat === 'Pending') {
       const isMismatchAcc = $('#edit_chk_mismatch_acc').is(':checked');
       const isMismatchIfsc = $('#edit_chk_mismatch_ifsc').is(':checked');
       const isMismatchName = $('#edit_chk_mismatch_name').is(':checked');
 
-      if (!isMismatchAcc && !isMismatchIfsc && !isMismatchName) {
-        showErrorToast('Please select at least 1 reason for Un-Verified Bank Details.');
+      if (!isMismatchAcc && !isMismatchIfsc && !isMismatchName && !customRemark) {
+        showErrorToast('Please select at least 1 reason or write a remark for Un-Verified Bank Details.');
         $('#edit_chk_mismatch_acc').focus();
         return;
       }
@@ -1598,7 +1685,20 @@ $(document).ready(function() {
         }
         remarks.push(`Mismatch Account holder Name (${dName})`);
       }
+      if (customRemark) {
+        const alreadyIn = remarks.some(r => r.toLowerCase() === customRemark.toLowerCase());
+        if (!alreadyIn) {
+          remarks.push(customRemark);
+        }
+      }
       verifyRemark = remarks.join(', ');
+    } else if (vStat === 'Rejected') {
+      if (!customRemark) {
+        showErrorToast('Please write a remark / reason for rejecting the bank verification.');
+        $('#edit_verify_remark').focus();
+        return;
+      }
+      verifyRemark = customRemark;
     }
 
     formData.append('verifyremark', verifyRemark);

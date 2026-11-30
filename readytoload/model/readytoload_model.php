@@ -5931,6 +5931,192 @@ if ($action === 'reverify_allocation_loading') {
 }
 
 // -------------------------------------------------------------
+// ACTION: SET ALLOCATED TRAYS = LOADED TRAYS (Tray Allocation Mismatch popup)
+// Used when the saved tray_count in krf_readystock_allocation.allocatedbed is higher than the trays
+// really loaded, while the loaded trays still hold all the allocated plants (e.g. 128 saved, 120 loaded).
+// Plants are NOT changed. Old row is closed (tedit='1') and a corrected copy is saved.
+// -------------------------------------------------------------
+if ($action === 'match_allocated_trays_to_loaded') {
+    $psono = trim($_REQUEST['psono'] ?? '');
+    $invoiceno = trim($_REQUEST['invoiceno'] ?? '');
+    $stockOrderNo = trim($_REQUEST['stockorder_no'] ?? '');
+    $productId = trim($_REQUEST['product_id'] ?? '');
+    $productName = trim($_REQUEST['product_name'] ?? '');
+    $itemId = (int)($_REQUEST['item_id'] ?? 0);
+
+    if ($itemId > 0 && (empty($productId) || empty($productName))) {
+        $qItem = $krfconn->query("SELECT product_id, product_name, stockorder_no, psono, invoiceno FROM krf_sales_order_items WHERE id = {$itemId} LIMIT 1");
+        if ($qItem && $rItem = $qItem->fetch_assoc()) {
+            if (empty($productId) && !empty($rItem['product_id'])) $productId = trim(strval($rItem['product_id']));
+            if (empty($productName) && !empty($rItem['product_name'])) $productName = trim($rItem['product_name']);
+            if (empty($stockOrderNo) && !empty($rItem['stockorder_no'])) $stockOrderNo = trim($rItem['stockorder_no']);
+            if (empty($psono) && !empty($rItem['psono'])) $psono = trim($rItem['psono']);
+        }
+    }
+    if (empty($psono)) outJson(['status' => 'error', 'message' => 'Order No (psono) is required.']);
+
+    $escPso = mysqli_real_escape_string($krfconn, $psono);
+    $escStock = mysqli_real_escape_string($krfconn, $stockOrderNo);
+    $escPId = mysqli_real_escape_string($krfconn, $productId);
+    $escPName = mysqli_real_escape_string($krfconn, $productName);
+
+    $rsaProdFilter = "";
+    if (!empty($escPId) && !empty($escPName)) $rsaProdFilter = " AND (productid = '{$escPId}' OR productname = '{$escPName}')";
+    elseif (!empty($escPId)) $rsaProdFilter = " AND productid = '{$escPId}'";
+    elseif (!empty($escPName)) $rsaProdFilter = " AND productname = '{$escPName}'";
+
+    // Same allocation rows the mismatch check uses
+    $rsaRows = [];
+    $q1 = $krfconn->query("SELECT * FROM krf_readystock_allocation
+        WHERE (tedit IS NULL OR tedit = '') AND status = 'allocated' AND psono = '{$escPso}' {$rsaProdFilter} ORDER BY id ASC");
+    if ($q1) while ($r = $q1->fetch_assoc()) $rsaRows[] = $r;
+    if (empty($rsaRows)) {
+        $q2 = $krfconn->query("SELECT * FROM krf_readystock_allocation
+            WHERE ((NULLIF(TRIM(psono), '') IS NOT NULL AND psono = '{$escPso}')
+                OR (NULLIF(TRIM('{$escStock}'), '') IS NOT NULL AND (stockorder_no = '{$escStock}' OR allocate_stockorder_no = '{$escStock}')))
+              {$rsaProdFilter}
+              AND LOWER(IFNULL(status, '')) != 'cancel' AND (tedit IS NULL OR tedit = '')
+            ORDER BY (psono = '{$escPso}') DESC, id ASC");
+        if ($q2) while ($r = $q2->fetch_assoc()) $rsaRows[] = $r;
+    }
+    if (empty($rsaRows)) outJson(['status' => 'error', 'message' => 'No allocation found for this order.']);
+
+    // Beds in the allocation JSON (only these rows' beds are changed)
+    $isShifted = false;
+    $allocTrays = 0; $allocPlants = 0;
+    $beds = [];   // [rowIdx, bedIdx, polyhouse_id, bed_name, old_trays]
+    $decoded = [];
+    $allStocks = [];
+    foreach ($rsaRows as $ri => $r) {
+        $sv = strtolower(trim((string)$r['isshifted']));
+        if ($sv === '1' || $sv === 'yes') $isShifted = true;
+        $stk = trim($r['allocate_stockorder_no'] ?: ($r['stockorder_no'] ?: ''));
+        if ($stk !== '') $allStocks[] = $stk;
+        $dec = json_decode((string)$r['allocatedbed'], true);
+        $decoded[$ri] = is_array($dec) ? $dec : null;
+        if (!is_array($dec)) continue;
+        foreach ($dec as $bi => $b) {
+            $t = (int)($b['tray_count'] ?? 0);
+            $allocTrays += $t;
+            $allocPlants += (int)($b['plants'] ?? 0);
+            $beds[] = ['ri' => $ri, 'bi' => $bi, 'ph' => (string)($b['polyhouse_id'] ?? ''), 'bed' => strtolower(trim((string)($b['bed_name'] ?? ($b['bed_no'] ?? '')))), 'old' => $t];
+        }
+    }
+    if (empty($beds) || $allocTrays <= 0) outJson(['status' => 'error', 'message' => 'This allocation has no bed / tray list to update.']);
+    if (!empty($allStocks)) $escStock = mysqli_real_escape_string($krfconn, implode(', ', array_unique($allStocks)));
+
+    // Loaded trays (same rule as the mismatch check)
+    $loadedCondProd = "";
+    if (!empty($escPId) && !empty($escPName)) $loadedCondProd = " AND (productid = '{$escPId}' OR productname = '{$escPName}'" . (!empty($escStock) ? " OR stockorder_no = '{$escStock}' OR dispd_agst_stockorderno = '{$escStock}'" : "") . ")";
+    elseif (!empty($escPId)) $loadedCondProd = " AND (productid = '{$escPId}'" . (!empty($escStock) ? " OR stockorder_no = '{$escStock}' OR dispd_agst_stockorderno = '{$escStock}'" : "") . ")";
+    elseif (!empty($escPName)) $loadedCondProd = " AND (productname = '{$escPName}'" . (!empty($escStock) ? " OR stockorder_no = '{$escStock}' OR dispd_agst_stockorderno = '{$escStock}'" : "") . ")";
+    $loadWhere = "(dispd_agst_psono = '{$escPso}' OR (psono = '{$escPso}' AND (dispd_agst_psono IS NULL OR dispd_agst_psono = '' OR dispd_agst_psono = '{$escPso}')))
+              AND LOWER(TRIM(status)) IN ('loaded', 'readytodispatch', 'ready to dispatch') {$loadedCondProd}";
+    $qL = $krfconn->query("
+        SELECT COUNT(DISTINCT t.uid) AS trays, COALESCE(SUM(t.pl), 0) AS plants FROM (
+            SELECT CAST(COALESCE(NULLIF(barcode, ''), CONCAT('ID_', polyhouseplantid)) AS CHAR(100)) AS uid,
+                   MAX(GREATEST(0, CAST(COALESCE(NULLIF(qtypertray, ''), 126) AS SIGNED) - CAST(IFNULL(failurecount, 0) AS SIGNED))) AS pl
+            FROM krf_polyhouse_plant_details WHERE {$loadWhere}
+            GROUP BY CAST(COALESCE(NULLIF(barcode, ''), CONCAT('ID_', polyhouseplantid)) AS CHAR(100))
+            UNION
+            SELECT CAST(COALESCE(NULLIF(barcode, ''), CONCAT('RTS_', id)) AS CHAR(100)) AS uid,
+                   MAX(CAST(COALESCE(NULLIF(qtypertray, ''), 126) AS SIGNED)) AS pl
+            FROM krf_readytosale_stocks WHERE {$loadWhere}
+            GROUP BY CAST(COALESCE(NULLIF(barcode, ''), CONCAT('RTS_', id)) AS CHAR(100))
+        ) t");
+    $lr = $qL ? $qL->fetch_assoc() : null;
+    $loadedTrays = (int)($lr['trays'] ?? 0);
+    $loadedPlants = (int)($lr['plants'] ?? 0);
+
+    if ($loadedTrays <= 0) outJson(['status' => 'error', 'message' => 'No trays are loaded yet. Load trays first.']);
+    if ($loadedTrays >= $allocTrays) {
+        outJson(['status' => 'error', 'message' => "Loaded trays ({$loadedTrays}) are not fewer than allocated trays ({$allocTrays}). Nothing to reduce."]);
+    }
+    // Loaded trays must still hold all allocated plants (shifted: 1 plant per tray is the free plant)
+    $loadedCanGive = $isShifted ? max(0, $loadedPlants - $loadedTrays) : $loadedPlants;
+    if ($loadedCanGive < $allocPlants) {
+        outJson(['status' => 'error', 'message' => "Cannot update: the {$loadedTrays} loaded trays hold only " . number_format($loadedCanGive) . " plants" . ($isShifted ? " (after 1 free plant per tray)" : "") . ", but " . number_format($allocPlants) . " plants are allocated. Load the remaining trays."]);
+    }
+
+    // Loaded trays per bed, to put the right number on each bed
+    $perBed = [];
+    $qB = $krfconn->query("SELECT polyhouseid, LOWER(TRIM(COALESCE(NULLIF(TRIM(bedrackname), ''), bed_no))) AS bed,
+            COUNT(DISTINCT CAST(COALESCE(NULLIF(barcode, ''), CONCAT('ID_', polyhouseplantid)) AS CHAR(100))) AS trays
+        FROM krf_polyhouse_plant_details WHERE {$loadWhere} GROUP BY polyhouseid, bed");
+    if ($qB) while ($b = $qB->fetch_assoc()) $perBed[(string)$b['polyhouseid'] . '|' . (string)$b['bed']] = (int)$b['trays'];
+
+    // New tray count per bed: loaded trays on that bed (never above the old count), then fit the total to loaded trays
+    foreach ($beds as $k => $b) {
+        $key = $b['ph'] . '|' . $b['bed'];
+        $beds[$k]['new'] = isset($perBed[$key]) ? min($b['old'], $perBed[$key]) : $b['old'];
+    }
+    $sumNew = array_sum(array_column($beds, 'new'));
+    for ($k = count($beds) - 1; $k >= 0 && $sumNew > $loadedTrays; $k--) {   // too many: take off from the last beds
+        $cut = min($beds[$k]['new'], $sumNew - $loadedTrays);
+        $beds[$k]['new'] -= $cut; $sumNew -= $cut;
+    }
+    for ($k = 0; $k < count($beds) && $sumNew < $loadedTrays; $k++) {        // too few: give back up to the old count
+        $add = min($beds[$k]['old'] - $beds[$k]['new'], $loadedTrays - $sumNew);
+        if ($add > 0) { $beds[$k]['new'] += $add; $sumNew += $add; }
+    }
+    if ($sumNew !== $loadedTrays) outJson(['status' => 'error', 'message' => 'Could not match bed trays to loaded trays. Please check the beds.']);
+
+    $changedRows = [];
+    foreach ($beds as $b) {
+        if ($b['new'] === $b['old']) continue;
+        $decoded[$b['ri']][$b['bi']]['tray_count'] = $b['new'];
+        $changedRows[$b['ri']] = true;
+    }
+    if (empty($changedRows)) outJson(['status' => 'error', 'message' => 'Nothing to update.']);
+
+    $now = date('d-M-Y H:i');
+    $krfconn->begin_transaction();
+    try {
+        foreach (array_keys($changedRows) as $ri) {
+            $old = $rsaRows[$ri];
+            $oldId = (int)$old['id'];
+            $oldT = 0; foreach ((json_decode((string)$old['allocatedbed'], true) ?: []) as $ob) $oldT += (int)($ob['tray_count'] ?? 0);
+            $newT = 0; foreach ($decoded[$ri] as $nb) $newT += (int)($nb['tray_count'] ?? 0);
+            $newJson = json_encode(array_values($decoded[$ri]));
+
+            // Save corrected copy (same row, new tray counts)
+            $ins = $krfconn->prepare("INSERT INTO krf_readystock_allocation
+                (projectid, polyhouse, psono, stockorder_no, allocate_stockorder_no, clientid, productid, productname, allocatedbed,
+                 allocate_ordqty, healthyplant, dispatchqty, invoice_number, invoice_date, unhealthyplant, isshifted, percentextrashifting, shiftingqty,
+                 created_at, created_by, updated_at, updated_by, status, tedit, teditremark)
+                SELECT projectid, polyhouse, psono, stockorder_no, allocate_stockorder_no, clientid, productid, productname, ?,
+                 allocate_ordqty, healthyplant, dispatchqty, invoice_number, invoice_date, unhealthyplant, isshifted, percentextrashifting, shiftingqty,
+                 created_at, created_by, NOW(), ?, status, NULL, NULL
+                FROM krf_readystock_allocation WHERE id = ?");
+            if (!$ins) throw new Exception('Could not prepare save: ' . $krfconn->error);
+            $ins->bind_param("ssi", $newJson, $loginid, $oldId);
+            if (!$ins->execute()) throw new Exception('Could not save corrected trays: ' . $ins->error);
+            $ins->close();
+
+            // Close the old row
+            $remark = "Trays set to loaded trays: {$oldT} -> {$newT} on {$now} by {$loginid}";
+            $upd = $krfconn->prepare("UPDATE krf_readystock_allocation SET tedit = '1', teditremark = ?, updated_at = NOW(), updated_by = ? WHERE id = ? AND (tedit IS NULL OR tedit = '')");
+            if (!$upd) throw new Exception('Could not prepare close: ' . $krfconn->error);
+            $upd->bind_param("ssi", $remark, $loginid, $oldId);
+            $upd->execute();
+            if ($upd->affected_rows !== 1) throw new Exception('This allocation was changed by someone else. Please refresh and try again.');
+            $upd->close();
+        }
+        $krfconn->commit();
+    } catch (Throwable $e) {
+        $krfconn->rollback();
+        outJson(['status' => 'error', 'message' => $e->getMessage()]);
+    }
+
+    outJson([
+        'status' => 'success',
+        'message' => "Allocated trays updated from {$allocTrays} to {$loadedTrays}. Plants not changed (" . number_format($allocPlants) . ").",
+        'allocated_trays' => $loadedTrays,
+        'old_allocated_trays' => $allocTrays
+    ]);
+}
+
+// -------------------------------------------------------------
 // 4. ACTION: CONFIRM FINAL DISPATCH FOR ORDER
 // Updates:
 //   - krf_polyhouse_plant_details (status 'Loaded' -> 'Final Dispatch')

@@ -3951,6 +3951,14 @@
                     <i class="fa fa-triangle-exclamation text-danger mr-1"></i> <b>Re-allocation Required:</b> ${esc(itemObj.stock_warning || 'Re-allocate it due to qty not available in this polyhouse.')}
                   </div>` : ''}
 
+                ${(isUnder && loadedTrays > 0 && !(itemObj && itemObj.is_stock_available === false)) ? `
+                  <div class="mt-2 p-2 text-center" style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px;">
+                    <div style="font-size:0.8rem; color:#1e3a8a;" class="mb-1">All plants already loaded in fewer trays? Set allocated trays to the loaded trays (plants stay the same).</div>
+                    <button type="button" id="btnMatchAllocTrays" class="btn btn-sm font-weight-bold" style="background:#0f766e; color:#fff;">
+                      <i class="fa fa-pen-to-square mr-1"></i> Update Allocated Trays ${allocTrays} → ${loadedTrays}
+                    </button>
+                  </div>` : ''}
+
                 <div class="mt-3 p-2.5 text-center" style="background: #fffbeb; border: 1px dashed #f59e0b; border-radius: 6px; font-size: 0.83rem; color: #92400e;">
                   <i class="fa fa-info-circle mr-1"></i> <b>Choose Next Step:</b>
                   <div class="mt-1">
@@ -3970,7 +3978,12 @@
             denyButtonText: '<i class="fa fa-rotate-left mr-1"></i> Undo Loaded Trays',
             denyButtonColor: '#dc2626',
             cancelButtonText: 'Cancel',
-            cancelButtonColor: '#64748b'
+            cancelButtonColor: '#64748b',
+            didOpen: () => {
+              $('#btnMatchAllocTrays').on('click', function () {
+                matchAllocatedTraysToLoaded(psoNo, itemId, invoiceNo, itemObj, allocTrays, loadedTrays);
+              });
+            }
           }).then((dlgRes) => {
             if (dlgRes.isConfirmed) {
               if (itemObj && itemObj.is_stock_available === false) {
@@ -4008,6 +4021,44 @@
         playWarningTone();
         Swal.fire('Connection Error', 'Could not verify tray status with server: ' + err, 'error');
       }
+    });
+  };
+
+  // Set allocated tray count (allocatedbed JSON) = loaded trays, then check again
+  window.matchAllocatedTraysToLoaded = function (psoNo, itemId, invoiceNo, itemObj, allocTrays, loadedTrays) {
+    Swal.fire({
+      title: 'Update allocated trays?',
+      html: `<div style="font-size:0.9rem;">Allocated trays will change from <b>${allocTrays}</b> to <b>${loadedTrays}</b> for order <b>${esc(psoNo)}</b>.<br>Plants are not changed.</div>`,
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonText: '<i class="fa fa-check mr-1"></i> Yes, update to ' + loadedTrays,
+      confirmButtonColor: '#0f766e',
+      cancelButtonText: 'Cancel',
+      showLoaderOnConfirm: true,
+      allowOutsideClick: () => !Swal.isLoading(),
+      preConfirm: () => {
+        return $.ajax({
+          url: 'model/readytoload_model.php',
+          type: 'POST',
+          dataType: 'json',
+          data: {
+            action: 'match_allocated_trays_to_loaded',
+            psono: psoNo,
+            invoiceno: invoiceNo || (itemObj ? itemObj.invoiceno : ''),
+            stockorder_no: (itemObj && (itemObj.allocated_stockorder_no || itemObj.stockorder_no)) ? (itemObj.allocated_stockorder_no || itemObj.stockorder_no) : '',
+            product_id: (itemObj && itemObj.product_id) ? String(itemObj.product_id).trim() : '',
+            product_name: (itemObj && itemObj.product_name) ? itemObj.product_name : '',
+            item_id: (itemObj && (itemObj.item_id || itemObj.id)) ? (itemObj.item_id || itemObj.id) : (itemId || 0)
+          }
+        }).then(res => {
+          if (!res || res.status !== 'success') { Swal.showValidationMessage((res && res.message) || 'Could not update.'); return false; }
+          return res;
+        }).catch(() => { Swal.showValidationMessage('Server error. Please try again.'); return false; });
+      }
+    }).then(r => {
+      if (!r.isConfirmed || !r.value) return;
+      Swal.fire({ icon: 'success', title: 'Trays Updated', text: r.value.message, timer: 1800, showConfirmButton: false })
+        .then(() => { handleUpdateStatusClick(psoNo, itemId, invoiceNo); });
     });
   };
 

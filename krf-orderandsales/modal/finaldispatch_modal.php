@@ -5041,7 +5041,7 @@ if ($action == "GetActiveFinalDispatchDates") {
 
         $allocatedBedForRsa = $allocatedBedRaw;
         if (empty($allocatedBedForRsa) || $allocatedBedForRsa === '[]' || $allocatedBedForRsa === 'null') {
-            $defaultTrayCount = (int)ceil($intAllocQty / 126);
+            $defaultTrayCount = (int)ceil($intAllocQty / ((intval($isShiftedInt ?? 1) === 1) ? 125 : 126));
             $allocatedBedForRsa = json_encode([[
                 "polyhouse_id"   => "",
                 "polyhouse_name" => "Main Polyhouse",

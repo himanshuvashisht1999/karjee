@@ -5848,7 +5848,7 @@ $(document).ready(function() {
                 }
 
                 // Initialize Shifted Plants question state
-                let isShifted = (row.isshifted === 'yes' || row.isshifted === 1 || row.isshifted === '1' || !row.isshifted);
+                let isShifted = true; // Always open on Shifted = YES (user can switch to NO)
                 if (isShifted) {
                     $("#growth_shifted_yes, #shifted_yes").prop("checked", true);
                     $("#growth_shiftedPlantsCalcSection, #shiftedPlantsCalcSection").addClass("d-none");
@@ -6479,6 +6479,7 @@ $(document).ready(function() {
     // Toggle Shifted Plants Allocation (YES / NO)
     $(document).on("change", 'input[name="allocate_shifted_plants"], input[name="growth_allocate_shifted_plants"]', function() {
         let val = $(this).val();
+        refreshGridBedSpace();
         let orderQty = getActiveModalTargetOrderQty();
 
         if (val === "no") {
@@ -6752,7 +6753,7 @@ $(document).ready(function() {
         $("#modal_allow_all_products_toggle, #growth_modal_allow_all_products_toggle").prop("checked", false);
 
         // Initialize Shifted Plants question state based on row data
-        let isShifted = (row.isshifted === 'yes' || row.isshifted === 1 || row.isshifted === '1' || !row.isshifted);
+        let isShifted = true; // Always open on Shifted = YES (user can switch to NO)
         if (isShifted) {
             $("#shifted_yes").prop("checked", true);
             $("#shiftedPlantsCalcSection").addClass("d-none");
@@ -6876,6 +6877,44 @@ $(document).ready(function() {
         });
     }
 
+    // ---- Bed space and tray count (same rule everywhere: Allocate grid, Save, Deallocate swap) ----
+    function allocIsShiftedOn() {
+        // Same choice as Save Allocation: the growth modal's toggle when that modal is open, else the Allocate modal's
+        let isGrowthModal = $("#orderGrowthStatusModal").hasClass("show") || ($("#orderGrowthStatusModal").length && $("#orderGrowthStatusModal").is(":visible"));
+        if (isGrowthModal) return $("#growth_shifted_yes").is(":checked");
+        return $("#shifted_yes").length ? $("#shifted_yes").is(":checked") : $("#growth_shifted_yes").is(":checked");
+    }
+    // Plants a bed can give to an order. Shifted YES: 1 plant per tray is the free plant, so it is kept aside.
+    function bedUsablePlants(healthy, trays, shifted) {
+        healthy = parseInt(healthy || 0); trays = parseInt(trays || 0);
+        if (!shifted || trays <= 0) return healthy;
+        return Math.max(0, healthy - trays);
+    }
+    // Trays needed for 'take' plants from a bed, never more than the bed has.
+    // Uses the bed's real plants per tray (125 for a full 126 tray when shifted, 126 when not shifted).
+    function bedTraysFor(take, healthy, trays, cavity, shifted) {
+        take = parseInt(take || 0); trays = parseInt(trays || 0);
+        if (take <= 0) return 0;
+        let cav = parseInt(cavity || 126) || 126;
+        let usable = bedUsablePlants(healthy, trays, shifted);
+        let perTray = (trays > 0 && usable > 0) ? (usable / trays) : (shifted ? Math.max(1, cav - 1) : cav);
+        let t = Math.ceil(take / perTray - 1e-9);
+        if (trays > 0) {
+            if (take >= usable) t = trays;      // whole bed taken = all its trays
+            t = Math.min(t, trays);
+        }
+        return Math.max(1, t);
+    }
+    // Shifted YES/NO changed: update bed space shown on the grid's bed pills without redrawing the grid.
+    function refreshGridBedSpace() {
+        let shifted = allocIsShiftedOn();
+        $(".batch-bed-checkbox").each(function() {
+            let usable = bedUsablePlants($(this).attr("data-healthy"), $(this).attr("data-trays"), shifted);
+            $(this).data("plants", usable).attr("data-plants", usable);
+            $(this).closest(".bed-select-pill").find(".bed-usable-plants").text(usable.toLocaleString());
+        });
+    }
+
     function renderStockOrderGrid(list) {
         let $tbody = $("#modalStockOrderGridBody, #growth_modalStockOrderGridBody");
         $tbody.empty();
@@ -6892,7 +6931,7 @@ $(document).ready(function() {
             return;
         }
 
-        let isShiftedYes = $("#growth_shifted_yes").length ? $("#growth_shifted_yes").is(":checked") : $("#shifted_yes").is(":checked");
+        let isShiftedYes = allocIsShiftedOn();
 
         list.forEach(item => {
             let sNo = item.stockorder_no;
@@ -7094,12 +7133,13 @@ $(document).ready(function() {
                                 data-bed="${dispBedNo}" 
                                 data-trayid="${bed.tray_id || 2}"
                                 data-cavity="${bed.cavity_count || 126}"
-                                data-trays="${bed.tray_count || 0}" 
-                                data-plants="${bed.healthy_plants || 0}" 
+                                data-trays="${bed.tray_count || 0}"
+                                data-healthy="${bed.healthy_plants || 0}"
+                                data-plants="${bedUsablePlants(bed.healthy_plants, bed.tray_count, isShiftedYes)}"
                                 ${isBedChecked ? 'checked' : ''}
                                 ${isBatchDisabled ? 'disabled' : ''}>
                             <span class="fw-bold">${bed.polyhouse_name ? bed.polyhouse_name + ' - ' : ''}${dispBedNo}</span>
-                            ${(bed.tray_count > 0 || bed.healthy_plants > 0) ? `<span class="text-success fw-bold font-monospace">(${bed.tray_count}T / ${parseInt(bed.healthy_plants || 0).toLocaleString()}P)</span>` : ''}
+                            ${(bed.tray_count > 0 || bed.healthy_plants > 0) ? `<span class="text-success fw-bold font-monospace">(${bed.tray_count}T / <span class="bed-usable-plants">${bedUsablePlants(bed.healthy_plants, bed.tray_count, isShiftedYes).toLocaleString()}</span>P)</span>` : ''}
                         </label>
                     `;
                 });
@@ -8131,16 +8171,18 @@ $(document).ready(function() {
             if (!groups[key]) { groups[key] = []; order.push(key); }
             groups[key].push(b);
         });
+        let shiftedNow = allocIsShiftedOn();
         return order.map(key => {
             let pills = groups[key].map(b => {
+                let usable = bedUsablePlants(b.healthy_plants, b.tray_count, shiftedNow);
                 let bedNo = (b.bed_no || b.bed_name || '').trim();
                 let st = swapBedStatusText(b);
                 let label = `<span class="fw-bold">${escapeHtml(bedNo)}</span>
-                    <span class="text-success fw-bold font-monospace">(${parseInt(b.tray_count || 0)}T / ${parseInt(b.healthy_plants || 0).toLocaleString()}P)</span>
+                    <span class="text-success fw-bold font-monospace">(${parseInt(b.tray_count || 0)}T / ${usable.toLocaleString()}P)</span>
                     ${st ? `<span class="text-muted" style="font-size:10.5px">${escapeHtml(st)}</span>` : ''}`;
                 if (!withPick) return `<span class="bed-select-pill" style="cursor:default">${label}</span>`;
                 return `<label class="bed-select-pill" style="cursor:pointer">
-                    <input type="checkbox" class="swap-bed-chk" data-stk="${escapeHtml(batch.stockorder_no)}" data-idx="${b._idx}" data-plants="${parseInt(b.healthy_plants || 0)}"> ${label}</label>`;
+                    <input type="checkbox" class="swap-bed-chk" data-stk="${escapeHtml(batch.stockorder_no)}" data-idx="${b._idx}" data-plants="${usable}"> ${label}</label>`;
             }).join(' ');
             return `<div class="mb-1"><div class="small fw-bold text-dark">${escapeHtml(key)}</div><div class="d-flex flex-wrap gap-1">${pills}</div></div>`;
         }).join('');
@@ -8167,16 +8209,17 @@ $(document).ready(function() {
             if (b) picked.push(b);
         });
         let beds = [], left = qty;
+        let shiftedNow = allocIsShiftedOn();
         picked.forEach(b => {
             if (left <= 0) return;
-            let take = Math.min(parseInt(b.healthy_plants || 0), left);
+            let take = Math.min(bedUsablePlants(b.healthy_plants, b.tray_count, shiftedNow), left);
             if (take <= 0) return;
             let cav = parseInt(b.cavity_count || 126) || 126;
             beds.push({
                 polyhouse_id: b.polyhouse_id || '', polyhouse_name: b.polyhouse_name || '',
                 bed_name: b.bed_no || b.bed_name || '', bed_no: b.bed_no || b.bed_name || '',
                 tray_id: parseInt(b.tray_id || 2), cavity_count: cav,
-                tray_count: Math.ceil(take / cav), plants: take, total_plants: take, extra_plants: 0
+                tray_count: bedTraysFor(take, b.healthy_plants, b.tray_count, cav, shiftedNow), plants: take, total_plants: take, extra_plants: 0
             });
             left -= take;
         });
@@ -8500,7 +8543,9 @@ $(document).ready(function() {
                     tray_id: parseInt($(this).data("trayid") || 0),
                     cavity_count: parseInt($(this).data("cavity") || 126),
                     avail_trays: parseInt($(this).data("trays") || 0),
-                    avail_plants: parseInt($(this).data("plants") || 0)
+                    healthy_plants: parseInt($(this).attr("data-healthy") || $(this).data("plants") || 0),
+                    // Shifted YES keeps 1 free plant per tray aside
+                    avail_plants: bedUsablePlants(parseInt($(this).attr("data-healthy") || $(this).data("plants") || 0), parseInt($(this).data("trays") || 0), isshifted === 1)
                 });
             });
 
@@ -8540,7 +8585,8 @@ $(document).ready(function() {
                             tray_id: parseInt(singleB.tray_id || 0),
                             cavity_count: parseInt(singleB.cavity_count || 126),
                             avail_trays: parseInt(singleB.tray_count || 0),
-                            avail_plants: parseInt(singleB.healthy_plants || 0)
+                            healthy_plants: parseInt(singleB.healthy_plants || 0),
+                            avail_plants: bedUsablePlants(singleB.healthy_plants, singleB.tray_count, isshifted === 1)
                         }];
                     }
 
@@ -8567,21 +8613,9 @@ $(document).ready(function() {
                                 let masterCavity = parseInt(b.cavity_count || 126);
                                 if (masterCavity <= 0) masterCavity = 126;
 
-                                let takeTrays = 0;
-                                if (isshifted === 1) {
-                                    // Condition 1: Shifted Plants (YES)
-                                    // 1 free bonus plant per tray: effective cavity = masterCavity - 1 (e.g. 126 - 1 = 125)
-                                    let effCavity = Math.max(1, masterCavity - 1);
-                                    takeTrays = Math.ceil(takePlants / effCavity);
-                                } else {
-                                    // Condition 2: Non-Shifted Plants (NO)
-                                    // Full master tray cavity (e.g. 126)
-                                    takeTrays = Math.ceil(takePlants / masterCavity);
-                                }
-
-                                if (takePlants === b.avail_plants && b.avail_trays > 0 && takeTrays < b.avail_trays) {
-                                    takeTrays = b.avail_trays;
-                                }
+                                // Trays from the bed's real plants per tray (full 126 tray: 125 when shifted, 126 when not),
+                                // never more than the bed has; whole bed taken = all its trays.
+                                let takeTrays = bedTraysFor(takePlants, b.healthy_plants, b.avail_trays, masterCavity, isshifted === 1);
 
                                 // Portion of base order plants allocated to this bed
                                 let bedBasePlants = (totalBatchPlantsToFulfill > 0) 

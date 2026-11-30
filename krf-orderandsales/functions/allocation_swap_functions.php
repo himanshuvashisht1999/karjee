@@ -106,6 +106,14 @@ if (!function_exists('as_batch_free_balance')) {
     }
 }
 
+if (!function_exists('as_is_shifted_val')) {
+    // isshifted is saved as 1/0 by Save Allocation and as yes/no by Ready to Load
+    function as_is_shifted_val($v) {
+        $v = strtolower(trim((string)$v));
+        return ($v === '1' || $v === 'yes');
+    }
+}
+
 if (!function_exists('as_reduce_beds_json')) {
     // Take $take plants off a bed JSON list, starting from the last bed. Returns JSON (or the input if not a list).
     function as_reduce_beds_json($json, $take, $isShifted) {
@@ -121,7 +129,10 @@ if (!function_exists('as_reduce_beds_json')) {
             $cav = intval($arr[$i]['cavity_count'] ?? 126);
             if ($cav <= 0) $cav = 126;
             $eff = ($isShifted ? max(1, $cav - 1) : $cav);
-            $arr[$i]['tray_count'] = (int)ceil($arr[$i]['total_plants'] / $eff);
+            $oldTrays = intval($arr[$i]['tray_count'] ?? 0);
+            $newTrays = (int)ceil($arr[$i]['total_plants'] / $eff);
+            // fewer plants can never need more trays than this bed had before
+            $arr[$i]['tray_count'] = ($oldTrays > 0) ? min($oldTrays, $newTrays) : $newTrays;
             $take -= $cut;
         }
         $arr = array_values(array_filter($arr, function ($b) { return intval($b['plants'] ?? 0) > 0; }));
@@ -455,12 +466,12 @@ if (!function_exists('as_swap_bed_rows')) {
             if (!$close->execute()) throw new Exception("Swap: could not close bed row: " . $close->error);
             $newQ = $q - $cut;
             if ($newQ > 0) {
-                $beds = as_reduce_beds_json($r['allocatedbed'], $cut, intval($r['isshifted']) === 1);
+                $beds = as_reduce_beds_json($r['allocatedbed'], $cut, as_is_shifted_val($r['isshifted']));
                 $healthy = $newQ;
                 $unh = intval($r['unhealthyplant']);
-                $sh = intval($r['isshifted']); $pct = intval($r['percentextrashifting']); $shq = intval($r['shiftingqty']);
+                $sh = (string)($r['isshifted'] ?? '0'); $pct = intval($r['percentextrashifting']); $shq = intval($r['shiftingqty']);
                 $pj = intval($r['projectid']); $status = (string)$r['status'];
-                $ins->bind_param("issssssssiiiiiisss", $pj, $r['polyhouse'], $r['psono'], $r['stockorder_no'], $r['allocate_stockorder_no'], $r['clientid'],
+                $ins->bind_param("issssssssiiisiisss", $pj, $r['polyhouse'], $r['psono'], $r['stockorder_no'], $r['allocate_stockorder_no'], $r['clientid'],
                     $r['productid'], $r['productname'], $beds, $newQ, $healthy, $unh, $sh, $pct, $shq, $loginid, $loginid, $status);
                 if (!$ins->execute()) throw new Exception("Swap: could not save bed row: " . $ins->error);
             }
@@ -472,17 +483,17 @@ if (!function_exists('as_swap_bed_rows')) {
             $sum = 0;
             if (is_array($beds)) foreach ($beds as $b) $sum += intval($b['plants'] ?? 0);
             if (!is_array($beds) || empty($beds) || $sum !== $q) {
-                $beds = [["polyhouse_id" => "", "polyhouse_name" => "", "bed_name" => "Bed", "tray_count" => (int)ceil($q / 126),
+                $beds = [["polyhouse_id" => "", "polyhouse_name" => "", "bed_name" => "Bed", "tray_count" => (int)ceil($q / (as_is_shifted_val($tmpl['isshifted']) ? 125 : 126)),
                           "plants" => $q, "total_plants" => $q, "extra_plants" => 0]];
             }
             $bedsJson = json_encode(array_values($beds));
             $ph = function_exists('resolvePolyhouseName') ? resolvePolyhouseName($krfconn, $rp['stockorder_no'], $bedsJson, '') : '';
             $pj = intval($tmpl['projectid'] ?: $projectid);
             $zero = 0;
-            $sh = intval($tmpl['isshifted']); $pct = intval($tmpl['percentextrashifting']);
+            $sh = (string)($tmpl['isshifted'] ?? '0'); $pct = intval($tmpl['percentextrashifting']);
             $status = 'allocated';
             $rStk = $rp['stockorder_no'];
-            $ins->bind_param("issssssssiiiiiisss", $pj, $ph, $tmpl['psono'], $rStk, $rStk, $tmpl['clientid'],
+            $ins->bind_param("issssssssiiisiisss", $pj, $ph, $tmpl['psono'], $rStk, $rStk, $tmpl['clientid'],
                 $tmpl['productid'], $tmpl['productname'], $bedsJson, $q, $q, $zero, $sh, $pct, $zero, $loginid, $loginid, $status);
             if (!$ins->execute()) throw new Exception("Swap: could not save replacement bed row: " . $ins->error);
         }

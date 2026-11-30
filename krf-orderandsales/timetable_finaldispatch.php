@@ -2190,6 +2190,7 @@ if (file_exists($logoPath)) {
                                 <th>Order / Sales No</th>
                                 <th class="text-end">Client Order Qty</th>
                                 <th class="text-end">Allocated Qty</th>
+                                <th class="text-center" style="width: 150px;">Action</th>
                             </tr>
                         </thead>
                         <tbody id="batchAllocatedOrdersTableBody">
@@ -6850,6 +6851,7 @@ $(document).ready(function() {
             dataType: "json",
             success: function(res) {
                 cachedAvailableStockOrders = res.stock_orders || [];
+                applySwapCreditsToCache();
                 renderStockOrderGrid(cachedAvailableStockOrders);
                 updateMultiBatchAllocationState();
                 let isShiftedNo = $("#growth_shifted_no").length ? $("#growth_shifted_no").is(":checked") : $("#shifted_no").is(":checked");
@@ -7983,22 +7985,37 @@ $(document).ready(function() {
         let totAllocQty = 0;
 
         if (details.length === 0) {
-            tbodyHtml = `<tr><td colspan="5" class="text-center py-4 text-muted"><i class="fa fa-info-circle me-1"></i> No allocated orders found for this batch.</td></tr>`;
+            tbodyHtml = `<tr><td colspan="6" class="text-center py-4 text-muted"><i class="fa fa-info-circle me-1"></i> No allocated orders found for this batch.</td></tr>`;
         } else {
             details.forEach((od, idx) => {
                 let oQty = parseInt(od.order_qty || 0);
                 let aQty = parseInt(od.alloc_qty || 0);
+                let pend = pendingSwaps.find(p => p.source_poc_id === parseInt(od.poc_id || 0));
+                let shownQty = pend ? (aQty - pend.take_qty) : aQty;
                 totOrdQty += oQty;
-                totAllocQty += aQty;
+                totAllocQty += shownQty;
 
                 let orderBadge = od.order_no ? `<span class="badge bg-light text-primary border font-monospace px-1.5 py-0.5 shadow-2xs">${escapeHtml(od.order_no)}</span>` : '-';
+                let actionHtml = '';
+                if (pend) {
+                    actionHtml = `<div class="small text-warning-emphasis fw-bold mb-1">−${pend.take_qty.toLocaleString()} (swap not saved yet)</div>
+                        <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 btn-undo-swap" data-pocid="${pend.source_poc_id}" style="font-size: 11px;"><i class="fa fa-undo me-1"></i>Undo</button>`;
+                } else if (parseInt(od.is_extra || 0) === 1 && parseInt(od.poc_id || 0) > 0) {
+                    actionHtml = `<div class="small text-danger mb-1" style="font-size:10.5px">Extra: ${escapeHtml(od.extra_why || '')}</div>
+                        <button type="button" class="btn btn-sm btn-danger py-0 px-2 btn-remove-extra-alloc" data-stockno="${escapeHtml(sNo)}" data-pocid="${parseInt(od.poc_id)}" style="font-size: 11px;"><i class="fa fa-trash me-1"></i>Remove</button>`;
+                } else if (parseInt(od.can_deallocate || 0) === 1 && parseInt(od.poc_id || 0) > 0 && !swapIsCurrentOrder(od)) {
+                    actionHtml = `<button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 btn-swap-deallocate" data-stockno="${escapeHtml(sNo)}" data-pocid="${parseInt(od.poc_id)}" style="font-size: 11px;"><i class="fa fa-exchange-alt me-1"></i>Deallocate</button>`;
+                } else if (parseInt(od.can_deallocate || 0) !== 1) {
+                    actionHtml = `<span class="text-muted small">${escapeHtml(od.poc_status || '')}</span>`;
+                }
                 tbodyHtml += `
                     <tr>
                         <td class="text-center text-muted fw-bold">${idx + 1}</td>
                         <td class="fw-bold text-dark">${escapeHtml(od.client_name || '-')}</td>
                         <td>${orderBadge}</td>
                         <td class="text-end font-monospace">${oQty.toLocaleString()}</td>
-                        <td class="text-end font-monospace text-success fw-bold">${aQty.toLocaleString()}</td>
+                        <td class="text-end font-monospace text-success fw-bold">${shownQty.toLocaleString()}</td>
+                        <td class="text-center">${actionHtml}</td>
                     </tr>
                 `;
             });
@@ -8011,6 +8028,7 @@ $(document).ready(function() {
                     <td colspan="3" class="text-end text-uppercase">Total:</td>
                     <td class="text-end font-monospace">${totOrdQty.toLocaleString()}</td>
                     <td class="text-end font-monospace text-success">${totAllocQty.toLocaleString()}</td>
+                    <td></td>
                 </tr>
             `).removeClass("d-none");
         } else {
@@ -8019,6 +8037,402 @@ $(document).ready(function() {
 
         $("#batchAllocatedOrdersModalNote").text(`Showing ${details.length} allocated order(s)`);
         $("#batchAllocatedOrdersModal").modal("show");
+    });
+
+    // ------------------------------------------------------------------
+    // Deallocate & Swap
+    // Take plants of a batch from another order (B) for the order being allocated (A).
+    // B must get the same number of plants from other batch(es) at once (full qty).
+    // Nothing is saved here: the swap is sent with Save Allocation (swaps_json) and saved in one transaction.
+    // ------------------------------------------------------------------
+    var pendingSwaps = [];
+
+    function swapUserIsAdmin() {
+        let r = (typeof CURRENT_APP_LOGINROLEID !== 'undefined' && CURRENT_APP_LOGINROLEID !== '') ? CURRENT_APP_LOGINROLEID : $("body").data("loginroleid");
+        if (r === undefined || r === null || r === '') return false;
+        return parseInt(r) < 3;
+    }
+
+    function swapCurrentTargetIds() {
+        let g = $("#orderGrowthStatusModal").hasClass("show") || $("#orderGrowthStatusModal").is(":visible");
+        let p = g ? "growth_" : "";
+        return {
+            psono: ($(`#${p}modal_psono`).val() || $("#modal_psono").val() || $("#growth_modal_psono").val() || (currentModalDispatchRow ? currentModalDispatchRow.psono : '') || '').trim(),
+            sono: ($(`#${p}modal_sono`).val() || $("#modal_sono").val() || $("#growth_modal_sono").val() || (currentModalDispatchRow ? currentModalDispatchRow.sono : '') || '').trim()
+        };
+    }
+
+    function swapIsCurrentOrder(od) {
+        let t = swapCurrentTargetIds();
+        let a = (od.psono || '').trim().toLowerCase(), b = (od.sono || '').trim().toLowerCase();
+        return (t.psono && a === t.psono.toLowerCase()) || (t.sono && b === t.sono.toLowerCase());
+    }
+
+    // Recompute Assigned / Avail Bal of the cached batches from their server values + all pending swaps.
+    function applySwapCreditsToCache() {
+        if (!Array.isArray(cachedAvailableStockOrders)) return;
+        let delta = {};   // batch => change in assigned plants (negative = freed)
+        pendingSwaps.forEach(sw => {
+            delta[sw.src] = (delta[sw.src] || 0) - sw.take_qty;
+            sw.replacements.forEach(r => { delta[r.stockorder_no] = (delta[r.stockorder_no] || 0) + r.qty; });
+        });
+        cachedAvailableStockOrders.forEach(item => {
+            if (item._swapOrig === undefined) {
+                item._swapOrig = {
+                    assigned: parseInt(item.assigned_qty || 0),
+                    avail: parseInt(item.available_balance_qty !== undefined ? item.available_balance_qty : (item.available_balance || 0))
+                };
+            }
+            let d = delta[item.stockorder_no] || 0;
+            let assigned = Math.max(0, item._swapOrig.assigned + d);
+            let avail = item._swapOrig.avail;
+            if (d !== 0) {
+                let phTotal = parseInt(item.ph_total_plants || 0), phAvail = parseInt(item.ph_avail_plants || 0);
+                let base = Math.max(parseInt(item.total_qty || 0), phTotal);
+                let consumed = parseInt(item.consumed_removed_qty || 0);
+                avail = (phTotal <= 0 || phAvail <= 0) ? 0 : Math.max(0, Math.min(phAvail, base - (assigned + consumed)));
+            }
+            item.assigned_qty = assigned;
+            item.total_allocated_qty = assigned;
+            item.available_balance_qty = avail;
+            item.available_balance = avail;
+        });
+    }
+
+    // Beds of a batch with plants, keeping their index in available_beds (used by the tick boxes)
+    function swapBatchBeds(batch) {
+        let seen = {};
+        return (batch.available_beds || []).map((b, i) => Object.assign({ _idx: i }, b)).filter(b => {
+            if (parseInt(b.healthy_plants || 0) <= 0) return false;
+            let k = [b.location_name || '', b.polyhouse_id || b.polyhouse_name || '', (b.bed_no || b.bed_name || '').trim().toLowerCase()].join('|');
+            if (seen[k]) return false;   // same polyhouse + bed only once
+            seen[k] = true;
+            return true;
+        });
+    }
+
+    // Plants of a bed by status, e.g. "Polyhouse 1,000 · Ready 512"
+    function swapBedStatusText(b) {
+        let ph = parseInt(b.polyhouse_status_plants || 0), rts = parseInt(b.readytosale_status_plants || 0);
+        let parts = [];
+        if (ph > 0) parts.push(`Polyhouse ${ph.toLocaleString()}`);
+        if (rts > 0) parts.push(`Ready ${rts.toLocaleString()}`);
+        return parts.join(' · ');
+    }
+
+    // Location · Polyhouse shown once, its beds under it. withPick = tick boxes like the Allocate grid.
+    function swapBedsHtml(batch, withPick) {
+        let beds = swapBatchBeds(batch);
+        if (!beds.length) return escapeHtml(batch.polyhouse_locations || batch.bed_numbers || '-');
+        let groups = {};
+        let order = [];
+        beds.forEach(b => {
+            let key = [b.location_name, b.polyhouse_name].filter(x => x && String(x).trim() !== '').join(' · ') || 'Polyhouse';
+            if (!groups[key]) { groups[key] = []; order.push(key); }
+            groups[key].push(b);
+        });
+        return order.map(key => {
+            let pills = groups[key].map(b => {
+                let bedNo = (b.bed_no || b.bed_name || '').trim();
+                let st = swapBedStatusText(b);
+                let label = `<span class="fw-bold">${escapeHtml(bedNo)}</span>
+                    <span class="text-success fw-bold font-monospace">(${parseInt(b.tray_count || 0)}T / ${parseInt(b.healthy_plants || 0).toLocaleString()}P)</span>
+                    ${st ? `<span class="text-muted" style="font-size:10.5px">${escapeHtml(st)}</span>` : ''}`;
+                if (!withPick) return `<span class="bed-select-pill" style="cursor:default">${label}</span>`;
+                return `<label class="bed-select-pill" style="cursor:pointer">
+                    <input type="checkbox" class="swap-bed-chk" data-stk="${escapeHtml(batch.stockorder_no)}" data-idx="${b._idx}" data-plants="${parseInt(b.healthy_plants || 0)}"> ${label}</label>`;
+            }).join(' ');
+            return `<div class="mb-1"><div class="small fw-bold text-dark">${escapeHtml(key)}</div><div class="d-flex flex-wrap gap-1">${pills}</div></div>`;
+        }).join('');
+    }
+
+    // Tick beds of a batch in order until they hold qty plants (only if none ticked yet, or force).
+    function swapAutoTickBeds(stk, qty, force) {
+        let $chk = $(`.swap-bed-chk[data-stk="${stk}"]`);
+        if (!$chk.length) return;
+        if (!force && $chk.filter(":checked").length) return;
+        let have = 0;
+        $chk.each(function() {
+            let need = have < qty;
+            $(this).prop("checked", need && qty > 0);
+            if (need) have += parseInt($(this).data("plants")) || 0;
+        });
+    }
+
+    // Spread plants over the ticked beds, in the bed format Save Allocation uses.
+    function swapBuildBedsFromTicked(batch, qty) {
+        let picked = [];
+        $(`.swap-bed-chk[data-stk="${batch.stockorder_no}"]:checked`).each(function() {
+            let b = (batch.available_beds || [])[parseInt($(this).data("idx"))];
+            if (b) picked.push(b);
+        });
+        let beds = [], left = qty;
+        picked.forEach(b => {
+            if (left <= 0) return;
+            let take = Math.min(parseInt(b.healthy_plants || 0), left);
+            if (take <= 0) return;
+            let cav = parseInt(b.cavity_count || 126) || 126;
+            beds.push({
+                polyhouse_id: b.polyhouse_id || '', polyhouse_name: b.polyhouse_name || '',
+                bed_name: b.bed_no || b.bed_name || '', bed_no: b.bed_no || b.bed_name || '',
+                tray_id: parseInt(b.tray_id || 2), cavity_count: cav,
+                tray_count: Math.ceil(take / cav), plants: take, total_plants: take, extra_plants: 0
+            });
+            left -= take;
+        });
+        return left > 0 ? null : beds;
+    }
+
+    // Remove an extra allocation (order no longer needs it). Saved at once, then the batch list reloads.
+    $(document).on("click", ".btn-remove-extra-alloc", function() {
+        let src = $(this).data("stockno");
+        let pocId = parseInt($(this).data("pocid"));
+        let batch = (cachedAvailableStockOrders || []).find(s => s.stockorder_no === src);
+        let od = batch ? (batch.allocated_orders_details || []).find(d => parseInt(d.poc_id || 0) === pocId) : null;
+        if (!od) return;
+        Swal.fire({
+            icon: 'warning',
+            title: 'Remove extra allocation?',
+            html: `<div class="text-start" style="font-size:13px"><b>${escapeHtml(od.client_name || '')}</b> <span class="font-monospace">${escapeHtml(od.order_no || '')}</span>
+                   has <b>${parseInt(od.alloc_qty || 0).toLocaleString()}</b> plants on <b>${escapeHtml(src)}</b> that the order does not need:<br>
+                   <span class="text-danger">${escapeHtml(od.extra_why || '')}</span><br><br>
+                   These plants become free on this batch. The order itself is not changed.</div>
+                   <input type="text" id="rmv_reason" class="swal2-input" maxlength="300" placeholder="Reason (optional)">`,
+            showCancelButton: true,
+            confirmButtonText: '<i class="fa fa-trash me-1"></i> Remove',
+            confirmButtonColor: '#dc3545',
+            didOpen: () => { $(document).off('focusin.bs.modal'); $("#rmv_reason").trigger("focus"); },
+            preConfirm: () => {
+                let reason = ($("#rmv_reason").val() || '').trim();
+                return $.ajax({
+                    url: "modal/finaldispatch_modal.php?action=RemoveExtraAllocation",
+                    type: "POST",
+                    dataType: "json",
+                    data: { poc_id: pocId, reason: reason }
+                }).then(res => {
+                    if (!res || res.status !== 'success') { Swal.showValidationMessage((res && res.message) || 'Could not remove.'); return false; }
+                    return res;
+                }).catch(() => { Swal.showValidationMessage('Server error. Please try again.'); return false; });
+            }
+        }).then(r => {
+            if (!r.isConfirmed || !r.value) return;
+            $("#batchAllocatedOrdersModal").modal("hide");
+            Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: r.value.message, showConfirmButton: false, timer: 5000 });
+            let allTgl = $("#modal_allow_all_products_toggle").is(":checked") || $("#growth_modal_allow_all_products_toggle").is(":checked");
+            loadAvailableStockOrdersForModal(currentModalProductId, allTgl, currentSelectedStockOrder, currentModalDeliveryDate);
+        });
+    });
+
+    $(document).on("click", ".btn-undo-swap", function() {
+        let pocId = parseInt($(this).data("pocid"));
+        let sw = pendingSwaps.find(p => p.source_poc_id === pocId);
+        if (!sw) return;
+        pendingSwaps = pendingSwaps.filter(p => p.source_poc_id !== pocId);
+        let cur = parseInt(currentBatchAllocations[sw.src] || 0);
+        let back = Math.max(0, cur - sw.take_qty);
+        if (back > 0) currentBatchAllocations[sw.src] = back; else delete currentBatchAllocations[sw.src];
+        applySwapCreditsToCache();
+        renderStockOrderGrid(cachedAvailableStockOrders);
+        updateMultiBatchAllocationState();
+        $("#batchAllocatedOrdersModal").modal("hide");
+        Swal.fire({ toast: true, position: 'top-end', icon: 'info', title: `Swap removed for ${sw.order_no}.`, showConfirmButton: false, timer: 3000 });
+    });
+
+    $(document).on("click", ".btn-swap-deallocate", function() {
+        let src = $(this).data("stockno");
+        let pocId = parseInt($(this).data("pocid"));
+        let batch = (cachedAvailableStockOrders || []).find(s => s.stockorder_no === src);
+        let od = batch ? (batch.allocated_orders_details || []).find(d => parseInt(d.poc_id || 0) === pocId) : null;
+        if (!batch || !od) return;
+
+        let held = parseInt(od.alloc_qty || 0);
+        let target = getActiveModalTargetOrderQty();
+        let allocNow = Object.values(currentBatchAllocations).reduce((s, v) => s + (parseInt(v) || 0), 0);
+        let defTake = Math.min(held, Math.max(0, target - allocNow)) || Math.min(held, target) || held;
+
+        // Other batches of the same product with free plants in the polyhouse
+        let cands = (cachedAvailableStockOrders || []).filter(s =>
+            s.stockorder_no !== src &&
+            String(s.productid) === String(od.product_id || batch.productid) &&
+            parseInt(s.ph_total_plants || 0) > 0 && parseInt(s.ph_avail_plants || 0) > 0 &&
+            parseInt(s.available_balance_qty || 0) > 0
+        );
+        // Plants of a candidate already used by this order's own allocation
+        let freeFor = s => Math.max(0, parseInt(s.available_balance_qty || 0) - (parseInt(currentBatchAllocations[s.stockorder_no] || 0) + parseInt(currentBatchExtraAllocations[s.stockorder_no] || 0)));
+        cands = cands.filter(s => freeFor(s) > 0);
+        let candTotal = cands.reduce((s, c) => s + freeFor(c), 0);
+
+        // Same figures as the Allocate grid: Ord / PH, Assigned, Consumed, Avail Bal
+        let rows = cands.map(c => {
+            let ord = parseInt(c.total_qty || 0);
+            let ph = parseInt(c.ph_total_plants || 0);
+            let asg = parseInt(c.assigned_qty !== undefined ? c.assigned_qty : (c.total_allocated_qty || 0));
+            let cons = parseInt(c.consumed_removed_qty !== undefined ? c.consumed_removed_qty : (c.ph_consumed_plants || 0));
+            let avail = parseInt(c.available_balance_qty || 0);
+            let usedHere = avail - freeFor(c);
+            let nOrders = (c.allocated_orders_details || []).length;
+            let tag = nOrders > 0
+                ? `<span class="badge bg-warning-subtle text-dark border border-warning" style="font-size:10px">Allocated Orders (${nOrders})</span>`
+                : `<span class="badge bg-success-subtle text-success border border-success" style="font-size:10px">Open Stock</span>`;
+            return `
+            <tr>
+                <td><span class="badge bg-primary font-monospace" style="font-size:12px">${escapeHtml(c.stockorder_no)}</span><div class="mt-1">${tag}</div></td>
+                <td class="small">${swapBedsHtml(c, true)}<div class="text-danger small fw-bold swap-bed-warn" data-stk="${escapeHtml(c.stockorder_no)}"></div></td>
+                <td class="text-end text-nowrap">
+                    <div><span class="badge bg-secondary-subtle text-secondary border" style="font-size:11px">Ord: <b>${ord.toLocaleString()}</b></span></div>
+                    <div class="mt-1"><span class="badge bg-info-subtle text-info-emphasis border" style="font-size:11px">PH: <b>${ph.toLocaleString()}</b></span></div>
+                </td>
+                <td class="text-end fw-semibold ${asg > 0 ? 'text-primary' : 'text-muted'}">${asg.toLocaleString()}</td>
+                <td class="text-end fw-semibold ${cons > 0 ? 'text-secondary' : 'text-muted'}">${cons.toLocaleString()}</td>
+                <td class="text-end fw-bold text-success">${avail.toLocaleString()}
+                    ${usedHere > 0 ? `<div class="small text-muted fw-normal" style="font-size:10px">this order uses ${usedHere.toLocaleString()}</div>` : ''}</td>
+                <td style="width:110px"><input type="number" min="0" max="${freeFor(c)}" class="form-control form-control-sm text-end swap-rep-qty" data-stk="${escapeHtml(c.stockorder_no)}" data-max="${freeFor(c)}" value="0"></td>
+            </tr>`;
+        }).join('');
+
+        let html = `
+            <div class="text-start" style="font-size:13px">
+                <div class="mb-2"><b>${escapeHtml(od.client_name || '')}</b> <span class="badge bg-light text-primary border font-monospace">${escapeHtml(od.order_no || '')}</span>
+                    has <b>${held.toLocaleString()}</b> plants on <b>${escapeHtml(src)}</b>.
+                    <div class="small mt-1">${swapBedsHtml(batch, false)}</div></div>
+                <div class="row g-2 mb-2">
+                    <div class="col-5"><label class="small fw-bold">Plants to take for this order</label>
+                        <input type="number" id="swap_take_qty" class="form-control form-control-sm text-end" min="1" max="${held}" value="${defTake}"></div>
+                    <div class="col-7"><label class="small fw-bold">Reason <span class="text-muted fw-normal">(optional)</span></label>
+                        <input type="text" id="swap_reason" class="form-control form-control-sm" maxlength="300" placeholder="Why are you taking these plants?"></div>
+                </div>
+                <div class="d-flex justify-content-between align-items-center mb-1">
+                    <span class="small fw-bold">Give ${escapeHtml(od.client_name || 'this farmer')} the same plants from:</span>
+                    <button type="button" class="btn btn-sm btn-outline-success py-0" id="swap_autofill"><i class="fa fa-magic me-1"></i>Fill automatically</button>
+                </div>
+                ${cands.length ? `
+                <div class="table-responsive border rounded" style="max-height:260px">
+                    <table class="table table-sm align-middle mb-0" style="font-size:12px">
+                        <thead class="table-light"><tr><th>Batch</th><th>Location · Polyhouse → tick beds</th><th class="text-end">Ord / PH</th><th class="text-end">Assigned</th><th class="text-end">Consumed</th><th class="text-end">Avail Bal</th><th>Give</th></tr></thead>
+                        <tbody>${rows}</tbody>
+                    </table>
+                </div>` : `<div class="alert alert-danger py-2 mb-0">No other batch of this product has free plants. You cannot deallocate.</div>`}
+                <div class="mt-2 small" id="swap_sum_line"></div>
+            </div>`;
+
+        let refreshSum = () => {
+            let take = parseInt($("#swap_take_qty").val()) || 0;
+            let sum = 0;
+            $(".swap-rep-qty").each(function() {
+                let q = parseInt($(this).val()) || 0;
+                sum += q;
+                // Ticked beds must hold the plants given from this batch
+                let stk = String($(this).data("stk"));
+                let $chk = $(`.swap-bed-chk[data-stk="${stk}"]`);
+                let inBeds = 0;
+                $chk.filter(":checked").each(function() { inBeds += parseInt($(this).data("plants")) || 0; });
+                let warn = (q > 0 && $chk.length && inBeds < q) ? `Tick beds for ${q.toLocaleString()} plants (ticked: ${inBeds.toLocaleString()})` : '';
+                $(`.swap-bed-warn[data-stk="${stk}"]`).text(warn);
+            });
+            let ok = take > 0 && sum === take;
+            $("#swap_sum_line").html(`Given back: <b class="${ok ? 'text-success' : 'text-danger'}">${sum.toLocaleString()}</b> of <b>${take.toLocaleString()}</b> plants`
+                + (candTotal < take ? ` <span class="text-danger fw-bold">— only ${candTotal.toLocaleString()} free in other batches, you cannot take ${take.toLocaleString()}.</span>` : ''));
+        };
+
+        Swal.fire({
+            title: `Deallocate from ${escapeHtml(src)}`,
+            html: html,
+            width: 1150,
+            showCancelButton: true,
+            confirmButtonText: '<i class="fa fa-exchange-alt me-1"></i> Swap',
+            confirmButtonColor: '#198754',
+            cancelButtonText: 'Cancel',
+            focusConfirm: false,
+            didOpen: () => {
+                // The Bootstrap modal behind keeps taking focus back; release it so the inputs can be typed in.
+                $(document).off('focusin.bs.modal');
+                $(document).off("input.swapdlg change.swapdlg")
+                    .on("input.swapdlg", "#swap_take_qty", function() {
+                        // Cannot take more than this farmer holds on the batch
+                        let maxTake = parseInt($(this).attr("max")) || 0;
+                        let t = parseInt($(this).val());
+                        if (!isNaN(t) && maxTake > 0 && t > maxTake) $(this).val(maxTake);
+                        if (!isNaN(t) && t < 0) $(this).val(0);
+                        refreshSum();
+                    })
+                    .on("input.swapdlg", ".swap-rep-qty", function() {
+                        // Cannot give more than the batch has free, or more than is still left to give back
+                        let take = parseInt($("#swap_take_qty").val()) || 0;
+                        let me = this, others = 0;
+                        $(".swap-rep-qty").each(function() { if (this !== me) others += parseInt($(this).val()) || 0; });
+                        let cap = Math.max(0, Math.min(parseInt($(this).data("max")) || 0, take - others));
+                        let q = parseInt($(this).val());
+                        if (!isNaN(q) && q > cap) $(this).val(cap);
+                        if (!isNaN(q) && q < 0) $(this).val(0);
+                        // Like the Allocate grid: if no bed is ticked yet, tick beds in order for this quantity
+                        swapAutoTickBeds(String($(this).data("stk")), parseInt($(this).val()) || 0, false);
+                        refreshSum();
+                    })
+                    .on("change.swapdlg", ".swap-bed-chk", refreshSum);
+                $("#swap_autofill").on("click", function() {
+                    let left = parseInt($("#swap_take_qty").val()) || 0;
+                    $(".swap-rep-qty").each(function() {
+                        let give = Math.min(parseInt($(this).data("max")) || 0, Math.max(0, left));
+                        $(this).val(give);
+                        swapAutoTickBeds(String($(this).data("stk")), give, true);
+                        left -= give;
+                    });
+                    refreshSum();
+                });
+                refreshSum();
+            },
+            willClose: () => { $(document).off("input.swapdlg change.swapdlg"); },
+            preConfirm: () => {
+                let take = parseInt($("#swap_take_qty").val()) || 0;
+                let reason = ($("#swap_reason").val() || '').trim();
+                if (take <= 0 || take > held) { Swal.showValidationMessage(`Plants to take must be 1 to ${held.toLocaleString()}.`); return false; }
+                let reps = [], sum = 0, bad = '', badBeds = '';
+                $(".swap-rep-qty").each(function() {
+                    let q = parseInt($(this).val()) || 0;
+                    if (q <= 0) return;
+                    let stk = String($(this).data("stk"));
+                    if (q > (parseInt($(this).data("max")) || 0)) bad = stk;
+                    let b = cachedAvailableStockOrders.find(s => s.stockorder_no === stk) || {};
+                    let hasBeds = $(`.swap-bed-chk[data-stk="${stk}"]`).length > 0;
+                    let beds = hasBeds ? swapBuildBedsFromTicked(b, q) : [];
+                    if (hasBeds && !beds) badBeds = stk;
+                    reps.push({ stockorder_no: stk, qty: q, beds: beds || [] });
+                    sum += q;
+                });
+                if (bad) { Swal.showValidationMessage(`Batch ${bad} does not have that many free plants.`); return false; }
+                if (badBeds) { Swal.showValidationMessage(`Batch ${badBeds}: tick beds that hold the plants you give.`); return false; }
+                if (sum !== take) { Swal.showValidationMessage(`${od.client_name || 'The farmer'} must get back exactly ${take.toLocaleString()} plants (now ${sum.toLocaleString()}).`); return false; }
+                return { take, reason, reps };
+            }
+        }).then(r => {
+            if (!r.isConfirmed || !r.value) return;
+            let v = r.value;
+            pendingSwaps = pendingSwaps.filter(p => p.source_poc_id !== pocId);
+            pendingSwaps.push({
+                source_poc_id: pocId,
+                take_qty: v.take,
+                reason: v.reason,
+                src: src,
+                client_name: od.client_name || '',
+                order_no: od.order_no || '',
+                replacements: v.reps
+            });
+            applySwapCreditsToCache();
+            // Freed plants go to this order on the same batch
+            let srcItem = cachedAvailableStockOrders.find(s => s.stockorder_no === src);
+            let cur = parseInt(currentBatchAllocations[src] || 0);
+            currentBatchAllocations[src] = Math.min(cur + v.take, parseInt(srcItem ? srcItem.available_balance_qty : (cur + v.take)) || (cur + v.take));
+            renderStockOrderGrid(cachedAvailableStockOrders);
+            updateMultiBatchAllocationState();
+            $("#batchAllocatedOrdersModal").modal("hide");
+            Swal.fire({
+                icon: 'success',
+                title: 'Swap ready',
+                html: `<b>${v.take.toLocaleString()}</b> plants of <b>${escapeHtml(src)}</b> are added to this order.<br>`
+                    + `${escapeHtml(od.client_name || '')} gets them from ${v.reps.map(x => `<b>${escapeHtml(x.stockorder_no)}</b> (${x.qty.toLocaleString()})`).join(', ')}.<br><br>`
+                    + `Select the bed for <b>${escapeHtml(src)}</b> if asked, then click <b>Save Allocation</b>. Nothing is saved until then.`
+            });
+        });
     });
 
     // Save Allocation Handler
@@ -8374,14 +8788,25 @@ $(document).ready(function() {
                     loginid: loginid,
                     allow_override: allowOverride ? 1 : 0,
                     allocations_json: JSON.stringify(allocationsList),
-                    allocatedbed: JSON.stringify(allSelectedBeds)
+                    allocatedbed: JSON.stringify(allSelectedBeds),
+                    swaps_json: JSON.stringify(pendingSwaps.map(sw => ({
+                        source_poc_id: sw.source_poc_id,
+                        take_qty: sw.take_qty,
+                        reason: sw.reason,
+                        replacements: sw.replacements
+                    })))
                 },
                 dataType: "json",
                 success: function(res) {
                     btn.prop("disabled", false).html(originalBtnHtml);
                     if (res.status === "success") {
+                        let hadSwap = pendingSwaps.length > 0;
+                        pendingSwaps = [];
                         $("#allocateStockOrderModal").modal("hide");
                         $("#orderGrowthStatusModal").modal("hide");
+                        if (hadSwap && andOpenInvoice) {
+                            Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: res.message || 'Swap saved.', showConfirmButton: false, timer: 7000 });
+                        }
                         let effectiveSoiId = (res.soi_id && res.soi_id > 0) ? res.soi_id : cleanSoiId;
                         let savedRow = currentModalDispatchRow || {};
                         savedRow.id = effectiveSoiId;
@@ -8580,6 +9005,7 @@ $(document).ready(function() {
 
     // Cleanup state when Allocate Modal is closed
     $(document).on("hidden.bs.modal", "#allocateStockOrderModal", function() {
+        pendingSwaps = [];
         currentBatchAllocations = {};
         currentBatchExtraAllocations = {};
         cachedAvailableStockOrders = [];
@@ -8596,6 +9022,7 @@ $(document).ready(function() {
 
     // Cleanup state when Growth Status Modal is closed
     $(document).on("hidden.bs.modal", "#orderGrowthStatusModal", function() {
+        pendingSwaps = [];
         currentBatchAllocations = {};
         currentBatchExtraAllocations = {};
         cachedAvailableStockOrders = [];

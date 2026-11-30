@@ -11,6 +11,7 @@ include("../functions/product_functions.php");
 include("../functions/seed_functions.php");
 include("../functions/rsa_batch_split_functions.php");
 require_once(__DIR__ . "/../functions/order_balance_functions.php");
+require_once(__DIR__ . "/../functions/allocation_swap_functions.php");
 date_default_timezone_set("Asia/Calcutta");
 
 if (!function_exists('resolveRsoParentBatch')) {
@@ -2755,6 +2756,8 @@ if ($action == "GetActiveFinalDispatchDates") {
                 poc.product_id,
                 poc.consumed_qty,
                 poc.original_orderqty,
+                poc.status AS poc_status,
+                IFNULL(poc.dispatchedqty, 0) AS poc_dispatchedqty,
                 COALESCE(NULLIF(TRIM(so.clientname), ''), NULLIF(TRIM(prov.clientname), ''), poc.sono, poc.psono, 'Client') AS client_name,
                 so.sono AS so_number,
                 prov.psono AS prov_psono
@@ -2880,8 +2883,19 @@ if ($action == "GetActiveFinalDispatchDates") {
                 'sono'        => $sono,
                 'psono'       => $psono,
                 'order_qty'   => $ordQty,
-                'alloc_qty'   => $cQty
+                'alloc_qty'   => $cQty,
+                'poc_id'      => (int)$r['poc_id'],
+                'product_id'  => $pId,
+                'poc_status'  => $r['poc_status'] ?? '',
+                'can_deallocate' => (in_array(strtolower(trim($r['poc_status'] ?? '')), ['pending', 'readytoallocate', 'allocated'], true) && (int)($r['poc_dispatchedqty'] ?? 0) <= 0) ? 1 : 0
             ];
+            // Extra row (order no longer needs it) -> screen offers "Remove" instead of "Deallocate"
+            $lastIdx = count($batchDetails[$bNo]) - 1;
+            if ($batchDetails[$bNo][$lastIdx]['can_deallocate'] === 1) {
+                $stale = as_stale_allocation($krfconn, (int)$r['poc_id']);
+                $batchDetails[$bNo][$lastIdx]['is_extra'] = $stale['stale'] ? 1 : 0;
+                $batchDetails[$bNo][$lastIdx]['extra_why'] = $stale['why'];
+            }
 
             if (!empty($r['client_name'])) $batchClientNames[$bNo][$r['client_name']] = true;
             if (!empty($psono)) $batchPsonos[$bNo][$psono] = true;
@@ -3014,9 +3028,18 @@ if ($action == "GetActiveFinalDispatchDates") {
         };
 
         // 3. Fetch Bed-Wise breakdown for available trays in polyhouse
+        // Location names (Karjee / Sargawa / ...) live in the HRM DB: read them once, no cross-DB join.
+        $locNameMap = [];
+        if (isset($hrmconn) && $hrmconn instanceof mysqli) {
+            $locNameRes = @$hrmconn->query("SELECT LocationId, LocationName FROM hrm_attendancelocationmaster WHERE IFNULL(tedit,'') = ''");
+            if ($locNameRes) {
+                while ($ln = $locNameRes->fetch_assoc()) $locNameMap[$ln['LocationId']] = $ln['LocationName'];
+            }
+        }
         $ppdSql = "
             SELECT ppd.stockorder_no,
                    ppd.polyhouseid,
+                   MAX(phm.locationid) AS location_id,
                    COALESCE(phm.polyhousename, CONCAT('PH-', ppd.polyhouseid)) AS polyhouse_name,
                    COALESCE(NULLIF(TRIM(ppd.bedrackname), ''), ppd.bed_no, 'Bed') AS bed_name,
                    MAX(ppd.tray_id) AS tray_id,
@@ -3026,8 +3049,12 @@ if ($action == "GetActiveFinalDispatchDates") {
                        WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock','loaded')
                          OR LOWER(TRIM(IFNULL(ppd.workingstatus, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched','loaded')
                        THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED))
-                       ELSE 0 
-                   END) AS healthy_plants
+                       ELSE 0
+                   END) AS healthy_plants,
+                   SUM(CASE WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) = 'polyhouse'
+                       THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)) ELSE 0 END) AS status_polyhouse_plants,
+                   SUM(CASE WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) = 'readytosale'
+                       THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)) ELSE 0 END) AS status_readytosale_plants
             FROM krf_polyhouse_plant_details ppd
             LEFT JOIN krf_polyhouse_master phm ON ppd.polyhouseid = phm.polyhouseid
             LEFT JOIN krf_tray_master tm ON (ppd.tray_id = tm.tray_id AND (tm.tedit IS NULL OR tm.tedit = '') AND LOWER(tm.status) = 'active')
@@ -3054,6 +3081,9 @@ if ($action == "GetActiveFinalDispatchDates") {
                     }
                     $stockOrders[$stkNo]['available_beds'][] = [
                         'polyhouse_id'   => $ppdRow['polyhouseid'],
+                        'location_name'  => $locNameMap[$ppdRow['location_id'] ?? ''] ?? '',
+                        'polyhouse_status_plants'   => (int)($ppdRow['status_polyhouse_plants'] ?? 0),
+                        'readytosale_status_plants' => (int)($ppdRow['status_readytosale_plants'] ?? 0),
                         'polyhouse_name' => $ppdRow['polyhouse_name'],
                         'bed_name'       => $ppdRow['bed_name'],
                         'tray_id'        => (int)($ppdRow['tray_id'] ?? 2),
@@ -3458,6 +3488,66 @@ if ($action == "GetActiveFinalDispatchDates") {
     echo json_encode(["status" => "success", "stock_orders" => $results]);
     exit;
 
+} else if ($action == "RemoveExtraAllocation") {
+    // Remove an allocation row the order no longer needs (see as_stale_allocation). Any user.
+    $pocId = intval($_POST['poc_id'] ?? 0);
+    $reason = trim($_POST['reason'] ?? '');
+    $loginid = $_SESSION['loginid'] ?? $_SESSION['username'] ?? 'admin';
+    if ($pocId <= 0) { echo json_encode(["status" => "error", "message" => "Wrong allocation row."]); exit; }
+    if ($reason === '') $reason = 'No reason given';
+
+    $stale = as_stale_allocation($krfconn, $pocId);
+    $poc = $stale['poc'];
+    if (!$poc || !$stale['stale']) {
+        echo json_encode(["status" => "error", "message" => "This allocation is still needed by its order, so it cannot be removed. Use Deallocate instead."]);
+        exit;
+    }
+    $src = trim((string)$poc['allocated_stockorderno']) !== '' ? trim((string)$poc['allocated_stockorderno']) : trim((string)$poc['stockorderno']);
+    $qty = intval(round(floatval($poc['consumed_qty'])));
+    $ps = (string)$poc['psono'];
+    $pid = (string)$poc['product_id'];
+    $tag = 'RMV-' . date('ymdHis') . '-' . rand(100, 999);
+    $note = mb_substr("Removed extra allocation by {$loginid} on " . date('d-m-Y H:i') . " ({$tag}): {$stale['why']}. Reason: {$reason}", 0, 500);
+
+    $krfconn->begin_transaction();
+    try {
+        $u = $krfconn->prepare("UPDATE krf_productionorder_consumed
+            SET tedit = '1', confirmstatus = 'cancelled', status = 'Cancelled', teditremark = ?,
+                remark = CONCAT(IFNULL(remark,''), ' | Removed by ', ?, ' on ', DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')), updated_at = NOW()
+            WHERE id = ? AND IFNULL(tedit,'') = ''");
+        $u->bind_param("ssi", $note, $loginid, $pocId);
+        $u->execute();
+        if ($u->affected_rows !== 1) throw new Exception("This allocation was changed by someone else. Please reload.");
+        $u->close();
+
+        // Matching open bed rows of the same order + product + batch
+        $r = $krfconn->prepare("UPDATE krf_readystock_allocation SET tedit = '1', teditremark = ?, updated_at = NOW(), updated_by = ?
+            WHERE psono = ? AND psono <> '' AND productid = ?
+              AND (allocate_stockorder_no = ? OR (IFNULL(allocate_stockorder_no,'') = '' AND stockorder_no = ?))
+              AND LOWER(IFNULL(status,'')) NOT IN ('cancel','dispatched') AND (tedit IS NULL OR tedit = '')");
+        $r->bind_param("ssssss", $note, $loginid, $ps, $pid, $src, $src);
+        $r->execute();
+        $bedRows = $r->affected_rows;
+        $r->close();
+
+        $h = $krfconn->prepare("INSERT INTO krf_allocation_history
+            (swap_no, action, psono, sono, product_id, from_stockorderno, to_stockorderno, qty, old_poc_id, new_poc_id, for_psono, reason, created_by, created_at)
+            VALUES (?, 'REMOVE', ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, ?, ?, NOW())");
+        if (!$h) throw new Exception("History table krf_allocation_history is missing. Run SQL file allocation_swap/01 first.");
+        $so = (string)$poc['sono'];
+        $why = mb_substr($stale['why'] . ' | ' . $reason, 0, 500);
+        $h->bind_param("sssssiiss", $tag, $ps, $so, $pid, $src, $qty, $pocId, $why, $loginid);
+        if (!$h->execute()) throw new Exception("Could not save history: " . $h->error);
+        $h->close();
+
+        $krfconn->commit();
+        echo json_encode(["status" => "success", "message" => number_format($qty) . " plants on {$src} are free again (extra allocation of " . ($so ?: $ps) . " removed" . ($bedRows > 0 ? ", {$bedRows} bed row(s) closed" : "") . ")."]);
+    } catch (Throwable $e) {
+        $krfconn->rollback();
+        echo json_encode(["status" => "error", "message" => $e->getMessage()]);
+    }
+    exit;
+
 } else if ($action == "UpdateAllocation") {
     $projectid = intval($_POST['projectid'] ?? 0);
     $soiId = intval($_POST['soi_id'] ?? 0);
@@ -3742,12 +3832,34 @@ if ($action == "GetActiveFinalDispatchDates") {
             }
         }
 
+        // Deallocate & Swap: plants taken from other orders on these batches (see allocation_swap_functions.php)
+        $swapCredit = [];
+        $swapDemand = [];
+        $swapValidated = null;
+        $swapsList = json_decode(trim($_POST['swaps_json'] ?? ''), true);
+        if (!empty($swapsList) && is_array($swapsList)) {
+            $requestByBatch = [];
+            foreach ($allocationsList as $rqItem) {
+                $rqStk = trim($rqItem['stockorder_no'] ?? '');
+                $rqQ = intval($rqItem['allocated_qty'] ?? 0) + (($isShiftedInt === 1) ? 0 : intval($rqItem['extra_qty'] ?? ($rqItem['extraqtyforshifting'] ?? 0)));
+                if ($rqStk !== '' && $rqQ > 0) $requestByBatch[$rqStk] = ($requestByBatch[$rqStk] ?? 0) + $rqQ;
+            }
+            $swapValidated = as_validate_swaps($krfconn, $swapsList, $psono, $sono, $requestByBatch);
+            if (!$swapValidated['ok']) {
+                echo json_encode(["status" => "error", "message" => $swapValidated['message']]);
+                exit;
+            }
+            $swapCredit = $swapValidated['credit'];
+            $swapDemand = $swapValidated['demand'];
+        }
+
         // Validate each batch's available balance before committing
         foreach ($allocationsList as $chkAllocItem) {
             $bStock = trim($chkAllocItem['stockorder_no'] ?? '');
             $bQty = intval($chkAllocItem['allocated_qty'] ?? 0);
             $bExtra = ($isShiftedInt === 1) ? 0 : intval($chkAllocItem['extra_qty'] ?? ($chkAllocItem['extraqtyforshifting'] ?? 0));
             $totalBatchRequested = $bQty + $bExtra;
+            $totalBatchRequestedWithSwap = $totalBatchRequested + intval($swapDemand[$bStock] ?? 0);
             if (empty($bStock) || $totalBatchRequested <= 0) continue;
 
             // Strict verification: Batch MUST have healthy available plants in krf_polyhouse_plant_details
@@ -3870,9 +3982,9 @@ if ($action == "GetActiveFinalDispatchDates") {
                     $polyReady = intval($bRes['polyhouse_ready_qty'] ?? 0);
                     $effectiveCapacity = ($polyReady > 0) ? max($psoTotal, $polyReady) : $psoTotal;
                     $psoOtherAlloc = intval($bRes['other_allocated_qty'] ?? 0);
-                    $availBal = max(0, $effectiveCapacity - $psoOtherAlloc);
+                    $availBal = max(0, $effectiveCapacity - $psoOtherAlloc) + intval($swapCredit[$bStock] ?? 0);
 
-                    if (!$allowOverride && $totalBatchRequested > $availBal) {
+                    if ((!$allowOverride || !empty($swapCredit[$bStock]) || !empty($swapDemand[$bStock])) && $totalBatchRequestedWithSwap > $availBal) {
                         echo json_encode([
                             "status" => "error",
                             "message" => "Production batch {$bStock} only has available balance {$availBal} plants, but total requested (Base: {$bQty} + Extra: {$bExtra} = {$totalBatchRequested} plants) exceeds available balance. Please adjust quantity."
@@ -3888,6 +4000,12 @@ if ($action == "GetActiveFinalDispatchDates") {
 
         $krfconn->begin_transaction();
         try {
+            // 0. Deallocate & Swap first, so the freed plants are free before this order is saved (same transaction).
+            $swapNote = '';
+            if (!empty($swapValidated) && !empty($swapValidated['swaps'])) {
+                $swapNote = as_apply_swaps($krfconn, $swapValidated, $psono, $sono, $loginid, $projectid);
+            }
+
             // 1. Collect all newly allocated batch numbers
             $newAllocatedStockNos = [];
             foreach ($allocationsList as $itemAlloc) {
@@ -4148,8 +4266,10 @@ if ($action == "GetActiveFinalDispatchDates") {
                 $totalAllocatedQty += $bAllocQty;
                 $allAllocatedStockNos[] = $bStockNo;
 
-                $bPsono = trim($itemAlloc['psono'] ?? '');
-                if (empty($bPsono)) {
+                // allocated_psono = the order this batch was produced for (the screen sends the target order's psono,
+                // so look the batch up first; fall back to the sent value only if the batch has none).
+                $bPsono = '';
+                {
                     $psoPsonoStmt = $krfconn->prepare("SELECT psono FROM krf_production_stockorder WHERE stockorder_no = ? LIMIT 1");
                     if ($psoPsonoStmt) {
                         $psoPsonoStmt->bind_param("s", $bStockNo);
@@ -4161,6 +4281,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                         $psoPsonoStmt->close();
                     }
                 }
+                if (empty($bPsono)) $bPsono = trim($itemAlloc['psono'] ?? '');
                 if (empty($bPsono)) $bPsono = $psono;
                 $allAllocatedPsonos[] = $bPsono;
 
@@ -4442,7 +4563,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             $batchCount = count($allAllocatedStockNos);
             echo json_encode([
                 "status" => "success",
-                "message" => "Successfully allocated {$intTotalAlloc} plants across {$batchCount} production " . ($batchCount > 1 ? "batches" : "batch") . " ({$commaStockNos})."
+                "message" => "Successfully allocated {$intTotalAlloc} plants across {$batchCount} production " . ($batchCount > 1 ? "batches" : "batch") . " ({$commaStockNos})." . ($swapNote !== '' ? " " . $swapNote : "")
             ]);
             exit;
         } catch (Throwable $e) {

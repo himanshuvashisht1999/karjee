@@ -1951,6 +1951,23 @@
       `;
     });
 
+    // Tray count check: total trays must be CEIL(total plants ÷ 125 shifted / 126 not shifted). Offer a fix before loading starts.
+    const tcPlants = currentAllocatedBedsDetail.reduce((s, b) => s + Number(b.plants || b.allocated_qty || 0), 0);
+    const tcTrays = currentAllocatedBedsDetail.reduce((s, b) => s + Number(b.tray_count || 0), 0);
+    const tcPer = currentActiveIsShifted ? 125 : 126;
+    const tcTarget = tcPlants > 0 ? Math.ceil(tcPlants / tcPer) : 0;
+    if (tcTarget > 0 && tcTrays !== tcTarget && verifiedBeds === 0 && Number(currentActiveLoadedTrays || 0) === 0) {
+      html = `
+        <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 p-2 mb-1 rounded" style="background:#fff7ed; border:1.5px solid #fb923c;">
+          <div style="font-size:0.84rem; color:#9a3412;">
+            <i class="fa fa-triangle-exclamation mr-1"></i> Trays <b>${tcTrays}</b>, should be <b>${tcTarget}</b> for <b>${tcPlants.toLocaleString()}</b> plants (${tcPer} per tray).
+          </div>
+          <button type="button" class="btn btn-sm font-weight-bold" id="btnFixTrayCount" style="background:#ea580c; color:#fff;">
+            <i class="fa fa-wrench mr-1"></i> Fix Tray Count
+          </button>
+        </div>` + html;
+    }
+
     $container.html(html);
 
     if (verifiedBeds >= totalBeds) {
@@ -1965,6 +1982,53 @@
     renderBonusVerificationChecklist();
     updateConfirmLoadButtonState(verifiedBeds, totalBeds);
   }
+
+  // Fix Tray Count: preview the new full-tray split, confirm, save
+  $(document).on('click', '#btnFixTrayCount', function () {
+    const reqData = { action: 'rebalance_allocation_trays', psono: currentActivePsono, product_name: currentActiveProduct, item_id: currentActiveItemId };
+    Swal.fire({ title: 'Checking beds...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+    $.ajax({ url: 'model/readytoload_model.php', type: 'POST', dataType: 'json', data: Object.assign({ mode: 'preview' }, reqData) })
+      .done(function (res) {
+        if (!res || res.status !== 'success') { Swal.fire('Cannot fix', (res && res.message) || 'Could not check the beds.', 'error'); return; }
+        if (!res.changed) { Swal.fire('Already correct', res.message || 'Tray count is already correct.', 'info'); return; }
+        const rows = (res.beds || []).map(b => {
+          const ch = (b.new_plants !== b.old_plants || b.new_trays !== b.old_trays);
+          return `<tr style="${ch ? 'background:#fff7ed;' : ''}">
+            <td class="text-left">${esc(b.bed)} <span class="badge" style="background:#2563eb;color:#fff;font-size:10px;">${esc(b.batch)}</span></td>
+            <td class="text-right">${Number(b.old_plants).toLocaleString()} / ${b.old_trays}T</td>
+            <td class="text-right font-weight-bold" style="color:${ch ? '#c2410c' : '#334155'};">${Number(b.new_plants).toLocaleString()} / ${b.new_trays}T</td>
+          </tr>`;
+        }).join('');
+        Swal.fire({
+          title: 'Fix Tray Count?',
+          width: 640,
+          html: `<div style="font-size:0.86rem; color:#334155;">
+              <div class="mb-2"><b>${Number(res.total_plants).toLocaleString()}</b> plants ÷ ${res.per_tray} = <b>${res.target_trays}</b> trays (now ${res.old_trays}).
+                Full trays on each bed, a part tray only on the last bed.</div>
+              <table class="table table-sm table-bordered mb-2" style="font-size:0.82rem;">
+                <thead style="background:#f1f5f9;"><tr><th class="text-left">Bed / Batch</th><th class="text-right">Now (plants / trays)</th><th class="text-right">After</th></tr></thead>
+                <tbody>${rows}</tbody>
+                <tfoot><tr style="font-weight:700;"><td class="text-left">Total</td><td class="text-right">${Number(res.total_plants).toLocaleString()} / ${res.old_trays}T</td><td class="text-right" style="color:#15803d;">${Number(res.total_plants).toLocaleString()} / ${res.new_trays}T</td></tr></tfoot>
+              </table>
+              <div style="font-size:0.78rem; color:#64748b;">Order total is not changed. Plants per batch are updated in the allocation and consumed records (old rows kept for history).</div>
+            </div>`,
+          icon: 'question',
+          showCancelButton: true,
+          confirmButtonText: '<i class="fa fa-check mr-1"></i> Yes, fix to ' + res.target_trays + ' trays',
+          confirmButtonColor: '#ea580c',
+          showLoaderOnConfirm: true,
+          allowOutsideClick: () => !Swal.isLoading(),
+          preConfirm: () => $.ajax({ url: 'model/readytoload_model.php', type: 'POST', dataType: 'json', data: Object.assign({ mode: 'save' }, reqData) })
+            .then(r => { if (!r || r.status !== 'success') { Swal.showValidationMessage((r && r.message) || 'Could not save.'); return false; } return r; })
+            .catch(() => { Swal.showValidationMessage('Server error. Please try again.'); return false; })
+        }).then(r => {
+          if (!r.isConfirmed || !r.value) return;
+          Swal.fire({ icon: 'success', title: 'Tray Count Fixed', text: r.value.message + ' Open the order again to scan.', confirmButtonColor: '#059669' })
+            .then(() => { closeScannerModal(); loadOrdersList(false); });
+        });
+      })
+      .fail(function () { Swal.fire('Error', 'Server error. Please try again.', 'error'); });
+  });
 
   // Helper to complete billed tray addition (with Whole Bed Auto-Load)
   function proceedWithBilledScan(trayData, barcode) {

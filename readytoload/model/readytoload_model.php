@@ -815,7 +815,7 @@ if ($action === 'get_orders') {
             SELECT * 
             FROM krf_readystock_allocation 
             WHERE (tedit IS NULL OR tedit = '') 
-              AND status = 'allocated' 
+              AND status IN ('allocated', 'readytoload')
               AND psono IN ($escPsos)
             ORDER BY id ASC
         ");
@@ -1763,6 +1763,16 @@ if ($action === 'get_orders') {
                         }
 
                         $thisBedTrays = (int)ceil($thisBedPlants / $trayCapDivisor);
+                        // Never more trays than this bed really has (trays still in the bed + trays already loaded
+                        // from it for this order), when those trays hold all the plants (e.g. 166 x 126 = 20,916 -> 166, not 168)
+                        $bedLoadedTrays = 0;
+                        foreach ($itemLoadedTraysList as $ilTray) {
+                            if (trim($ilTray['bed_no']) === $bedName && (trim($ilTray['stockorder_no']) === $bNo || trim($ilTray['dispd_agst_stockorderno']) === $bNo)) $bedLoadedTrays++;
+                        }
+                        $bedRealTrays = (int)$br['tray_count'] + $bedLoadedTrays;
+                        if ($bedRealTrays > 0 && $thisBedTrays > $bedRealTrays && ($bedRealTrays * $trayCap) >= $thisBedPlants) {
+                            $thisBedTrays = $bedRealTrays;
+                        }
                         if ($thisBedTrays <= 0) $thisBedTrays = 1;
 
                         $bedKey = $bNo . '_' . $br['polyhouseid'] . '_' . $bedName;
@@ -3024,50 +3034,93 @@ if ($action === 'scan_tray') {
         ]
     ];
 
-    // Autoload required active trays for this bed (Whole Bed Auto-Load on 1-Tray Scan)
-    $allocBedsDetail = [];
-    if (!empty($_REQUEST['allocated_beds_detail'])) {
-        $decodedBeds = is_string($_REQUEST['allocated_beds_detail']) ? json_decode($_REQUEST['allocated_beds_detail'], true) : $_REQUEST['allocated_beds_detail'];
-        if (is_array($decodedBeds)) $allocBedsDetail = $decodedBeds;
+    // Autoload trays for this bed (Whole Bed Auto-Load on 1-Tray Scan)
+    // STRICT: the bed list comes ONLY from the saved JSON (krf_readystock_allocation.allocatedbed), read here on the server.
+    // The scanned tray must match a JSON line on polyhouse + bed + batch; exactly that line's tray_count is loaded
+    // from that polyhouse + bed + batch. No JSON or no matching line = nothing is loaded.
+    $escTgtPsoJ = mysqli_real_escape_string($krfconn, $targetPsono);
+    $jsonProdId = '';
+    if ($targetItemId > 0) {
+        // only this order's own lines (an invoice line with the same id can belong to another order)
+        $qPid = $krfconn->query("SELECT product_id FROM krf_sales_order_items WHERE psono = '{$escTgtPsoJ}' AND (id = {$targetItemId}
+                                 OR id IN (SELECT original_soi_id FROM sales_invoice_items WHERE id = {$targetItemId} AND psono = '{$escTgtPsoJ}' AND original_soi_id > 0))
+                                 ORDER BY (id = {$targetItemId}) DESC LIMIT 1");
+        if ($qPid && $rPid = $qPid->fetch_assoc()) $jsonProdId = trim((string)$rPid['product_id']);
     }
+    if ($jsonProdId === '' && !empty($targetProduct)) {
+        $escTp = mysqli_real_escape_string($krfconn, $targetProduct);
+        $qPid = $krfconn->query("SELECT product_id FROM krf_sales_order_items WHERE psono = '{$escTgtPsoJ}' AND product_name = '{$escTp}' LIMIT 1");
+        if ($qPid && $rPid = $qPid->fetch_assoc()) $jsonProdId = trim((string)$rPid['product_id']);
+    }
+    $jsonProdConds = [];
+    if ($jsonProdId !== '') $jsonProdConds[] = "productid = '" . mysqli_real_escape_string($krfconn, $jsonProdId) . "'";
+    if (!empty($targetProduct)) $jsonProdConds[] = "productname = '" . mysqli_real_escape_string($krfconn, $targetProduct) . "'";
+    $jsonProdFilter = !empty($jsonProdConds) ? " AND (" . implode(' OR ', $jsonProdConds) . ")" : "";
 
-    $targetAllocBed = $trayBed;
-    $targetAllocPoly = $trayPolyId;
-    $bedNeededTrays = 0;
-    $bedNeededPlants = 0;
-
-    if (!empty($allocBedsDetail)) {
-        $foundAllocEntry = null;
-        foreach ($allocBedsDetail as $bEntry) {
-            $bBed = trim($bEntry['actual_bed_name'] ?? $bEntry['bed_name'] ?? '');
-            $bStock = trim($bEntry['actual_stockorder_no'] ?? $bEntry['stockorder_no'] ?? '');
-            $bedMatch = (!empty($bBed) && !empty($trayBed) && (strcasecmp($bBed, $trayBed) === 0 || preg_replace('/\D/', '', $bBed) === preg_replace('/\D/', '', $trayBed)));
-            $stockMatch = (empty($bStock) || empty($trayStock) || strcasecmp($bStock, $trayStock) === 0 || preg_replace('/\D/', '', $bStock) === preg_replace('/\D/', '', $trayStock));
-            if ($bedMatch && $stockMatch) {
-                $foundAllocEntry = $bEntry;
-                break;
+    $allocBedsDetail = [];
+    if (!empty($targetPsono)) {
+        $qJson = $krfconn->query("
+            SELECT stockorder_no, allocate_stockorder_no, allocatedbed
+            FROM krf_readystock_allocation
+            WHERE (tedit IS NULL OR tedit = '')
+              AND status IN ('allocated', 'readytoload')
+              AND psono = '{$escTgtPsoJ}'
+              {$jsonProdFilter}
+            ORDER BY id ASC
+        ");
+        if ($qJson) {
+            while ($jr = $qJson->fetch_assoc()) {
+                $jStk = trim($jr['allocate_stockorder_no'] ?: ($jr['stockorder_no'] ?: ''));
+                $dec = json_decode((string)$jr['allocatedbed'], true);
+                if (!is_array($dec)) continue;
+                foreach ($dec as $jb) {
+                    $jBed = trim((string)($jb['bed_name'] ?? ($jb['bed_no'] ?? '')));
+                    $jTrays = (int)($jb['tray_count'] ?? 0);
+                    if ($jBed === '' || $jTrays <= 0) continue;
+                    $allocBedsDetail[] = [
+                        'stockorder_no'  => $jStk,
+                        'polyhouse_id'   => (int)($jb['polyhouse_id'] ?? 0),
+                        'polyhouse_name' => (string)($jb['polyhouse_name'] ?? ''),
+                        'bed_name'       => $jBed,
+                        'tray_count'     => $jTrays,
+                        'plants'         => (int)($jb['plants'] ?? 0)
+                    ];
+                }
             }
         }
-        if (!$foundAllocEntry && count($allocBedsDetail) === 1) {
-            $foundAllocEntry = $allocBedsDetail[0];
-        }
-        if ($foundAllocEntry) {
-            $targetAllocBed = trim($foundAllocEntry['actual_bed_name'] ?? $foundAllocEntry['bed_name'] ?? $trayBed);
-            $targetAllocPoly = (int)($foundAllocEntry['polyhouse_id'] ?? $trayPolyId);
-            $bedNeededTrays = (int)($foundAllocEntry['tray_count'] ?? 0);
-            $bedNeededPlants = (int)($foundAllocEntry['plants'] ?? 0);
-        }
+    }
+    if (empty($allocBedsDetail)) {
+        outJson([
+            'status'  => 'error',
+            'message' => "No bed allocation (tray list) is saved for this order" . (!empty($targetProduct) ? " / {$targetProduct}" : "") . ". Please re-allocate the order in Allocation & Dispatch Schedule first, then load trays."
+        ]);
     }
 
-    if ($bedNeededTrays <= 0) {
-        $bedNeededTrays = (int)($_REQUEST['required_trays'] ?? 0);
+    // Find the JSON line for this tray: same polyhouse + same bed + same batch (exact match, no guessing)
+    $foundAllocEntry = null;
+    foreach ($allocBedsDetail as $bEntry) {
+        $polyOk  = ((int)$bEntry['polyhouse_id'] > 0 && (int)$bEntry['polyhouse_id'] === (int)$trayPolyId);
+        $bedOk   = (strcasecmp(trim($bEntry['bed_name']), trim($trayBed)) === 0);
+        $stockOk = ($bEntry['stockorder_no'] !== '' && strcasecmp($bEntry['stockorder_no'], $trayStock) === 0);
+        if ($polyOk && $bedOk && $stockOk) { $foundAllocEntry = $bEntry; break; }
     }
-    if ($bedNeededTrays <= 0 && isset($maxAllowedTrays) && $maxAllowedTrays > 0) {
-        $bedNeededTrays = $maxAllowedTrays;
+    if (!$foundAllocEntry) {
+        $allowedList = implode(', ', array_map(function ($e) use ($polyMap) {
+            $ph = $e['polyhouse_name'] !== '' ? $e['polyhouse_name'] : ($polyMap[$e['polyhouse_id']] ?? ('PH ' . $e['polyhouse_id']));
+            return "{$ph} {$e['bed_name']} ({$e['stockorder_no']}, {$e['tray_count']} trays)";
+        }, $allocBedsDetail));
+        $trayPhName = $polyMap[$trayPolyId] ?? ('PH ' . $trayPolyId);
+        outJson([
+            'status'  => 'error',
+            'message' => "This tray is from {$trayPhName} {$trayBed} ({$trayStock}), which is not in this order's allocation. Allocated beds: {$allowedList}. Scan a tray from an allocated bed."
+        ]);
     }
-    if ($bedNeededTrays <= 0) {
-        $bedNeededTrays = 1;
-    }
+
+    $targetAllocBed  = $foundAllocEntry['bed_name'];
+    $targetAllocPoly = (int)$foundAllocEntry['polyhouse_id'];
+    $bedNeededTrays  = (int)$foundAllocEntry['tray_count'];
+    $bedNeededPlants = (int)$foundAllocEntry['plants'];
+    $trayStock       = $foundAllocEntry['stockorder_no'];
 
     // Verify active tray and plant count in target allocated bed & polyhouse
     $targetBedActive = getBedActiveTrayDetails($krfconn, $trayStock, $targetAllocBed, $targetAllocPoly, $targetPsono);
@@ -6114,6 +6167,222 @@ if ($action === 'match_allocated_trays_to_loaded') {
         'allocated_trays' => $loadedTrays,
         'old_allocated_trays' => $allocTrays
     ]);
+}
+
+// -------------------------------------------------------------
+// ACTION: FIX TRAY COUNT (full trays per bed, part tray only on the last bed)
+// e.g. 32,000 shifted plants must be 256 trays (32,000 ÷ 125) but beds were saved as 12 + 77 + 166 = 255.
+// Beds that are already full keep all their trays as full trays; the bed with spare trays takes the rest.
+// mode=preview returns the before/after table; mode=save updates krf_readystock_allocation (+ quantity)
+// and krf_productionorder_consumed per batch (old rows closed with tedit='1', corrected copies saved).
+// Allowed only before any tray of this order/product is loaded.
+// -------------------------------------------------------------
+if (!function_exists('rtl_copy_row_with')) {
+    // Copy a row (all columns except id) with some columns changed, then close the old row. Returns new id.
+    function rtl_copy_row_with($krfconn, $table, $oldId, array $set, $closeRemark, $loginid) {
+        static $colsCache = [];
+        if (!isset($colsCache[$table])) {
+            $colsCache[$table] = [];
+            $rc = $krfconn->query("SHOW COLUMNS FROM `{$table}`");
+            while ($rc && $c = $rc->fetch_assoc()) if ($c['Field'] !== 'id') $colsCache[$table][] = $c['Field'];
+        }
+        $cols = $colsCache[$table];
+        $sel = []; $types = ''; $vals = [];
+        foreach ($cols as $c) {
+            if (array_key_exists($c, $set)) { $sel[] = '?'; $types .= 's'; $vals[] = (string)$set[$c]; }
+            elseif ($c === 'tedit' || $c === 'teditremark') $sel[] = 'NULL';
+            else $sel[] = "`{$c}`";
+        }
+        $colList = '`' . implode('`,`', $cols) . '`';
+        $ins = $krfconn->prepare("INSERT INTO `{$table}` ({$colList}) SELECT " . implode(',', $sel) . " FROM `{$table}` WHERE id = ?");
+        if (!$ins) throw new Exception("Could not prepare copy in {$table}: " . $krfconn->error);
+        $types .= 'i'; $vals[] = (int)$oldId;
+        $ins->bind_param($types, ...$vals);
+        if (!$ins->execute()) throw new Exception("Could not save copy in {$table}: " . $ins->error);
+        $newId = (int)$krfconn->insert_id;
+        $ins->close();
+        $upd = $krfconn->prepare("UPDATE `{$table}` SET tedit = '1', teditremark = ? WHERE id = ? AND IFNULL(tedit, '') = ''");
+        if (!$upd) throw new Exception("Could not prepare close in {$table}: " . $krfconn->error);
+        $upd->bind_param("si", $closeRemark, $oldId);
+        $upd->execute();
+        if ($upd->affected_rows !== 1) throw new Exception("Row {$oldId} in {$table} was changed by someone else. Please refresh and try again.");
+        $upd->close();
+        return $newId;
+    }
+}
+
+if ($action === 'rebalance_allocation_trays') {
+    $mode = ($_REQUEST['mode'] ?? 'preview') === 'save' ? 'save' : 'preview';
+    $psono = trim($_REQUEST['psono'] ?? '');
+    $productName = trim($_REQUEST['product_name'] ?? '');
+    $itemId = (int)($_REQUEST['item_id'] ?? 0);
+    if ($psono === '') outJson(['status' => 'error', 'message' => 'Order No (psono) is required.']);
+    $escPso = mysqli_real_escape_string($krfconn, $psono);
+
+    // Product of this order line (same way the scan resolves it)
+    $prodId = '';
+    if ($itemId > 0) {
+        // only this order's own lines (an invoice line with the same id can belong to another order)
+        $q = $krfconn->query("SELECT product_id, product_name FROM krf_sales_order_items WHERE psono = '{$escPso}' AND (id = {$itemId}
+                              OR id IN (SELECT original_soi_id FROM sales_invoice_items WHERE id = {$itemId} AND psono = '{$escPso}' AND original_soi_id > 0))
+                              ORDER BY (id = {$itemId}) DESC LIMIT 1");
+        if ($q && $r = $q->fetch_assoc()) { $prodId = trim((string)$r['product_id']); if ($productName === '') $productName = trim((string)$r['product_name']); }
+    }
+    if ($prodId === '' && $productName !== '') {
+        $q = $krfconn->query("SELECT product_id FROM krf_sales_order_items WHERE psono = '{$escPso}' AND product_name = '" . mysqli_real_escape_string($krfconn, $productName) . "' LIMIT 1");
+        if ($q && $r = $q->fetch_assoc()) $prodId = trim((string)$r['product_id']);
+    }
+    $pc = [];
+    if ($prodId !== '') $pc[] = "productid = '" . mysqli_real_escape_string($krfconn, $prodId) . "'";
+    if ($productName !== '') $pc[] = "productname = '" . mysqli_real_escape_string($krfconn, $productName) . "'";
+    $prodFilter = $pc ? " AND (" . implode(' OR ', $pc) . ")" : "";
+
+    $rsaRows = [];
+    $q = $krfconn->query("SELECT * FROM krf_readystock_allocation WHERE (tedit IS NULL OR tedit = '') AND status IN ('allocated', 'readytoload') AND psono = '{$escPso}' {$prodFilter} ORDER BY id ASC");
+    while ($q && $r = $q->fetch_assoc()) $rsaRows[] = $r;
+    if (empty($rsaRows)) outJson(['status' => 'error', 'message' => 'No bed allocation saved for this order.']);
+
+    // Nothing may be loaded yet
+    $qL = $krfconn->query("SELECT COUNT(*) n FROM krf_polyhouse_plant_details WHERE dispd_agst_psono = '{$escPso}'
+                           AND LOWER(TRIM(status)) IN ('loaded', 'readytodispatch', 'ready to dispatch')" . ($prodId !== '' ? " AND productid = '" . mysqli_real_escape_string($krfconn, $prodId) . "'" : ""));
+    if ($qL && (int)($qL->fetch_assoc()['n'] ?? 0) > 0) outJson(['status' => 'error', 'message' => 'Some trays of this order are already loaded. Undo loaded trays first, then fix the tray count.']);
+
+    // Bed lines from the JSON
+    $shifted = false; $lines = [];
+    foreach ($rsaRows as $ri => $r) {
+        $sv = strtolower(trim((string)$r['isshifted']));
+        if ($sv === '1' || $sv === 'yes') $shifted = true;
+        $stk = trim($r['allocate_stockorder_no'] ?: ($r['stockorder_no'] ?: ''));
+        $dec = json_decode((string)$r['allocatedbed'], true);
+        if (!is_array($dec) || empty($dec)) outJson(['status' => 'error', 'message' => "Allocation row #{$r['id']} has no bed list. Please re-allocate."]);
+        foreach ($dec as $bi => $b) {
+            if ((int)($b['extra_plants'] ?? 0) > 0) outJson(['status' => 'error', 'message' => 'This order has extra plants on its beds (not shifted). Tray count fix is only for orders without extra plants.']);
+            $cav = (int)($b['cavity_count'] ?? 126); if ($cav <= 0) $cav = 126;
+            $lines[] = ['ri' => $ri, 'bi' => $bi, 'stock' => $stk, 'ph' => (int)($b['polyhouse_id'] ?? 0),
+                        'ph_name' => (string)($b['polyhouse_name'] ?? ''), 'bed' => trim((string)($b['bed_name'] ?? ($b['bed_no'] ?? ''))),
+                        'cav' => $cav, 'plants' => (int)($b['plants'] ?? 0), 'trays' => (int)($b['tray_count'] ?? 0)];
+        }
+    }
+    $total = array_sum(array_column($lines, 'plants'));
+    $oldTrays = array_sum(array_column($lines, 'trays'));
+    $per = $shifted ? max(1, $lines[0]['cav'] - 1) : $lines[0]['cav'];
+    foreach ($lines as $l) if (($shifted ? max(1, $l['cav'] - 1) : $l['cav']) !== $per) outJson(['status' => 'error', 'message' => 'Beds use different tray sizes. Please fix this order manually.']);
+    $target = (int)ceil($total / $per);
+    if ($total <= 0) outJson(['status' => 'error', 'message' => 'No plants in the bed list.']);
+
+    // Trays each bed can give this order: active trays on that bed for that batch, minus trays other orders have on it
+    foreach ($lines as $k => $l) {
+        $eStk = mysqli_real_escape_string($krfconn, $l['stock']); $eBed = mysqli_real_escape_string($krfconn, $l['bed']);
+        $qa = $krfconn->query("SELECT COUNT(DISTINCT COALESCE(NULLIF(barcode, ''), polyhouseplantid)) n FROM krf_polyhouse_plant_details
+            WHERE stockorder_no = '{$eStk}' AND polyhouseid = {$l['ph']} AND bed_no = '{$eBed}' AND IFNULL(tedit, '') = ''
+              AND LOWER(TRIM(status)) IN ('polyhouse', 'readytosale', 'ready to sale', 'ready to sell')
+              AND (dispd_agst_psono IS NULL OR dispd_agst_psono = '' OR dispd_agst_psono = '{$escPso}')");
+        $active = $qa ? (int)($qa->fetch_assoc()['n'] ?? 0) : 0;
+        $others = 0;
+        $qo = $krfconn->query("SELECT allocatedbed FROM krf_readystock_allocation WHERE (tedit IS NULL OR tedit = '') AND status IN ('allocated', 'readytoload')
+            AND psono <> '{$escPso}' AND (allocate_stockorder_no = '{$eStk}' OR (IFNULL(allocate_stockorder_no, '') = '' AND stockorder_no = '{$eStk}'))");
+        while ($qo && $o = $qo->fetch_assoc()) {
+            foreach ((json_decode((string)$o['allocatedbed'], true) ?: []) as $ob) {
+                if ((int)($ob['polyhouse_id'] ?? 0) === $l['ph'] && strcasecmp(trim((string)($ob['bed_name'] ?? ($ob['bed_no'] ?? ''))), $l['bed']) === 0) $others += (int)($ob['tray_count'] ?? 0);
+            }
+        }
+        $lines[$k]['cap'] = max(0, $active - $others);
+    }
+
+    // New split: every bed full trays (never more than it can give); bed with most spare trays is last and takes the rest
+    $order = array_keys($lines);
+    usort($order, function ($a, $b) use ($lines) {
+        $sa = $lines[$a]['cap'] - $lines[$a]['trays']; $sb = $lines[$b]['cap'] - $lines[$b]['trays'];
+        return ($sa === $sb) ? ($a <=> $b) : ($sa <=> $sb);
+    });
+    $lastK = end($order);
+    foreach ($lines as $k => $l) {
+        $lines[$k]['new_trays'] = ($k === $lastK) ? 0 : min($l['cap'], intdiv($l['plants'], $per));
+        $lines[$k]['new_plants'] = $lines[$k]['new_trays'] * $per;
+    }
+    $rest = $total - array_sum(array_column($lines, 'new_plants'));
+    $lastNeed = (int)ceil($rest / $per);
+    // last bed too small: give whole trays to other beds that still have spare trays
+    if ($lastNeed > $lines[$lastK]['cap']) {
+        $over = ($lastNeed - $lines[$lastK]['cap']) * $per;
+        foreach ($order as $k) {
+            if ($k === $lastK || $over <= 0) continue;
+            $add = min($lines[$k]['cap'] - $lines[$k]['new_trays'], (int)ceil($over / $per));
+            if ($add > 0) { $lines[$k]['new_trays'] += $add; $lines[$k]['new_plants'] += $add * $per; $over -= $add * $per; }
+        }
+        $rest = $total - (array_sum(array_column($lines, 'new_plants')) - $lines[$lastK]['new_plants']);
+        $lastNeed = (int)ceil(max(0, $rest) / $per);
+    }
+    if ($lastNeed > $lines[$lastK]['cap']) {
+        outJson(['status' => 'error', 'message' => "Not enough free trays: the beds can give " . array_sum(array_column($lines, 'cap')) . " trays, but {$target} are needed for " . number_format($total) . " plants. Please re-allocate."]);
+    }
+    $lines[$lastK]['new_trays'] = $lastNeed;
+    $lines[$lastK]['new_plants'] = max(0, $rest);
+    $newTrays = array_sum(array_column($lines, 'new_trays'));
+    if ($newTrays !== $target || array_sum(array_column($lines, 'new_plants')) !== $total) {
+        outJson(['status' => 'error', 'message' => "Could not make {$target} trays with these beds. Please re-allocate."]);
+    }
+
+    $table = array_map(function ($l) {
+        return ['batch' => $l['stock'], 'bed' => trim($l['ph_name'] . ' ' . $l['bed']), 'old_plants' => $l['plants'], 'old_trays' => $l['trays'],
+                'new_plants' => $l['new_plants'], 'new_trays' => $l['new_trays'], 'free_trays' => $l['cap']];
+    }, $lines);
+    $changed = false;
+    foreach ($lines as $l) if ($l['new_plants'] !== $l['plants'] || $l['new_trays'] !== $l['trays']) $changed = true;
+    $result = ['status' => 'success', 'total_plants' => $total, 'old_trays' => $oldTrays, 'new_trays' => $newTrays, 'target_trays' => $target,
+               'per_tray' => $per, 'shifted' => $shifted, 'beds' => $table, 'changed' => $changed];
+    if ($mode === 'preview' || !$changed) {
+        if (!$changed) $result['message'] = "Tray count is already correct ({$oldTrays} trays).";
+        outJson($result);
+    }
+
+    // SAVE
+    $now = date('d-M-Y H:i');
+    $note = "Tray count fix {$oldTrays} -> {$newTrays} trays for " . number_format($total) . " plants on {$now} by {$loginid}";
+    $krfconn->begin_transaction();
+    try {
+        // 1. Allocation rows: new bed JSON + quantity
+        $batchOld = []; $batchNew = [];
+        foreach ($rsaRows as $ri => $r) {
+            $dec = json_decode((string)$r['allocatedbed'], true);
+            $rowNew = 0; $rowOld = 0; $keep = [];
+            foreach ($lines as $l) {
+                if ($l['ri'] !== $ri) continue;
+                $rowOld += $l['plants']; $rowNew += $l['new_plants'];
+                if ($l['new_plants'] <= 0) continue;
+                $b = $dec[$l['bi']];
+                $b['plants'] = $l['new_plants']; $b['total_plants'] = $l['new_plants']; $b['extra_plants'] = 0; $b['tray_count'] = $l['new_trays'];
+                $keep[] = $b;
+            }
+            $stk = trim($r['allocate_stockorder_no'] ?: ($r['stockorder_no'] ?: ''));
+            $batchOld[$stk] = ($batchOld[$stk] ?? 0) + $rowOld;
+            $batchNew[$stk] = ($batchNew[$stk] ?? 0) + $rowNew;
+            $newJson = json_encode(array_values($keep));
+            if ($newJson === json_encode(array_values($dec)) && $rowNew === $rowOld) continue;
+            $set = ['allocatedbed' => $newJson, 'allocate_ordqty' => $rowNew, 'healthyplant' => $rowNew, 'updated_by' => $loginid, 'updated_at' => date('Y-m-d H:i:s')];
+            if ($rowNew <= 0) $set['status'] = 'cancel';
+            rtl_copy_row_with($krfconn, 'krf_readystock_allocation', (int)$r['id'], $set, $note, $loginid);
+        }
+        // 2. Consumed rows per batch whose plants changed
+        foreach ($batchNew as $stk => $nq) {
+            if ($nq === ($batchOld[$stk] ?? 0)) continue;
+            $eStk = mysqli_real_escape_string($krfconn, $stk);
+            $qp = $krfconn->query("SELECT id, consumed_qty FROM krf_productionorder_consumed WHERE psono = '{$escPso}' AND IFNULL(tedit, '') = ''
+                AND (allocated_stockorderno = '{$eStk}' OR (IFNULL(allocated_stockorderno, '') = '' AND stockorderno = '{$eStk}'))
+                AND LOWER(IFNULL(status, '')) NOT IN ('dispatched', 'cancelled', 'cancel')" . ($prodId !== '' ? " AND product_id = '" . mysqli_real_escape_string($krfconn, $prodId) . "'" : ""));
+            $pocs = [];
+            while ($qp && $p = $qp->fetch_assoc()) $pocs[] = $p;
+            if (count($pocs) !== 1) throw new Exception("Batch {$stk}: expected 1 open consumed row, found " . count($pocs) . ". Please fix manually.");
+            rtl_copy_row_with($krfconn, 'krf_productionorder_consumed', (int)$pocs[0]['id'],
+                ['consumed_qty' => $nq, 'allocate_healthyplant' => $nq, 'updated_at' => date('Y-m-d H:i:s')], $note, $loginid);
+        }
+        $krfconn->commit();
+    } catch (Throwable $e) {
+        $krfconn->rollback();
+        outJson(['status' => 'error', 'message' => $e->getMessage()]);
+    }
+    $result['message'] = "Tray count fixed: {$oldTrays} -> {$newTrays} trays for " . number_format($total) . " plants.";
+    outJson($result);
 }
 
 // -------------------------------------------------------------

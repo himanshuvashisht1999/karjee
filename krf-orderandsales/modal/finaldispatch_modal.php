@@ -3031,9 +3031,15 @@ if ($action == "GetActiveFinalDispatchDates") {
         // Location names (Karjee / Sargawa / ...) live in the HRM DB: read them once, no cross-DB join.
         $locNameMap = [];
         if (isset($hrmconn) && $hrmconn instanceof mysqli) {
-            $locNameRes = @$hrmconn->query("SELECT LocationId, LocationName FROM hrm_attendancelocationmaster WHERE IFNULL(tedit,'') = ''");
-            if ($locNameRes) {
-                while ($ln = $locNameRes->fetch_assoc()) $locNameMap[$ln['LocationId']] = $ln['LocationName'];
+            // Exact table name case matters on the Linux live server. Location names are only for display:
+            // if this lookup fails, carry on without them instead of breaking the batch list.
+            try {
+                $locNameRes = $hrmconn->query("SELECT LocationId, LocationName FROM hrm_AttendanceLocationMaster");
+                if ($locNameRes) {
+                    while ($ln = $locNameRes->fetch_assoc()) $locNameMap[$ln['LocationId']] = $ln['LocationName'];
+                }
+            } catch (\Throwable $e) {
+                $locNameMap = [];
             }
         }
         $ppdSql = "

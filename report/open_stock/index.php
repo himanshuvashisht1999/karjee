@@ -1,6 +1,8 @@
 <?php
 /* Report > Open Stock: plants in the polyhouse now, crop wise (ready date, variety, location, trays, plants). */
 include('../../header.php');
+require_once dirname(__DIR__) . '/functions/stock_functions.php';
+$osAdmin = os_is_status_admin();   // admins may change which tray statuses are counted
 // Asset URL relative to this page, from a path under the app root, with a cache-busting version
 $osv = function (string $rel): string {
     $full = dirname(__DIR__, 2) . '/' . $rel;
@@ -50,6 +52,13 @@ $osv = function (string $rel): string {
                 <label for="fDel" title="Expected delivery date of the batch (production order)">Expected delivery</label>
                 <select class="form-control" id="fDel"><option value="">All dates</option></select>
             </div>
+            <?php if ($osAdmin): ?>
+            <div class="pf-field osr-status-field">
+                <label for="fStatus">Tray status <span class="osr-admin-tag">admin</span>
+                    <button type="button" class="osr-status-reset" id="btnStatusDefault" title="Tick the standard statuses again">Default</button></label>
+                <select class="form-control" id="fStatus" multiple="multiple"></select>
+            </div>
+            <?php endif; ?>
             <div class="pf-field pf-grow">
                 <label for="fSearch">Search</label>
                 <input type="search" class="form-control" id="fSearch" placeholder="Crop or variety">

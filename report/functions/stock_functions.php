@@ -613,3 +613,58 @@ if (!function_exists('os_compute_batches')) {
         return $rows;
     }
 }
+
+if (!function_exists('os_tray_status_options')) {
+
+    /** Login roles that may change the tray statuses counted in the open stock reports (login_role_master). */
+    if (!defined('OS_STATUS_ADMIN_ROLES')) define('OS_STATUS_ADMIN_ROLES', [0, 1, 2, 3]);   // Web Administrator, Super Admin, Admin, Project Admin
+
+    /** Default tray statuses counted as "plants we have now" (user, 2026-11-29). */
+    function os_default_tray_statuses(): array
+    {
+        return ['ReadyToAllocated', 'Allocated', 'Polyhouse', 'Readytosale', 'OpenStock', 'Loading', 'Grafted'];
+    }
+
+    /** Statuses whose plants have left, died or are counted again elsewhere: shown with a warning. */
+    function os_risky_tray_statuses(): array
+    {
+        return ['Final Dispatch', 'Internal Dispatch', 'Dispatched', 'Move for Grafting', 'Removed', 'Tray Dead',
+                'Remove After Over Age', 'Empty After Shifting', 'Empty After Grafting'];
+    }
+
+    function os_is_status_admin(): bool
+    {
+        if (!isset($_SESSION['loginroleid']) || $_SESSION['loginroleid'] === '' || !is_numeric($_SESSION['loginroleid'])) return false;
+        return in_array((int)$_SESSION['loginroleid'], OS_STATUS_ADMIN_ROLES, true);
+    }
+
+    /** Every tray status in the polyhouse table with trays and plants (plants per tray - failure count). */
+    function os_tray_status_options(mysqli $krf, int $projectid): array
+    {
+        $pid = (int)$projectid;
+        $out = [];
+        $res = $krf->query("SELECT p.status, COUNT(*) AS trays,
+                                   SUM(GREATEST(CAST(IFNULL(NULLIF(p.qtypertray,''),0) AS SIGNED) - IFNULL(p.failurecount,0), 0)) AS plants
+                            FROM krf_polyhouse_plant_details p
+                            WHERE " . os_live_row('p') . " AND p.projectid = '{$pid}' AND IFNULL(p.status,'') <> ''
+                            GROUP BY p.status ORDER BY trays DESC");
+        while ($res && $r = $res->fetch_assoc()) {
+            $out[] = ['status' => (string)$r['status'], 'trays' => (int)$r['trays'], 'plants' => (int)$r['plants'],
+                      'risky' => in_array($r['status'], os_risky_tray_statuses(), true)];
+        }
+        return $out;
+    }
+
+    /**
+     * Tray statuses to count. Only an admin may choose (the choice comes from the page); everyone else, or an
+     * empty choice, gets the default. A chosen status must exist in the table, so nothing else reaches the SQL.
+     */
+    function os_pick_tray_statuses(mysqli $krf, int $projectid, $requested): array
+    {
+        $default = os_default_tray_statuses();
+        if (!os_is_status_admin() || !is_array($requested) || !$requested) return $default;
+        $exists = array_column(os_tray_status_options($krf, $projectid), 'status');
+        $pick = array_values(array_intersect($exists, array_map('strval', $requested)));
+        return $pick ?: $default;
+    }
+}

@@ -9,7 +9,7 @@
  *   Germination = sowing trays in germination ('Sowing' / GerminationInProcess, 'Tray Received At Germination',
  *                 'Tray Allocated To Polyhouse' - not yet in the polyhouse table): cavities x latest germination %.
  *   Polyhouse   = krf_polyhouse_plant_details, same rule as Report > Open Stock: plants per tray - failure count,
- *                 statuses in OSF_POLY_STATUSES, tedit blank.
+ *                 the counted statuses (default, or what an admin ticks on the page), tedit blank.
  *   Grafted products: root side only everywhere (scion would count each plant twice); graft trays are root too.
  *
  *   Farmer orders = krf_productionorder_consumed: consumed_qty - dispatchedqty, not Cancelled, not an order
@@ -26,8 +26,6 @@ ini_set('display_errors', '0');
 require_once dirname(__DIR__, 3) . '/connection.php';
 require_once dirname(__DIR__, 2) . '/functions/stock_functions.php';
 
-/** Polyhouse tray statuses counted (same as Report > Open Stock). */
-const OSF_POLY_STATUSES = ['ReadyToAllocated', 'Allocated', 'Polyhouse', 'Readytosale', 'OpenStock', 'Loading', 'Grafted'];
 /** Extra planned on a production order when there is no sowing schedule. */
 const OSF_EXTRA = 1.3;
 
@@ -53,6 +51,11 @@ if ($projectid <= 0) $projectid = 17;
 $action = $_POST['action'] ?? $_GET['action'] ?? '';
 
 try {
+    if ($action === 'statuses') {
+        // Tray status choices for the admin filter (every status in the table, with trays and plants)
+        osf_json(['ok' => true, 'admin' => os_is_status_admin(), 'default' => os_default_tray_statuses(),
+                  'options' => os_tray_status_options($krfconn, (int)$projectid)]);
+    }
     if ($action === 'list') {
         $pid = (int)$projectid;
         $products = os_products($krfconn);
@@ -116,7 +119,9 @@ try {
         }
 
         // 2. Polyhouse trays (same rule as Report > Open Stock; tray type = plants per tray)
-        $statuses = os_in_list(OSF_POLY_STATUSES);
+        // Tray statuses counted: the default, or what an admin ticked on the page (only statuses that exist)
+        $statusList = os_pick_tray_statuses($krfconn, $pid, $_POST['statuses'] ?? null);
+        $statuses = os_in_list(array_map([$krfconn, 'real_escape_string'], $statusList));
         $net = "GREATEST(CAST(IFNULL(NULLIF(p.qtypertray,''),0) AS SIGNED) - IFNULL(p.failurecount,0), 0)";
         $counted = "p.status IN ({$statuses})
                     AND NOT (p.roottype = 'Scion' AND p.productid IN (SELECT ProductID FROM product_master WHERE IsGrafted = 'Grafted'))";
@@ -209,7 +214,7 @@ try {
                 ];
             }
         }
-        osf_json(['ok' => true, 'rows' => $rows, 'at' => date('d M Y, h:i A')]);
+        osf_json(['ok' => true, 'rows' => $rows, 'statuses' => $statusList, 'at' => date('d M Y, h:i A')]);
     }
     osf_json(['ok' => false, 'message' => 'Unknown action.'], 400);
 } catch (Throwable $e) {

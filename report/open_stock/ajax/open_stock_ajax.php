@@ -3,7 +3,8 @@
  * Report > Open Stock - JSON (read only). Only polyhouse trays (krf_polyhouse_plant_details) count.
  *
  *   Total plants  = plants in the polyhouse now: plants per tray - failure count, for trays in
- *                   OS_REPORT_STATUSES (tedit blank).
+ *                   the counted statuses (tedit blank): os_default_tray_statuses(), or what an admin ticks
+ *                   on the page (os_pick_tray_statuses, report/functions/stock_functions.php).
  *                   Grafted products: root trays only (scion trays would count each plant twice).
  *   Farmer orders = krf_productionorder_consumed rows still waiting, on batches that have counted trays
  *                   (Karjee's own orders are not there). Skipped: Cancelled rows, and orders whose psono
@@ -22,8 +23,6 @@ ini_set('display_errors', '0');
 require_once dirname(__DIR__, 3) . '/connection.php';
 require_once dirname(__DIR__, 2) . '/functions/stock_functions.php';
 
-/** Tray statuses counted in Total plants (user, 2026-11-29). Names that do not exist in the data are harmless. */
-const OS_REPORT_STATUSES = ['ReadyToAllocated', 'Allocated', 'Polyhouse', 'Readytosale', 'OpenStock', 'Loading', 'Grafted'];
 
 function osr_json(array $data, int $code = 200): void
 {
@@ -47,6 +46,11 @@ if ($projectid <= 0) $projectid = 17;
 $action = $_POST['action'] ?? $_GET['action'] ?? '';
 
 try {
+    if ($action === 'statuses') {
+        // Tray status choices for the admin filter (every status in the table, with trays and plants)
+        osr_json(['ok' => true, 'admin' => os_is_status_admin(), 'default' => os_default_tray_statuses(),
+                  'options' => os_tray_status_options($krfconn, (int)$projectid)]);
+    }
     if ($action === 'list') {
         $pid = (int)$projectid;
         $products = os_products($krfconn);
@@ -64,7 +68,9 @@ try {
         };
 
         // 1. Plants per batch + product + location
-        $statuses = os_in_list(OS_REPORT_STATUSES);
+        // Tray statuses counted: the default, or what an admin ticked on the page (only statuses that exist)
+        $statusList = os_pick_tray_statuses($krfconn, $pid, $_POST['statuses'] ?? null);
+        $statuses = os_in_list(array_map([$krfconn, 'real_escape_string'], $statusList));
         $net = "GREATEST(CAST(IFNULL(NULLIF(p.qtypertray,''),0) AS SIGNED) - IFNULL(p.failurecount,0), 0)";
         // ...and per tray type (plants per tray), with the number of trays
         $sql = "SELECT p.stockorder_no AS so, p.productid, IFNULL(p.locationid,'') AS loc,
@@ -144,7 +150,7 @@ try {
                 ];
             }
         }
-        osr_json(['ok' => true, 'rows' => $rows, 'at' => date('d M Y, h:i A')]);
+        osr_json(['ok' => true, 'rows' => $rows, 'statuses' => $statusList, 'at' => date('d M Y, h:i A')]);
     }
     osr_json(['ok' => false, 'message' => 'Unknown action.'], 400);
 } catch (Throwable $e) {

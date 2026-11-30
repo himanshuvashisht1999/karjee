@@ -248,6 +248,33 @@
             '<tbody>' + rows + '</tbody></table></div></td></tr>';
     }
 
+    /* ---- Tray status filter (admins only; the page shows it only to them and the server checks the role) ---- */
+    var statusDefault = [];   // standard statuses that exist in the data
+    var statusTimer = null;
+    function chosenStatuses() { return $('#fStatus').length ? ($('#fStatus').val() || []) : []; }
+    function statusChanged() {
+        var c = chosenStatuses().slice().sort().join('|');
+        return $('#fStatus').length && c !== statusDefault.slice().sort().join('|');
+    }
+    function initStatusFilter(then) {
+        if (!$('#fStatus').length) { then(); return; }
+        $.post(AJAX, { action: 'statuses' }, null, 'json').done(function (res) {
+            var def = (res && res.default) || [], opts = (res && res.options) || [];
+            statusDefault = opts.filter(function (o) { return def.indexOf(o.status) >= 0; }).map(function (o) { return o.status; });
+            $('#fStatus').html(opts.map(function (o) {
+                var txt = o.status + '  (' + fmt(o.trays) + ' trays, ' + fmt(o.plants) + ' plants)' + (o.risky ? '  ⚠ left / dead / counted elsewhere' : '');
+                return '<option value="' + esc(o.status) + '"' + (statusDefault.indexOf(o.status) >= 0 ? ' selected' : '') + '>' + esc(txt) + '</option>';
+            }).join(''));
+            if ($.fn.select2) {
+                $('#fStatus').select2({
+                    width: '100%', placeholder: 'Standard statuses', closeOnSelect: false,
+                    // the box shows only the status names; the list shows trays, plants and a warning
+                    templateSelection: function (o) { return o.id || o.text; }
+                });
+            }
+            then();
+        }).fail(function () { then(); });
+    }
     /** Filter dropdowns use Select2 (like other reports); keep what they show in step with the real selects. */
     var S2 = '#fType, #fCrop, #fVariety, #fLoc, #fDel';
     function syncS2() { if ($.fn.select2) $(S2).trigger('change.select2'); }
@@ -277,14 +304,15 @@
         $('#osrBody').html(html.join(''));
         $('#osrFoot').html(vars.length ? '<tr><td></td><td colspan="2">Total (' + crops.length + ' crops, ' + vars.length + ' varieties)</td><td class="num">' + fmt(TRAYS) +
             '</td><td class="num">' + fmt(T.total) + '</td></tr>' : '');
-        $('#fCount').text(crops.length + ' crops  ·  ' + vars.length + ' varieties' + ($('#fDel').val() ? '  ·  expected delivery: ' + $('#fDel option:selected').text().replace(/^Whole /, '') : '') + (window.osrAt ? '  ·  updated ' + window.osrAt : ''));
+        $('#fCount').text(crops.length + ' crops  ·  ' + vars.length + ' varieties' + ($('#fDel').val() ? '  ·  expected delivery: ' + $('#fDel option:selected').text().replace(/^Whole /, '') : '') + (statusChanged() ? '  ·  tray statuses changed (' + chosenStatuses().length + ')' : '') + (window.osrAt ? '  ·  updated ' + window.osrAt : ''));
         setStickyTop();
     }
 
     function load() {
         $('#osrBody').html('<tr><td colspan="5" class="proc-empty"><i class="fa fa-spinner fa-spin"></i> Loading&hellip;</td></tr>');
         $('#osrFoot').html('');
-        $.post(AJAX, { action: 'list' }, null, 'json').done(function (res) {
+        // Admin's tray statuses (none sent = the server uses the standard ones)
+        $.post(AJAX, { action: 'list', statuses: chosenStatuses() }, null, 'json').done(function (res) {
             if (!res || !res.ok) { fail(res && res.message); return; }
             all = res.rows || [];
             window.osrAt = res.at || '';
@@ -345,6 +373,8 @@
         });
         setStickyTop();
         $(window).on('resize', setStickyTop);
-        load();
+        initStatusFilter(load);
+        $('#fStatus').on('change', function () { clearTimeout(statusTimer); statusTimer = setTimeout(load, 600); });
+        $('#btnStatusDefault').on('click', function () { $('#fStatus').val(statusDefault).trigger('change'); });
     });
 })(jQuery);

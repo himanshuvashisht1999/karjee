@@ -3727,6 +3727,30 @@ function createSowingScheduleForNewStockOrder($krfconn, $projectid, $stockorder_
 }
 
 /**
+ * Status a provisional order should return to when it leaves 'Emergency Sowing':
+ * 'Confirmed' if it has an active sales order or an advance payment, otherwise 'Draft'.
+ */
+if (!function_exists('getProvisionalOrderBaseStatus')) {
+function getProvisionalOrderBaseStatus($krfconn, $psono) {
+    $psono = trim((string)$psono);
+    if (!$krfconn || $psono === '') {
+        return 'Draft';
+    }
+    $stmt = $krfconn->prepare("SELECT
+            EXISTS(SELECT 1 FROM krf_sales_order WHERE psono = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancel', 'cancelled')) AS has_so,
+            EXISTS(SELECT 1 FROM advance_payment_transactions WHERE invoiceno = ? AND (tedit IS NULL OR tedit = '') AND advanceamount > 0) AS has_payment");
+    if (!$stmt) {
+        return 'Draft';
+    }
+    $stmt->bind_param("ss", $psono, $psono);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    return (!empty($row['has_so']) || !empty($row['has_payment'])) ? 'Confirmed' : 'Draft';
+}
+}
+
+/**
  * Auto-cancel draft provisional orders that have remained in Draft status for more than 48 hours.
  * Sets status to 'Cancelled' and appends 'auto canceled' in remarks across all associated tables.
  *
@@ -3742,15 +3766,29 @@ function autoCancelExpiredDraftOrders($krfconn, $singlePsono = null) {
     $whereExtra = "";
     if (!empty($singlePsono)) {
         $esc = mysqli_real_escape_string($krfconn, trim($singlePsono));
-        $whereExtra = " AND psono = '{$esc}'";
+        $whereExtra = " AND p.psono = '{$esc}'";
     }
 
-    // 1. Identify all Draft orders older than 48 hours
+    // 1. Identify all Draft orders older than 48 hours.
+    // Never auto-cancel an order that is really confirmed: one with an active sales order
+    // or an advance payment (it can reach 'Draft' through Emergency Sowing approval).
+    // The 48h clock starts at the later of creation and emergency approval.
     $query = "
-        SELECT psono 
-        FROM krf_provisional_sales_order 
-        WHERE status = 'Draft' 
-          AND created_at <= (NOW() - INTERVAL 48 HOUR)
+        SELECT p.psono
+        FROM krf_provisional_sales_order p
+        WHERE p.status = 'Draft'
+          AND GREATEST(p.created_at, IFNULL(p.emergencysowingapprovalat, p.created_at)) <= (NOW() - INTERVAL 48 HOUR)
+          AND NOT EXISTS (
+              SELECT 1 FROM krf_sales_order s
+              WHERE s.psono = p.psono
+                AND LOWER(TRIM(COALESCE(s.status, ''))) NOT IN ('cancel', 'cancelled')
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM advance_payment_transactions a
+              WHERE a.invoiceno = p.psono
+                AND (a.tedit IS NULL OR a.tedit = '')
+                AND a.advanceamount > 0
+          )
           {$whereExtra}
     ";
 

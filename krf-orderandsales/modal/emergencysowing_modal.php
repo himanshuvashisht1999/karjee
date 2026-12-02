@@ -252,13 +252,16 @@ if ($action === 'get_emergency_sowing_orders') {
             exit;
         }
 
-        // Update status to 'Draft' and record approval metadata
+        // Return to the order's real status and record approval metadata:
+        // 'Confirmed' if it already has a sales order / advance payment (e.g. a confirmed
+        // order edited with a new emergency product), otherwise 'Draft'.
         $approverVal = $approver ?: $loginid;
         $orderProjectId = (int)$currOrder['projectid'];
         $approvalTimestamp = date('Y-m-d H:i:s');
-        
-        $updSql = "UPDATE krf_provisional_sales_order 
-                   SET status = 'Draft', 
+        $approvedStatus = getProvisionalOrderBaseStatus($krfconn, $psono);
+
+        $updSql = "UPDATE krf_provisional_sales_order
+                   SET status = '" . $approvedStatus . "',
                        emergencysowingapprovalby = '" . $krfconn->real_escape_string($approverVal) . "', 
                        emergencysowingapprovalat = '" . $approvalTimestamp . "', 
                        updated_at = NOW() 
@@ -347,7 +350,7 @@ if ($action === 'get_emergency_sowing_orders') {
                            . ($itemsSummary ? "• *Product(s):* {$itemsSummary}\n" : "")
                            . "• *Approved By:* {$approverVal}\n"
                            . "• *Approved At:* {$formattedTime}\n"
-                           . "• *Status Updated To:* *Draft*\n\n"
+                           . "• *Status Updated To:* *{$approvedStatus}*\n\n"
                            . "✅ *Your emergency request has been approved. Please proceed to the next action (Payment Advice / Order Processing).* \n\n"
                            . "_Sent via Karjee Farm System_";
 
@@ -371,7 +374,7 @@ if ($action === 'get_emergency_sowing_orders') {
 
             echo json_encode([
                 "status" => "success",
-                "message" => "Emergency Sowing for order {$psono} approved successfully! Order moved to Draft and WhatsApp notification sent to {$creatorName}.",
+                "message" => "Emergency Sowing for order {$psono} approved successfully! Order moved to {$approvedStatus} and WhatsApp notification sent to {$creatorName}.",
                 "psono" => $psono,
                 "approved_by" => $approverVal,
                 "approved_at" => $approvalTimestamp,

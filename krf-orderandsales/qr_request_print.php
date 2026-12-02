@@ -714,26 +714,6 @@ require('../header.php');
 
                         </div>
 
-                        <div class="col-6 col-md-2">
-
-                            <label
-                                for="qrpRack"
-                                class="form-label">
-                                Rack Name
-                            </label>
-
-                            <select
-                                id="qrpRack"
-                                class="form-select">
-
-                                <option value="">
-                                    All Racks
-                                </option>
-
-                            </select>
-
-                        </div>
-
                         <div class="col-6 col-md-2 d-none">
 
                             <label
@@ -799,8 +779,8 @@ require('../header.php');
                                 <th scope="col"><label class="qrp-select-all" for="qrpAll"><input type="checkbox" id="qrpAll"><span>Select All</span></label></th>
                                 <th scope="col">Barcode No.</th>
                                 <th scope="col">Product Name</th>
+                                <th scope="col">Root Type</th>
                                 <th scope="col">Polyhouse Name</th>
-                                <th scope="col">Rack Name</th>
                                 <th scope="col">Bed No.</th>
                                 <th scope="col">Tray Cavity</th>
                                 <th scope="col">Action</th>
@@ -891,9 +871,9 @@ require('../header.php');
      $sel.trigger('change.select2');
    });
  }
- function initSelects(){syncSelect('#qrpLocation,#qrpClient,#qrpStock,#qrpPoly,#qrpRack');}
+ function initSelects(){syncSelect('#qrpLocation,#qrpClient,#qrpStock,#qrpPoly');}
  $(initSelects);
- $('#qrpDetailModal').on('shown.bs.modal',function(){syncSelect('#qrpPoly,#qrpRack');});
+ $('#qrpDetailModal').on('shown.bs.modal',function(){syncSelect('#qrpPoly');});
  function populate(sel,values,label){$(sel).html('<option value="">All '+label+'</option>');[...new Set(values.filter(Boolean))].sort((a,b)=>String(a).localeCompare(String(b))).forEach(v=>$(sel).append($('<option>').val(v).text(v)));syncSelect(sel);}
  let optionsSeq=0;
  function selectedFilters(){return {
@@ -960,8 +940,8 @@ require('../header.php');
     `Requested: ${selected.requested_display}`
   );
 
-  $('#qrpBarcode,#qrpBed,#qrpPoly,#qrpRack').val('');
-  $('#qrpPoly,#qrpRack').each(function(){syncSelect(this);});
+  $('#qrpBarcode,#qrpBed,#qrpPoly').val('');
+  $('#qrpPoly').each(function(){syncSelect(this);});
   $('#qrpConfirmPrinted').prop('disabled', true);
   $('#qrpDetails tbody').html(
     '<tr><td colspan="8">Loading barcode details...</td></tr>'
@@ -1005,7 +985,6 @@ require('../header.php');
     }));
 
     populate('#qrpPoly', details.map(row => row.polyhousename), 'Polyhouses');
-    populate('#qrpRack', details.map(row => row.bedrackname), 'Racks');
     filterDetails();
   } catch (error) {
     if (seq !== detailSeq) return;
@@ -1021,17 +1000,16 @@ require('../header.php');
   function filterDetails() {
   const term = $('#qrpBarcode').val().trim().toLowerCase();
   const poly = $('#qrpPoly').val();
-  const rack = $('#qrpRack').val();
   const bed = $('#qrpBed').val().trim().toLowerCase();
 
   visible = details.filter(d => {
     if (poly && d.polyhousename !== poly) return false;
-    if (rack && d.bedrackname !== rack) return false;
     if (bed && !String(d.bed_no ?? '').toLowerCase().includes(bed)) return false;
 
     return !term ||
       String(d.barcode ?? '').toLowerCase().includes(term) ||
-      String(d.productname ?? '').toLowerCase().includes(term);
+      String(d.productname ?? '').toLowerCase().includes(term) ||
+      String(d.roottype ?? '').toLowerCase().includes(term);
   });
 
   $('#qrpVisible').text(
@@ -1056,8 +1034,8 @@ require('../header.php');
           </td>
           <td data-label="Barcode No.">${esc(d.barcode)}</td>
           <td data-label="Product Name">${esc(d.productname)}</td>
+          <td data-label="Root Type">${esc(d.roottype || '—')}</td>
           <td data-label="Polyhouse Name">${esc(d.polyhousename)}</td>
-          <td data-label="Rack Name">${esc(d.bedrackname)}</td>
           <td data-label="Bed No.">${esc(d.bed_no)}</td>
           <td data-label="Plants / Tray">${esc(d.qtypertray)}</td>
           <td data-label="Action">
@@ -1071,8 +1049,8 @@ require('../header.php');
   $('#qrpDetails tbody').html(html);
   count();
 }
- $('#qrpPoly,#qrpRack').on('change',filterDetails);
- $('#qrpDetailSearch').on('click',filterDetails);$('#qrpDetailReset').on('click',()=>{$('#qrpBarcode,#qrpPoly,#qrpRack,#qrpBed').val('');$('#qrpPoly,#qrpRack').each(function(){syncSelect(this);});filterDetails();});$('#qrpBarcode,#qrpBed').on('keydown',e=>{if(e.key==='Enter'){e.preventDefault();filterDetails();}});
+ $('#qrpPoly').on('change',filterDetails);
+ $('#qrpDetailSearch').on('click',filterDetails);$('#qrpDetailReset').on('click',()=>{$('#qrpBarcode,#qrpPoly,#qrpBed').val('');$('#qrpPoly').each(function(){syncSelect(this);});filterDetails();});$('#qrpBarcode,#qrpBed').on('keydown',e=>{if(e.key==='Enter'){e.preventDefault();filterDetails();}});
  $(document).on('change','.qrpCheck',function(){details[Number($(this).attr('data-id'))]._checked=this.checked;count();});$('#qrpAll').on('change',function(){visible.forEach(d=>d._checked=this.checked);filterDetails();});
  // Direct TSPL printing requires an installed/local printer bridge.
  // Supply window.sendTSPLToPrinter(tspl), returning a Promise that resolves

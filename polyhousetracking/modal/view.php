@@ -13,7 +13,38 @@ function outJson($data) {
     if (ob_get_length()) ob_clean();
     echo json_encode($data, JSON_UNESCAPED_UNICODE);
     exit;
-} 
+}
+
+/**
+ * New tray barcode = prefix (e.g. RS + ymd) + 4 random hex + sequence, checked against the table.
+ * The old code used the last 4 chars of uniqid() with no check, so two orders added on the
+ * same day could get the same barcode. Retries until the code is not used yet.
+ * barcode has no index, so the codes already used with this prefix (today) are loaded ONCE
+ * per request and checked in memory; codes made in this request are added to the same list.
+ */
+function ptUniqueBarcode(mysqli $db, string $prefix, string $seq): string {
+    static $used = [];
+    if (!isset($used[$prefix])) {
+        $used[$prefix] = [];
+        $like = $prefix . '%';
+        $st = $db->prepare("SELECT barcode FROM krf_polyhouse_plant_details WHERE barcode LIKE ?");
+        if (!$st) throw new Exception("Prepare barcode check failed: " . $db->error);
+        $st->bind_param("s", $like);
+        $st->execute();
+        $res = $st->get_result();
+        while ($r = $res->fetch_row()) $used[$prefix][strtoupper((string)$r[0])] = true;
+        $st->close();
+    }
+    for ($try = 0; $try < 50; $try++) {
+        $barcode = $prefix . strtoupper(bin2hex(random_bytes(2))) . $seq;
+        if (!isset($used[$prefix][$barcode])) {
+            $used[$prefix][$barcode] = true;
+            return $barcode;
+        }
+    }
+    throw new Exception("Unable to generate a unique barcode. Please try again.");
+}
+
 if ($action === 'getlocation') {
     $projectid = (int)($_POST['projectid'] ?? $_GET['projectid'] ?? 0);
     if ($projectid <= 0) $projectid = 17;
@@ -972,7 +1003,7 @@ if ($action === 'addreadystock') {
         $insertedCount = 0;
 
         for ($i = 1; $i <= $no_of_trays; $i++) {
-            $barcode = $barcodePrefix . $datePrefix . strtoupper(substr(uniqid(), -4)) . str_pad((string)$i, 3, '0', STR_PAD_LEFT);
+            $barcode = ptUniqueBarcode($krfconn, $barcodePrefix . $datePrefix, str_pad((string)$i, 3, '0', STR_PAD_LEFT));
             $roottype = 'Root';
             $cultivationType = 'Tray';
             $sowingLotInternal = $isNonGrafted ? ($seed_lot_no ?: $bill_no) : $bill_no;
@@ -2595,7 +2626,7 @@ if ($action === 'editorderqty') {
             $plantStatus = $isReadyStock ? 'Readytosale' : 'Polyhouse';
 
             for ($i = 1; $i <= $deltaTrays; $i++) {
-                $barcode = $barcodePrefix . $datePrefix . strtoupper(substr(uniqid(), -4)) . str_pad((string)$i, 3, '0', STR_PAD_LEFT);
+                $barcode = ptUniqueBarcode($krfconn, $barcodePrefix . $datePrefix, str_pad((string)$i, 3, '0', STR_PAD_LEFT));
                 $roottype = 'Root';
                 $cultivationType = 'Tray';
                 $sowingLotInternal = $poNumber;

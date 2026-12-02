@@ -59,6 +59,8 @@ try {
                     x.stockorder_no,
                     x.sowinglotno_internal,
                     x.sowingdate_internal,
+                    x.productname,
+                    x.roottype,
 
                     DATE_FORMAT(
                         x.sowingdate_internal, '%d-%m-%Y'
@@ -78,6 +80,9 @@ try {
                         d.sowingdate_internal,
 
                         MIN(d.created_at) AS polyhouse_recdate,
+
+                        GROUP_CONCAT(DISTINCT d.productname ORDER BY d.productname SEPARATOR ', ') AS productname,
+                        GROUP_CONCAT(DISTINCT d.roottype ORDER BY d.roottype SEPARATOR ', ') AS roottype,
 
                         SUM(
                             CASE
@@ -209,7 +214,7 @@ try {
                 ? "(d.bed_verify IS NOT NULL AND TRIM(d.bed_verify) <> '')"
                 : "(d.bed_verify IS NULL OR TRIM(d.bed_verify) = '')";
             $sql = "
-                SELECT poly.polyhousename, d.polyhouseid, d.productname, d.productid, d.barcode, d.bedrackname, d.bed_no, d.qtypertray, d.qrcode_request, d.qrcode_requestedby, d.bed_verify   
+                SELECT poly.polyhousename, d.polyhouseid, d.productname, d.roottype, d.productid, d.barcode, d.bedrackname, d.bed_no, d.qtypertray, d.qrcode_request, d.qrcode_requestedby, d.bed_verify   
                 FROM krf_polyhouse_plant_details d  join krf_polyhouse_master poly on poly.polyhouseid =d.polyhouseid and poly.locationid=d.locationid  
                 WHERE d.projectid = ?
                   AND d.locationid = ?

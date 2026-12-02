@@ -236,6 +236,41 @@ if (empty($projectid)) {
         exit;
     }
 
+    // Clean and de-duplicate the scanned barcodes first.
+    $cleanBarcodes = [];
+    foreach ($barcodes as $bc) {
+        $bc = preg_replace('/[\x00-\x1F\x7F\xA0\x{200B}-\x{200D}\x{FEFF}]/u', '', trim((string)$bc));
+        if ($bc !== '' && !in_array($bc, $cleanBarcodes, true)) $cleanBarcodes[] = $bc;
+    }
+    $barcodes = $cleanBarcodes;
+
+    // Stop duplicate rows: two requests for the same tray (Retry, Submit Pending,
+    // auto queue, second phone/tab) used to both pass the "exists?" check and both INSERT.
+    // A named lock per tray makes the second request wait until the first one has committed.
+    // Locks are taken BEFORE the transaction starts so the check below sees the committed row.
+    $heldLocks = [];
+    $lockStmt = $krfconn->prepare("SELECT GET_LOCK(?, 15) AS got");
+    foreach ($barcodes as $bc) {
+        $lockName = 'ptv_' . md5($projectid . '|' . strtoupper($bc));
+        $got = 0;
+        if ($lockStmt) {
+            $lockStmt->bind_param("s", $lockName);
+            $lockStmt->execute();
+            $got = (int)($lockStmt->get_result()->fetch_assoc()['got'] ?? 0);
+        }
+        if ($got !== 1) {
+            if ($lockStmt) $lockStmt->close();
+            foreach ($heldLocks as $ln) {
+                $rl = $krfconn->prepare("SELECT RELEASE_LOCK(?)");
+                if ($rl) { $rl->bind_param("s", $ln); $rl->execute(); $rl->close(); }
+            }
+            echo json_encode(['status' => 'error', 'message' => "Tray {$bc} is being saved by another request. Please try again."]);
+            exit;
+        }
+        $heldLocks[] = $lockName;
+    }
+    if ($lockStmt) $lockStmt->close();
+
     $krfconn->begin_transaction();
     try {
         $updatedCount = 0;
@@ -352,6 +387,12 @@ if (empty($projectid)) {
     } catch (Exception $e) {
         $krfconn->rollback();
         echo json_encode(['status' => 'error', 'message' => 'Transaction failed: ' . $e->getMessage()]);
+    } finally {
+        // Release the per-tray locks only after commit/rollback.
+        foreach ($heldLocks as $ln) {
+            $rl = $krfconn->prepare("SELECT RELEASE_LOCK(?)");
+            if ($rl) { $rl->bind_param("s", $ln); $rl->execute(); $rl->close(); }
+        }
     }
     exit;
 }

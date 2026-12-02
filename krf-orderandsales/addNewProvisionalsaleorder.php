@@ -5576,6 +5576,38 @@ $isEdit = ($orderMode === 'edit');
     setupKeyboardNav($mobileInput, $resultsDiv);
     setupKeyboardNav($nameInput, $nameResultsDiv);
 
+    // If the number is changed after a client was picked, this is no longer that
+    // client: clear the hidden client id and the details filled from the client,
+    // so the order saves as a new client and the old client is not overwritten.
+    window.unlinkSelectedClient = function () {
+      $('#clientid').val('');
+      $('#customer_type').val('Farmer');
+      $mobileInput.removeData('linkedMobile');
+      $('#clientname, #emailid, #cityname, #tahseel, #delivery_address, #stateid, #districtid').val('');
+      if ($('#statename').is('select')) {
+        $('#statename').val('').trigger('change.select2');
+      } else {
+        $('#statename').val('');
+      }
+      if ($('#districtname').is('select')) {
+        $('#districtname').val('').trigger('change.select2');
+      } else {
+        $('#districtname').val('');
+      }
+      $('#deliveryaddresstbl tbody').empty();
+      $('#clientname, #emailid, #cityname').removeClass('is-valid is-invalid');
+      if (typeof window.validateClientName === 'function') window.validateClientName();
+    };
+
+    $mobileInput.on('input', function () {
+      const clientId = String($('#clientid').val() || '').trim();
+      if (!clientId || clientId === 'none') return;
+      const linked = String($mobileInput.data('linkedMobile') || '');
+      if ($(this).val().trim() !== linked) {
+        window.unlinkSelectedClient();
+      }
+    });
+
     $mobileInput.on('input keyup change blur', function() {
       window.validateMobileNumber();
     });
@@ -5888,7 +5920,7 @@ $isEdit = ($orderMode === 'edit');
 
         $("#clientid").val(cId);
         $("#clientname").val(cName);
-        $("#mobileno").val(cPhone);
+        $("#mobileno").val(cPhone).data("linkedMobile", String(cPhone || "").trim());
         $("#emailid").val(cEmail);
         $("#delivery_address").val(cAddress).trigger('input');
         $("#cityname").val(cCity);
@@ -9381,6 +9413,7 @@ function dmyToYmd(dateStr) {
 
             // Auto-populate existing client details & lock fields
             $("#clientid").val(client.client_id);
+            $("#mobileno").data("linkedMobile", String($("#mobileno").val() || "").trim());
             $("#clientname").val(client.client_name);
             $("#emailid").val(client.client_email || '');
             $("#cityname").val(client.cityname || '');

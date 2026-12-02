@@ -767,7 +767,13 @@ try {
     if ($isEmergencySowing) {
         editQuery($krfconn, "UPDATE krf_provisional_sales_order SET status='Emergency Sowing',updated_at=NOW() WHERE psono=? AND projectid=?", [$psono,$projectid]);
     } elseif (strtolower(trim((string)$original['header']['status'])) === 'emergency sowing') {
-        editQuery($krfconn, "UPDATE krf_provisional_sales_order SET status='Draft',updated_at=NOW() WHERE psono=? AND projectid=?", [$psono,$projectid]);
+        // Leaving Emergency Sowing: go back to Confirmed when the order has an active sales
+        // order or advance payment, otherwise Draft (a paid order left in Draft gets auto-cancelled).
+        $baseRow = editQuery($krfconn, "SELECT
+                EXISTS(SELECT 1 FROM krf_sales_order WHERE psono=? AND LOWER(TRIM(COALESCE(status,''))) NOT IN ('cancel','cancelled')) AS has_so,
+                EXISTS(SELECT 1 FROM advance_payment_transactions WHERE invoiceno=? AND (tedit IS NULL OR tedit='') AND advanceamount>0) AS has_payment", [$psono,$psono]);
+        $baseStatus = (!empty($baseRow[0]['has_so']) || !empty($baseRow[0]['has_payment'])) ? 'Confirmed' : 'Draft';
+        editQuery($krfconn, "UPDATE krf_provisional_sales_order SET status=?,updated_at=NOW() WHERE psono=? AND projectid=?", [$baseStatus,$psono,$projectid]);
     }
 
     $notificationSnapshot=editSnapshot($krfconn,$psono,$projectid);

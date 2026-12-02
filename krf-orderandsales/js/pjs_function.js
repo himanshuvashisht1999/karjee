@@ -406,6 +406,10 @@ function handleExistingClientSelection(element) {
         $("#customer_type").val(isDealer ? "Dealer" : "Farmer");
     }
 
+    // Remember the number this client came with; if the user edits it later,
+    // the order page unlinks the client (see unlinkSelectedClient).
+    $("#mobileno").data("linkedMobile", String($("#mobileno").val() || "").trim());
+
     if (typeof window.validateMobileNumber === 'function') {
         window.validateMobileNumber();
     }

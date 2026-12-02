@@ -50,6 +50,7 @@ function qrDetailRows(mysqli $db, string $project, array $id): array
             sd.seedname,
             d.barcode,
             d.productname,
+            d.roottype,
             d.polyhouseid,
             d.bedrackname,
             d.bed_no,

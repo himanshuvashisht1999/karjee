@@ -43,17 +43,17 @@ if(count($dddr)>0){
 <div class="qr-small-card"><div class="qr-stat">Total Verified Qty<strong id="qrVerifiedTotal">0</strong></div></div>
 <div class="qr-small-card"><div class="qr-stat">Requested Qty<strong id="qrRequestedTotal">0</strong></div></div>
 <div class="qr-small-card"><div class="qr-stat">Unverified Qty<strong id="qrUnverifiedTotal">0</strong></div></div>
-</div><div class="row g-2 mb-3"><div class="col-12"><input class="form-control" id="qrGlobalSearch" placeholder="Search client, stock order, sowing lot, date or quantity" autocomplete="off"></div></div><div class="table-responsive"><table class="table table-bordered table-hover qr-table" id="tblbarcode_alldata"><thead><tr><th>#</th><th>Stock Order No.</th><th>Client Name</th><th>Sowing Date</th><th>Polyhouse Rec. Date</th><th>Verified Trays</th><th>QR Sticker Requested</th><th>Unverified Trays</th><th>Total Trays</th></tr></thead><tbody><tr><td colspan="9" class="text-center qr-message">Select a production location to load data.</td></tr></tbody></table></div></div></div>
+</div><div class="row g-2 mb-3"><div class="col-12"><input class="form-control" id="qrGlobalSearch" placeholder="Search client, stock order, sowing lot, date or quantity" autocomplete="off"></div></div><div class="table-responsive"><table class="table table-bordered table-hover qr-table" id="tblbarcode_alldata"><thead><tr><th>#</th><th>Stock Order No.</th><th>Client Name</th><th>Product Name</th><th>Root Type</th><th>Sowing Date</th><th>Polyhouse Rec. Date</th><th>Verified Trays</th><th>QR Sticker Requested</th><th>Unverified Trays</th><th>Total Trays</th></tr></thead><tbody><tr><td colspan="11" class="text-center qr-message">Select a production location to load data.</td></tr></tbody></table></div></div></div>
 <div class="modal fade" id="unverifiedBedModal" data-bs-backdrop="static" data-bs-keyboard="false" tabindex="-1" aria-labelledby="qrModalTitle" aria-hidden="true"><div class="modal-dialog modal-xl modal-dialog-scrollable"><div class="modal-content"><div class="modal-header"><h5 class="modal-title" id="qrModalTitle">Step 2 — Request for QR Code</h5><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
 <div class="modal-body"><div class="row g-2 mb-3"><div class="col-6 col-md-3"><div class="text-muted small">Client Name</div><strong id="modal_client"></strong></div><div class="col-6 col-md-3"><div class="text-muted small">Stock Order No.</div><strong id="modal_stockorder"></strong></div><div class="col-6 col-md-3"><div class="text-muted small">Sowing Date</div><strong id="modal_sowingdate"></strong></div><div class="col-6 col-md-3"><div class="text-muted small" id="modal_qty_label">Unverified Trays</div><strong class="text-danger" id="modal_unverifiedqty"></strong></div></div><hr>
-<div class="qr-detail-filter row g-2 align-items-end mb-3"><div class="col-12 col-sm-6 col-lg-3"><label for="qrDetailSearch">Search Barcode / Product</label><input class="form-control" id="qrDetailSearch" placeholder="Enter barcode or product"></div><div class="col-6 col-lg-3"><label for="qrDetailPolyhouse">Polyhouse</label><select class="form-select" id="qrDetailPolyhouse"><option value="">All Polyhouses</option></select></div><div class="col-6 col-lg-2"><label for="qrDetailRack">Rack Name</label><select class="form-select" id="qrDetailRack"><option value="">All Racks</option></select></div>
+<div class="qr-detail-filter row g-2 align-items-end mb-3"><div class="col-12 col-sm-6 col-lg-3"><label for="qrDetailSearch">Search Barcode / Product</label><input class="form-control" id="qrDetailSearch" placeholder="Enter barcode or product"></div><div class="col-12 col-sm-6 col-lg-3"><label for="qrDetailPolyhouse">Polyhouse</label><select class="form-select" id="qrDetailPolyhouse"><option value="">All Polyhouses</option></select></div>
 <div class="col-12 col-lg-2 d-none"><label for="qrDetailBed">Bed No.</label><input class="form-control" id="qrDetailBed" placeholder="Search bed"></div><div class="col-12 col-lg-2 d-flex gap-2"><button type="button" class="btn btn-primary btn-sm flex-fill" id="qrDetailSearchBtn">Search</button><button type="button" class="btn btn-outline-secondary btn-sm flex-fill" id="qrDetailReset">Reset</button></div></div>
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
 
     <span class="small text-muted" id="qrDetailCount"></span>
 
 </div>
-<div class="table-responsive" id="unverifiedBedDetails"><table class="table table-bordered table-hover qr-detail-table" id="tblbeddetails"><thead><tr><th><div class="form-check"><input class="form-check-input" type="checkbox" id="chkAllBarcode" aria-label="Select all visible barcodes"><label class="form-check-label" for="chkAllBarcode">Select all</label></div></th><th>Barcode No.</th><th>Product Name</th><th>Polyhouse Name</th><th>Rack Name</th><th>Bed No.</th><th>Plants / Tray</th><th>QR Request Status</th></tr></thead><tbody><tr><td colspan="8" class="text-center qr-message">No data available.</td></tr></tbody></table></div></div>
+<div class="table-responsive" id="unverifiedBedDetails"><table class="table table-bordered table-hover qr-detail-table" id="tblbeddetails"><thead><tr><th><div class="form-check"><input class="form-check-input" type="checkbox" id="chkAllBarcode" aria-label="Select all visible barcodes"><label class="form-check-label" for="chkAllBarcode">Select all</label></div></th><th>Barcode No.</th><th>Product Name</th><th>Root Type</th><th>Polyhouse Name</th><th>Bed No.</th><th>Plants / Tray</th><th>QR Request Status</th></tr></thead><tbody><tr><td colspan="8" class="text-center qr-message">No data available.</td></tr></tbody></table></div></div>
 <div class="modal-footer"><span class="me-auto small">Selected: <strong id="selectedBarcodeCount">0</strong></span><button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button><button type="button" class="btn btn-success" id="requestqrcode" disabled>Request for QR Code</button></div></div></div></div>
 <?php
 if(isset($_GET['dz'])){
@@ -81,7 +81,7 @@ $(function () {
     function initSelect2(){
         if (!$.fn.select2) { console.error('Select2 failed to load.'); return; }
         $('#locationlist,#qrClientFilter,#qrStockFilter').select2({width:'100%'});
-        $('#qrDetailPolyhouse,#qrDetailRack').select2({width:'100%',dropdownParent:$('#unverifiedBedModal')});
+        $('#qrDetailPolyhouse').select2({width:'100%',dropdownParent:$('#unverifiedBedModal')});
     }
     initSelect2();
     function totals(rows){
@@ -105,26 +105,26 @@ $(function () {
     });
     function renderSummary(){
         const client=$('#qrClientFilter').val(), stock=$('#qrStockFilter').val()||'', term=$('#qrGlobalSearch').val().trim().toLowerCase(), from=$('#qrDateFrom').val(), to=$('#qrDateTo').val();
-        if(from && to && from>to){$('#tblbarcode_alldata tbody').html(empty('Sowing Date From cannot be after Sowing Date To.',9));$('#qrResultCount').text('');return;}
-        const rows=summaryRows.filter(r=>(!client||String(r.client_name||'')===client)&&(!stock||String(r.stockorder_no||'')===stock)&&(!from||dateKey(r.sowingdate_internal)>=from)&&(!to||dateKey(r.sowingdate_internal)<=to)&&(!term||[r.stockorder_no,r.client_name,r.sowinglotno_internal,r.displydt,r.sowingdate_internal,r.polyhouse_recdate,r.verified_qty,r.requested_qty,r.unverified_qty,r.total_qty].some(v=>String(v??'').toLowerCase().includes(term))));
+        if(from && to && from>to){$('#tblbarcode_alldata tbody').html(empty('Sowing Date From cannot be after Sowing Date To.',11));$('#qrResultCount').text('');return;}
+        const rows=summaryRows.filter(r=>(!client||String(r.client_name||'')===client)&&(!stock||String(r.stockorder_no||'')===stock)&&(!from||dateKey(r.sowingdate_internal)>=from)&&(!to||dateKey(r.sowingdate_internal)<=to)&&(!term||[r.stockorder_no,r.client_name,r.productname,r.roottype,r.sowinglotno_internal,r.displydt,r.sowingdate_internal,r.polyhouse_recdate,r.verified_qty,r.requested_qty,r.unverified_qty,r.total_qty].some(v=>String(v??'').toLowerCase().includes(term))));
         totals(rows);
         $('#tblbarcode_alldata tbody').html(rows.length?rows.map((r,i)=>{
-            const cells=[i+1,r.stockorder_no,r.client_name,r.displydt||r.sowingdate_internal,r.polyhouse_recdate,Number(r.verified_qty)||0,Number(r.requested_qty)||0,Number(r.unverified_qty)||0,Number(r.total_qty)||0];
-            const labels=['#','Stock Order No.','Client Name','Sowing Date','Polyhouse Rec. Date','Verified Trays','QR Requested','Unverified Trays','Total Trays'];
-            return `<tr>${cells.map((c,j)=>`<td data-label="${labels[j]}" class="${j>4?'text-center':''}">${j===5?`<button type="button" class="btn btn-sm btn-outline-success openVerifiedBed" data-index="${summaryRows.indexOf(r)}" ${Number(r.verified_qty)>0?'':'disabled'}>Request Sticker (${esc(c)})</button>`:j===7?`<button type="button" class="btn btn-sm btn-outline-primary openUnverifiedBed" data-index="${summaryRows.indexOf(r)}" ${Number(r.unverified_qty)>0?'':'disabled'}>Request Sticker (${esc(c)})</button>`:esc(c)}</td>`).join('')}</tr>`;
-        }).join(''):empty('No records match the selected filters.',9));
+            const cells=[i+1,r.stockorder_no,r.client_name,r.productname||'—',r.roottype||'—',r.displydt||r.sowingdate_internal,r.polyhouse_recdate,Number(r.verified_qty)||0,Number(r.requested_qty)||0,Number(r.unverified_qty)||0,Number(r.total_qty)||0];
+            const labels=['#','Stock Order No.','Client Name','Product Name','Root Type','Sowing Date','Polyhouse Rec. Date','Verified Trays','QR Requested','Unverified Trays','Total Trays'];
+            return `<tr>${cells.map((c,j)=>`<td data-label="${labels[j]}" class="${j>6?'text-center':''}">${j===7?`<button type="button" class="btn btn-sm btn-outline-success openVerifiedBed" data-index="${summaryRows.indexOf(r)}" ${Number(r.verified_qty)>0?'':'disabled'}>Request Sticker (${esc(c)})</button>`:j===9?`<button type="button" class="btn btn-sm btn-outline-primary openUnverifiedBed" data-index="${summaryRows.indexOf(r)}" ${Number(r.unverified_qty)>0?'':'disabled'}>Request Sticker (${esc(c)})</button>`:esc(c)}</td>`).join('')}</tr>`;
+        }).join(''):empty('No records match the selected filters.',11));
     }
     function loadSummary(keepFilters=false){
         const oldClient=keepFilters?$('#qrClientFilter').val():'',oldStock=keepFilters?$('#qrStockFilter').val():'';
         const locationid=$('#locationlist').val(), projectid=$('#hidden_projectid').val();
         if(summaryRequest)summaryRequest.abort();summaryRows=[];totals([]);fillSelect('#qrStockFilter',[],'All Stock Orders');
         fillSelect('#qrClientFilter',[],'All Clients');$('#qrResultCount').text('');
-        if(!locationid||!projectid){$('#tblbarcode_alldata tbody').html(empty('Please select a production location.',9));return;}
-        $('#tblbarcode_alldata tbody').html(empty('Loading QR request summary...',9));
+        if(!locationid||!projectid){$('#tblbarcode_alldata tbody').html(empty('Please select a production location.',11));return;}
+        $('#tblbarcode_alldata tbody').html(empty('Loading QR request summary...',11));
         summaryRequest=$.ajax({url:api,type:'POST',dataType:'json',data:{action:'fetchunveriedbed',projectid,locationid},success(res){
-            if(res.status!==true||!Array.isArray(res.data)){ $('#tblbarcode_alldata tbody').html(empty(res.message||'Unable to load summary.',9));return; }
+            if(res.status!==true||!Array.isArray(res.data)){ $('#tblbarcode_alldata tbody').html(empty(res.message||'Unable to load summary.',11));return; }
             summaryRows=res.data;fillSelect('#qrStockFilter',summaryRows.map(r=>r.stockorder_no),'All Stock Orders',true);fillSelect('#qrClientFilter',summaryRows.map(r=>r.client_name),'All Clients',true);$('#qrClientFilter').val(oldClient).trigger('change.select2');$('#qrStockFilter').val(oldStock).trigger('change.select2');renderSummary();
-        },error(xhr,status){if(status!=='abort'){$('#tblbarcode_alldata tbody').html(empty('Unable to load summary. Please retry.',9));console.error('Summary error:',xhr.responseText);}}});
+        },error(xhr,status){if(status!=='abort'){$('#tblbarcode_alldata tbody').html(empty('Unable to load summary. Please retry.',11));console.error('Summary error:',xhr.responseText);}}});
     }
     $('#locationlist').on('change',()=>loadSummary(false));
     $('#qrSearch').on('click',renderSummary);
@@ -134,24 +134,24 @@ $(function () {
     $('#qrReset').on('click',function(){$('#locationlist,#qrClientFilter,#qrStockFilter').val('').trigger('change.select2');$('#qrDateFrom,#qrDateTo,#qrGlobalSearch').val('');loadSummary();});
     function selectedCount(){const n=$('#tblbeddetails .chkbarcode:checked').length;$('#selectedBarcodeCount').text(n);$('#requestqrcode').prop('disabled',saving||n===0);const $v=$('#tblbeddetails .chkbarcode:visible:not(:disabled)');$('#chkAllBarcode').prop('checked',$v.length>0&&$v.filter(':checked').length===$v.length);}
     function renderDetail(){
-        const term=$('#qrDetailSearch').val().trim().toLowerCase(), ph=$('#qrDetailPolyhouse').val(), rack=$('#qrDetailRack').val(), bed=$('#qrDetailBed').val().trim().toLowerCase();
-        const rows=detailRows.filter(r=>(!term||[r.barcode,r.productname].some(v=>String(v||'').toLowerCase().includes(term)))&&(!ph||String(r.polyhousename||'')===ph)&&(!rack||String(r.bedrackname||'')===rack)&&(!bed||String(r.bed_no||'').toLowerCase().includes(bed)));
+        const term=$('#qrDetailSearch').val().trim().toLowerCase(), ph=$('#qrDetailPolyhouse').val(), bed=$('#qrDetailBed').val().trim().toLowerCase();
+        const rows=detailRows.filter(r=>(!term||[r.barcode,r.productname,r.roottype].some(v=>String(v||'').toLowerCase().includes(term)))&&(!ph||String(r.polyhousename||'')===ph)&&(!bed||String(r.bed_no||'').toLowerCase().includes(bed)));
         $('#qrDetailCount').text(`${rows.length} of ${detailRows.length} barcode(s) displayed`);
         $('#tblbeddetails tbody').html(rows.length?rows.map(r=>{
-            const requested=!!r.qrcode_request;const cells=[r.barcode,r.productname,r.polyhousename,r.bedrackname,r.bed_no,Number(r.qtypertray)||0];
-            const labels=['Barcode No.','Product Name','Polyhouse Name','Rack Name','Bed No.','Plants / Tray'];
+            const requested=!!r.qrcode_request;const cells=[r.barcode,r.productname,r.roottype||'—',r.polyhousename,r.bed_no,Number(r.qtypertray)||0];
+            const labels=['Barcode No.','Product Name','Root Type','Polyhouse Name','Bed No.','Plants / Tray'];
             return `<tr data-barcode="${esc(r.barcode)}" data-polyhouseid="${esc(r.polyhouseid)}" data-productid="${esc(r.productid)}"><td data-label="Select"><input type="checkbox" class="form-check-input chkbarcode" aria-label="Select barcode ${esc(r.barcode)}" ${requested?'disabled':''}></td>${cells.map((v,j)=>`<td data-label="${labels[j]}">${esc(v)}</td>`).join('')}<td data-label="QR Request Status">${requested?'<span class="badge bg-info text-dark">Already Requested</span>':'<span class="badge bg-warning text-dark">Pending</span>'}</td></tr>`;
         }).join(''):empty('No barcodes match the selected filters.',8));
         $('#chkAllBarcode').prop('checked',false);selectedCount();
     }
-    function detailFilters(){fillSelect('#qrDetailPolyhouse',detailRows.map(r=>r.polyhousename),'All Polyhouses',true);fillSelect('#qrDetailRack',detailRows.map(r=>r.bedrackname),'All Racks',true);}
+    function detailFilters(){fillSelect('#qrDetailPolyhouse',detailRows.map(r=>r.polyhousename),'All Polyhouses',true);}
     $(document).on('click','#qrRequestPage .openUnverifiedBed,#qrRequestPage .openVerifiedBed',function(){
         const verified=$(this).hasClass('openVerifiedBed');
         const r=summaryRows[Number($(this).attr('data-index'))];if(!r)return;
         const selected={projectid:$('#hidden_projectid').val(),locationid:$('#locationlist').val(),stockorder_no:r.stockorder_no,sowingdate_internal:r.sowingdate_internal,sowinglotno_internal:r.sowinglotno_internal};
         $('#unverifiedBedModal').data('selectedRow',selected);
         $('#modal_client').text(r.client_name||'—');$('#modal_stockorder').text(r.stockorder_no);$('#modal_sowingdate').text(r.displydt||r.sowingdate_internal);$('#modal_unverifiedqty').text(verified?r.verified_qty:r.unverified_qty);$('#modal_qty_label').text(verified?'Verified Trays':'Unverified Trays');$('#qrModalTitle').text(verified?'Verified Trays — Request Sticker':'Unverified Trays — Request Sticker');
-        $('#qrDetailSearch,#qrDetailBed').val('');fillSelect('#qrDetailPolyhouse',[],'All Polyhouses');fillSelect('#qrDetailRack',[],'All Racks');
+        $('#qrDetailSearch,#qrDetailBed').val('');fillSelect('#qrDetailPolyhouse',[],'All Polyhouses');
         detailRows=[];$('#tblbeddetails tbody').html(empty('Loading barcode details...',8));$('#qrDetailCount').text('');$('#chkAllBarcode').prop('checked',false);selectedCount();
         bootstrap.Modal.getOrCreateInstance(document.getElementById('unverifiedBedModal'),{backdrop:'static',keyboard:false}).show();
         if(detailRequest)detailRequest.abort();
@@ -162,8 +162,8 @@ $(function () {
     });
     $('#qrDetailSearchBtn').on('click',renderDetail);
     $('#qrDetailSearch,#qrDetailBed').on('input',renderDetail);
-    $('#qrDetailPolyhouse,#qrDetailRack').on('change',renderDetail);
-    $('#qrDetailReset').on('click',function(){$('#qrDetailSearch,#qrDetailBed').val('');$('#qrDetailPolyhouse,#qrDetailRack').val('').trigger('change.select2');renderDetail();});
+    $('#qrDetailPolyhouse').on('change',renderDetail);
+    $('#qrDetailReset').on('click',function(){$('#qrDetailSearch,#qrDetailBed').val('');$('#qrDetailPolyhouse').val('').trigger('change.select2');renderDetail();});
     $('#chkAllBarcode').on('change',function(){$('#tblbeddetails .chkbarcode:visible:not(:disabled)').prop('checked',this.checked);selectedCount();});
     $(document).on('change','#tblbeddetails .chkbarcode',selectedCount);
     // $('#requestqrcode').on('click',function(){

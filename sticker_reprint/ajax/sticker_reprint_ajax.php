@@ -1,8 +1,8 @@
 <?php
 /**
  * Missing Sticker Reprint - JSON actions.
- *   orders : production orders that have printed but unscanned codes
- *   detail : lots + unscanned codes of one production order (typed order no. or a tray code)
+ *   orders : production orders with polyhouse data where some sowing tray codes are not in the polyhouse
+ *   detail : lots + missing codes of one production order (typed order no. or a tray code)
  *   tspl   : re-checks the chosen codes and returns the printer commands (nothing is saved)
  *   log    : saves the codes that were sent to the printer (krf_qr_reprint_log)
  */
@@ -57,7 +57,7 @@ try {
 
         [$rows, $bad] = sr_check_codes($krfconn, $projectid, $so, $barcodes);
         if ($bad && $action === 'tspl') {
-            sr_json(['ok' => false, 'message' => 'These codes are already scanned or are not part of ' . $so . ': ' . implode(', ', $bad) . '. Click Refresh and select again.']);
+            sr_json(['ok' => false, 'message' => 'These codes are already in the polyhouse or are not part of ' . $so . ': ' . implode(', ', $bad) . '. Click Refresh and select again.']);
         }
 
         if ($action === 'tspl') {
@@ -78,7 +78,7 @@ try {
         if (!$stmt) throw new RuntimeException('Log insert could not be prepared.');
         $n = 0;
         foreach ($rows as $r) {
-            $stage = $r['stage'] === 'germ' ? 'Not sent from sowing' : 'Bed not verified';
+            $stage = substr('Not in polyhouse: ' . $r['status'], 0, 45);
             $stmt->bind_param('issssssis', $projectid, $so, $r['barcode'], $stage, $r['lot']['roottype'], $r['lot']['batch'], $r['lot']['lotno'], $aside, $by);
             if ($stmt->execute()) $n++;
         }

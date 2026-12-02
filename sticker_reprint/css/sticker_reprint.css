@@ -14,7 +14,19 @@
     color: #111827;
     font-size: 13px;
 }
-.pf-field.sr-stage-field { flex: 0 1 240px; min-width: 220px; }
+.sr-orders-info { color: #111827; font-size: 13px; padding: 2px 2px 8px; }
+.sr-filter-bar { margin-top: 4px; }
+.pf-field.sr-f-date { flex: 0 1 150px; min-width: 140px; }
+.sr-table td.text-end, .sr-table th.text-end { text-align: right; }
+.sr-order-link { font-weight: 700; color: #1b5e20; cursor: pointer; text-decoration: underline; }
+.sr-back { margin: 4px 0 8px; }
+.sr-table td.sr-miss-n { color: #b45309; font-weight: 700; }
+.sr-counts { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px; }
+.sr-counts > span {
+    background: #fff; border: 1px solid #e5e7eb; border-left: 4px solid #2e7d32; border-radius: 8px;
+    padding: 4px 12px; color: #111827; font-size: 13px;
+}
+.sr-counts > span.sr-miss { border-left-color: #d97706; }
 .sr-bar {display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .sr-bar-right { display: flex; align-items: center; gap: 6px; }
 .sr-bar-right .form-control { width: 180px; height: 31px !important; }
@@ -56,3 +68,10 @@
     .sr-printbar .pf-field { flex: 1 1 100%; }
     #srPrint { width: 100%; }
 }
+
+/* Duplicate Tray QR page */
+.dq-wrap { max-height: 640px; }
+.sr-table tr.dq-band td { background: #f6faf6; }
+.sr-table tr.dq-first td { border-top: 2px solid #c8e6c9; }
+.sr-table td.dq-diff { color: #b45309; font-weight: 700; }
+.dq-edit { color: #6b7280; font-size: 12px; }

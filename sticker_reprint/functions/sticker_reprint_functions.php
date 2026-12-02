@@ -2,14 +2,18 @@
 /**
  * Missing Sticker Reprint - shared functions.
  *
- * A tray whose sticker got lost / printed twice is kept aside. Its real code is one of the codes of the
- * same production order that were printed but never scanned at the next step:
- *   stage 'germ' : sowing tray still in status 'Sowing' (not yet scanned out of sowing / into germination)
- *   stage 'bed'  : polyhouse tray in status 'Polyhouse' whose bed verification is still not done
+ * One sowing tray = one row in krf_polyhouse_sowingplant_details with a unique QR code. When the tray reaches the
+ * polyhouse it gets a row in krf_polyhouse_plant_details with the same code. For a production order that already
+ * has polyhouse rows, every sowing tray whose code has NO polyhouse row (same order + same code) is missing: its
+ * sticker was probably lost, so it was never scanned in. The check is code by code, not by count, because a
+ * count can hide gaps (e.g. "UnConfirmSowing" trays that were still scanned into the polyhouse).
  * This page lists those codes lot-wise and reprints the chosen ones with the same label as the first print.
  */
 
+/** Sowing trays that count (UnConfirmSowing, Removed and Dead do not). */
 const SR_LOT_STATUSES = "'Sowing','Germination','Polyhouse','Tray Received At Germination','Tray Allocated To Polyhouse'";
+
+const SR_NOT_EDITED = "(tedit IS NULL OR tedit = '')";
 
 function sr_rows(mysqli $db, string $sql, string $types = '', array $params = []): array
 {
@@ -35,25 +39,83 @@ function sr_log_table_ready(mysqli $db): bool
     return $ready;
 }
 
-/** Production orders that have at least one printed but unscanned code. */
+/**
+ * Production orders that have polyhouse rows AND at least one sowing tray whose code is not in the polyhouse.
+ * The codes are TEXT columns (no usable index for a join), so both lists are read once and compared in PHP
+ * (about 1-2 s and 25 MB for the whole table, much faster than the same join in SQL).
+ */
 function sr_orders(mysqli $db, int $pid): array
 {
-    $sql = "SELECT so, SUM(germ) AS germ, SUM(bed) AS bed FROM (
-                SELECT stockorder_no AS so, COUNT(*) AS germ, 0 AS bed
-                FROM krf_polyhouse_sowingplant_details
-                WHERE projectid = ? AND status = 'Sowing' AND (tedit IS NULL OR tedit = '') AND IFNULL(barcode,'') <> ''
-                GROUP BY stockorder_no
-                UNION ALL
-                SELECT stockorder_no, 0, COUNT(*)
-                FROM krf_polyhouse_plant_details
-                WHERE projectid = ? AND status = 'Polyhouse' AND (tedit IS NULL OR tedit = '')
-                  AND (bed_verify IS NULL OR bed_verify = '' OR bed_verify = '0000-00-00 00:00:00') AND IFNULL(barcode,'') <> ''
-                GROUP BY stockorder_no
-            ) t WHERE IFNULL(so,'') <> '' GROUP BY so ORDER BY so DESC";
-    $out = [];
-    foreach (sr_rows($db, $sql, 'ss', [(string)$pid, (string)$pid]) as $r) {
-        $out[] = ['so' => $r['so'], 'germ' => (int)$r['germ'], 'bed' => (int)$r['bed']];
+    $p = $db->real_escape_string((string)$pid);
+    $poly = [];
+    $polyCodes = [];   // order => distinct codes in polyhouse
+    $r = $db->query("SELECT stockorder_no, barcode FROM krf_polyhouse_plant_details
+                     WHERE projectid = '$p' AND " . SR_NOT_EDITED . " AND IFNULL(barcode,'') <> '' AND IFNULL(stockorder_no,'') <> ''",
+                    MYSQLI_USE_RESULT);
+    if (!$r) throw new RuntimeException('Polyhouse trays could not be read: ' . $db->error);
+    while ($x = $r->fetch_row()) {
+        $k = $x[0] . "\t" . $x[1];
+        if (!isset($poly[$k])) {
+            $poly[$k] = true;
+            $polyCodes[$x[0]] = ($polyCodes[$x[0]] ?? 0) + 1;
+        }
     }
+    $r->free();
+
+    $out = [];
+    $r = $db->query("SELECT stockorder_no, barcode FROM krf_polyhouse_sowingplant_details
+                     WHERE projectid = '$p' AND " . SR_NOT_EDITED . " AND IFNULL(barcode,'') <> ''
+                       AND status IN (" . SR_LOT_STATUSES . ")",
+                    MYSQLI_USE_RESULT);
+    if (!$r) throw new RuntimeException('Sowing trays could not be read: ' . $db->error);
+    while ($x = $r->fetch_row()) {
+        $so = $x[0];
+        if (!isset($polyCodes[$so])) continue;              // no polyhouse data for this order yet
+        if (!isset($out[$so])) $out[$so] = ['so' => $so, 'sowing' => 0, 'in_poly' => 0, 'missing' => 0];
+        $out[$so]['sowing']++;
+        if (isset($poly[$so . "\t" . $x[1]])) $out[$so]['in_poly']++;
+        else $out[$so]['missing']++;
+    }
+    $r->free();
+    unset($poly);
+
+    $out = array_filter($out, function ($o) { return $o['missing'] > 0; });
+
+    // Seed names and sowing dates of the listed orders (for the filters).
+    if ($out) {
+        $keys = array_keys($out);
+        $ph = implode(',', array_fill(0, count($keys), '?'));
+        $seedIds = [];
+        $info = sr_rows($db,
+            "SELECT stockorder_no, MIN(sowingdate_internal) AS sow_from, MAX(sowingdate_internal) AS sow_to,
+                    GROUP_CONCAT(DISTINCT seedid) AS seeds
+             FROM krf_polyhouse_sowingplant_details
+             WHERE projectid = ? AND stockorder_no IN ($ph) AND status IN (" . SR_LOT_STATUSES . ") AND " . SR_NOT_EDITED . "
+             GROUP BY stockorder_no",
+            str_repeat('s', count($keys) + 1), array_merge([(string)$pid], $keys));
+        foreach ($info as $i) foreach (explode(',', (string)$i['seeds']) as $sid) if ($sid !== '') $seedIds[$sid] = true;
+        $names = [];
+        if ($seedIds) {
+            $ids = array_map('strval', array_keys($seedIds));
+            $ph2 = implode(',', array_fill(0, count($ids), '?'));
+            foreach (sr_rows($db, "SELECT SeedID, SeedName FROM seed_master WHERE ProjectId = ? AND SeedID IN ($ph2)",
+                str_repeat('s', count($ids) + 1), array_merge([(string)$pid], $ids)) as $s) {
+                $names[(string)$s['SeedID']] = (string)$s['SeedName'];
+            }
+        }
+        foreach ($info as $i) {
+            $so = (string)$i['stockorder_no'];
+            if (!isset($out[$so])) continue;
+            $seed = [];
+            foreach (explode(',', (string)$i['seeds']) as $sid) if ($sid !== '') $seed[] = $names[$sid] ?? $sid;
+            $out[$so]['seed'] = implode(', ', array_unique($seed));
+            $out[$so]['sow_from'] = (string)$i['sow_from'];
+            $out[$so]['sow_to'] = (string)$i['sow_to'];
+        }
+    }
+
+    $out = array_values($out);
+    usort($out, function ($a, $b) { return strnatcmp($b['so'], $a['so']); });
     return $out;
 }
 
@@ -64,30 +126,25 @@ function sr_resolve_order(mysqli $db, int $pid, string $q): string
     if ($q === '') return '';
     $hit = sr_rows($db, "SELECT stockorder_no FROM krf_polyhouse_sowingplant_details WHERE projectid = ? AND stockorder_no = ? LIMIT 1", 'ss', [(string)$pid, $q]);
     if ($hit) return $hit[0]['stockorder_no'];
-    $hit = sr_rows($db, "SELECT stockorder_no FROM krf_polyhouse_sowingplant_details WHERE projectid = ? AND barcode = ? AND (tedit IS NULL OR tedit = '') LIMIT 1", 'ss', [(string)$pid, $q]);
+    $hit = sr_rows($db, "SELECT stockorder_no FROM krf_polyhouse_sowingplant_details WHERE projectid = ? AND barcode = ? AND " . SR_NOT_EDITED . " LIMIT 1", 'ss', [(string)$pid, $q]);
     if ($hit) return $hit[0]['stockorder_no'];
-    $hit = sr_rows($db, "SELECT stockorder_no FROM krf_polyhouse_plant_details WHERE projectid = ? AND barcode = ? AND (tedit IS NULL OR tedit = '') LIMIT 1", 'ss', [(string)$pid, $q]);
+    $hit = sr_rows($db, "SELECT stockorder_no FROM krf_polyhouse_plant_details WHERE projectid = ? AND barcode = ? AND " . SR_NOT_EDITED . " LIMIT 1", 'ss', [(string)$pid, $q]);
     return $hit ? (string)$hit[0]['stockorder_no'] : '';
 }
 
-/** Where an already-scanned code is now (for the "double sticker" message). */
+/** Where a scanned code is now in the polyhouse (for the "double sticker" message), or null. */
 function sr_code_info(mysqli $db, int $pid, string $barcode): ?array
 {
     $r = sr_rows($db,
-        "SELECT p.status, p.bed_no, p.bed_verifyat, p.bed_verifyby, m.polyhousename
+        "SELECT p.status, p.bed_no, m.polyhousename
          FROM krf_polyhouse_plant_details p LEFT JOIN krf_polyhouse_master m ON m.polyhouseid = p.polyhouseid
          WHERE p.projectid = ? AND p.barcode = ? AND (p.tedit IS NULL OR p.tedit = '') ORDER BY p.polyhouseplantid DESC LIMIT 1",
         'ss', [(string)$pid, $barcode]);
-    if ($r) {
-        return [
-            'status' => (string)$r[0]['status'],
-            'where' => trim(($r[0]['polyhousename'] ?? '') . ' ' . ($r[0]['bed_no'] ?? '')),
-            'verified_at' => (string)($r[0]['bed_verifyat'] ?? ''),
-            'verified_by' => (string)($r[0]['bed_verifyby'] ?? ''),
-        ];
-    }
-    $r = sr_rows($db, "SELECT status FROM krf_polyhouse_sowingplant_details WHERE projectid = ? AND barcode = ? AND (tedit IS NULL OR tedit = '') LIMIT 1", 'ss', [(string)$pid, $barcode]);
-    return $r ? ['status' => (string)$r[0]['status'], 'where' => '', 'verified_at' => '', 'verified_by' => ''] : null;
+    if (!$r) return null;
+    return [
+        'status' => (string)$r[0]['status'],
+        'where' => trim(($r[0]['polyhousename'] ?? '') . ' ' . ($r[0]['bed_no'] ?? '')),
+    ];
 }
 
 function sr_lot_key(string $roottype, string $batch, string $lotno): string
@@ -95,24 +152,33 @@ function sr_lot_key(string $roottype, string $batch, string $lotno): string
     return $roottype . '|' . $batch . '|' . $lotno;
 }
 
+function sr_row_lot_key(array $r): string
+{
+    $batch = (string)($r['sowingbatchno'] !== null && $r['sowingbatchno'] !== '' ? $r['sowingbatchno'] : $r['lotno']);
+    return sr_lot_key((string)$r['roottype'], $batch, (string)$r['lotno']);
+}
+
+/** Sowing trays of one order that count (one row per tray, unique code). */
+function sr_sowing_trays(mysqli $db, int $pid, string $so): array
+{
+    return sr_rows($db,
+        "SELECT barcode, roottype, sowingbatchno, lotno, traycavity, seedid, sowingdate_internal, dispatchdate_internal, status
+         FROM krf_polyhouse_sowingplant_details
+         WHERE projectid = ? AND stockorder_no = ? AND status IN (" . SR_LOT_STATUSES . ") AND " . SR_NOT_EDITED . "
+         ORDER BY stockorder_no, lotno, tray_position, bed_no, row_no, column_no",
+        'ss', [(string)$pid, $so]);
+}
+
 /**
  * Lots of an order exactly the way the sowing page's "Print QR" groups them
  * (getTrayGroupedData: roottype, sowing batch or seed lot, seed lot), with the label data of the first tray.
  */
-function sr_lots(mysqli $db, int $pid, string $so): array
+function sr_lots(mysqli $db, int $pid, array $trays): array
 {
-    $rows = sr_rows($db,
-        "SELECT roottype, sowingbatchno, lotno, traycavity, seedid, sowingdate_internal, dispatchdate_internal, status
-         FROM krf_polyhouse_sowingplant_details
-         WHERE projectid = ? AND stockorder_no = ? AND status IN (" . SR_LOT_STATUSES . ") AND (tedit IS NULL OR tedit = '')
-         ORDER BY stockorder_no, lotno, tray_position, bed_no, row_no, column_no",
-        'ss', [(string)$pid, $so]);
-
     $seedNames = [];
     $lots = [];
-    foreach ($rows as $r) {
-        $batch = (string)($r['sowingbatchno'] !== null && $r['sowingbatchno'] !== '' ? $r['sowingbatchno'] : $r['lotno']);
-        $key = sr_lot_key((string)$r['roottype'], $batch, (string)$r['lotno']);
+    foreach ($trays as $r) {
+        $key = sr_row_lot_key($r);
         if (!isset($lots[$key])) {
             $sid = (string)$r['seedid'];
             if (!array_key_exists($sid, $seedNames)) {
@@ -122,44 +188,40 @@ function sr_lots(mysqli $db, int $pid, string $so): array
             $lots[$key] = [
                 'key' => $key,
                 'roottype' => (string)$r['roottype'],
-                'batch' => $batch,
+                'batch' => (string)($r['sowingbatchno'] !== null && $r['sowingbatchno'] !== '' ? $r['sowingbatchno'] : $r['lotno']),
                 'lotno' => (string)$r['lotno'],
                 'seedname' => $seedNames[$sid],
                 'traycavity' => (string)$r['traycavity'],
                 'sowingdate_internal' => (string)$r['sowingdate_internal'],
                 'dispatchdate_internal' => (string)$r['dispatchdate_internal'],
                 'tray_count' => 0,      // trays in the lot (the "(count X cavity)" on the sticker)
-                'germ_pending' => 0,
-                'bed_total' => 0,
-                'bed_pending' => 0,
+                'missing' => 0,
             ];
         }
         $lots[$key]['tray_count']++;
-        if ($r['status'] === 'Sowing') $lots[$key]['germ_pending']++;
     }
     return $lots;
+}
+
+/** Distinct codes of one order that are in the polyhouse (any status). */
+function sr_poly_codes(mysqli $db, int $pid, string $so): array
+{
+    $set = [];
+    foreach (sr_rows($db,
+        "SELECT DISTINCT barcode FROM krf_polyhouse_plant_details
+         WHERE projectid = ? AND stockorder_no = ? AND " . SR_NOT_EDITED . " AND IFNULL(barcode,'') <> ''",
+        'ss', [(string)$pid, $so]) as $r) {
+        $set[(string)$r['barcode']] = true;
+    }
+    return $set;
 }
 
 /** Everything the page needs for one production order. */
 function sr_order_detail(mysqli $db, int $pid, string $so): array
 {
-    $lots = sr_lots($db, $pid, $so);
-
-    // Stage 1: printed, still in sowing (not scanned to the next step)
-    $germ = sr_rows($db,
-        "SELECT barcode, roottype, sowingbatchno, lotno, created_at
-         FROM krf_polyhouse_sowingplant_details
-         WHERE projectid = ? AND stockorder_no = ? AND status = 'Sowing' AND (tedit IS NULL OR tedit = '') AND IFNULL(barcode,'') <> ''",
-        'ss', [(string)$pid, $so]);
-
-    // Stage 2: in the polyhouse, bed verification not done
-    $poly = sr_rows($db,
-        "SELECT p.barcode, p.roottype, p.sowingbatchno, p.batchno, p.lotno, p.bed_no, p.bed_verify, m.polyhousename
-         FROM krf_polyhouse_plant_details p
-         LEFT JOIN krf_polyhouse_master m ON m.polyhouseid = p.polyhouseid
-         WHERE p.projectid = ? AND p.stockorder_no = ? AND p.status = 'Polyhouse' AND (p.tedit IS NULL OR p.tedit = '')
-           AND IFNULL(p.barcode,'') <> ''",
-        'ss', [(string)$pid, $so]);
+    $trays = sr_sowing_trays($db, $pid, $so);
+    $lots = sr_lots($db, $pid, $trays);
+    $poly = sr_poly_codes($db, $pid, $so);
 
     $log = [];
     if (sr_log_table_ready($db)) {
@@ -173,63 +235,62 @@ function sr_order_detail(mysqli $db, int $pid, string $so): array
     }
 
     $codes = [];
-    foreach ($germ as $g) {
-        $batch = (string)($g['sowingbatchno'] !== null && $g['sowingbatchno'] !== '' ? $g['sowingbatchno'] : $g['lotno']);
+    $sowingCount = 0;
+    foreach ($trays as $t) {
+        $bc = (string)$t['barcode'];
+        if ($bc === '') continue;
+        $sowingCount++;
+        if (!$poly || isset($poly[$bc])) continue;   // no polyhouse data yet: nothing counts as missing
+        $key = sr_row_lot_key($t);
+        $lots[$key]['missing']++;
         $codes[] = [
-            'barcode' => (string)$g['barcode'],
-            'stage' => 'germ',
-            'lot' => sr_lot_key((string)$g['roottype'], $batch, (string)$g['lotno']),
-            'where' => 'Sowing',
-            'log' => $log[$g['barcode']] ?? null,
-        ];
-    }
-    foreach ($poly as $p) {
-        $batch = (string)($p['sowingbatchno'] ?: ($p['batchno'] ?: $p['lotno']));
-        $key = sr_lot_key((string)$p['roottype'], $batch, (string)$p['lotno']);
-        if (isset($lots[$key])) $lots[$key]['bed_total']++;
-        $verified = !($p['bed_verify'] === null || $p['bed_verify'] === '' || $p['bed_verify'] === '0000-00-00 00:00:00');
-        if ($verified) continue;
-        if (isset($lots[$key])) $lots[$key]['bed_pending']++;
-        $codes[] = [
-            'barcode' => (string)$p['barcode'],
-            'stage' => 'bed',
+            'barcode' => $bc,
             'lot' => $key,
-            'where' => trim(($p['polyhousename'] ?? '') . ' ' . ($p['bed_no'] ?? '')),
-            'log' => $log[$p['barcode']] ?? null,
+            'status' => (string)$t['status'],   // where the sowing table says the tray is
+            'log' => $log[$bc] ?? null,
         ];
     }
     usort($codes, function ($a, $b) {
         return strcmp($a['lot'], $b['lot']) ?: strnatcmp($a['barcode'], $b['barcode']);
     });
 
-    $lots = array_values(array_filter($lots, function ($l) {
-        return $l['germ_pending'] > 0 || $l['bed_pending'] > 0;
-    }));
+    $lots = array_values(array_filter($lots, function ($l) { return $l['missing'] > 0; }));
     usort($lots, function ($a, $b) { return strnatcmp($a['batch'], $b['batch']); });
 
-    return ['so' => $so, 'lots' => $lots, 'codes' => $codes, 'log_ready' => sr_log_table_ready($db)];
+    return [
+        'so' => $so,
+        'sowing_trays' => $sowingCount,
+        'in_poly' => $poly ? $sowingCount - count($codes) : 0,
+        'has_poly' => count($poly) > 0,
+        'lots' => $lots,
+        'codes' => $codes,
+        'log_ready' => sr_log_table_ready($db),
+    ];
 }
 
 /**
- * Re-checks the chosen codes on the server: each must belong to the order and still be unscanned.
- * Returns [labels, rows] where rows carry stage and lot for the log.
+ * Re-checks the chosen codes on the server: each must belong to the order and still be missing in the polyhouse.
+ * Returns [rows, bad] where rows carry the sowing status and lot for the log.
  */
 function sr_check_codes(mysqli $db, int $pid, string $so, array $barcodes): array
 {
-    $detail = sr_order_detail($db, $pid, $so);
-    $lotsByKey = [];
-    foreach (sr_lots($db, $pid, $so) as $k => $l) $lotsByKey[$k] = $l;
-    $pending = [];
-    foreach ($detail['codes'] as $c) $pending[$c['barcode']] = $c;
+    $trays = sr_sowing_trays($db, $pid, $so);
+    $lots = sr_lots($db, $pid, $trays);
+    $poly = sr_poly_codes($db, $pid, $so);
+    $missing = [];
+    foreach ($trays as $t) {
+        $bc = (string)$t['barcode'];
+        if ($bc !== '' && $poly && !isset($poly[$bc])) $missing[$bc] = $t;
+    }
 
     $rows = [];
     $bad = [];
     foreach (array_unique($barcodes) as $bc) {
         $bc = trim((string)$bc);
         if ($bc === '') continue;
-        if (!isset($pending[$bc]) || !isset($lotsByKey[$pending[$bc]['lot']])) { $bad[] = $bc; continue; }
-        $c = $pending[$bc];
-        $rows[] = ['barcode' => $bc, 'stage' => $c['stage'], 'lot' => $lotsByKey[$c['lot']]];
+        if (!isset($missing[$bc])) { $bad[] = $bc; continue; }
+        $t = $missing[$bc];
+        $rows[] = ['barcode' => $bc, 'status' => (string)$t['status'], 'lot' => $lots[sr_row_lot_key($t)]];
     }
     return [$rows, $bad];
 }

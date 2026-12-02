@@ -3053,7 +3053,12 @@ if ($action === 'scan_tray') {
         if ($qPid && $rPid = $qPid->fetch_assoc()) $jsonProdId = trim((string)$rPid['product_id']);
     }
     $jsonProdConds = [];
-    if ($jsonProdId !== '') $jsonProdConds[] = "productid = '" . mysqli_real_escape_string($krfconn, $jsonProdId) . "'";
+    if ($jsonProdId !== '') {
+        // a batch of another variety given to this line is saved under the batch's product (VNR 446 line, UNNATI batch)
+        require_once(__DIR__ . '/../../krf-orderandsales/functions/allocation_swap_functions.php');
+        $jsonPids = function_exists('as_line_rsa_products') ? as_line_rsa_products($krfconn, $targetPsono, $jsonProdId) : [$jsonProdId];
+        $jsonProdConds[] = "productid IN (" . implode(',', array_map(function ($p) use ($krfconn) { return "'" . mysqli_real_escape_string($krfconn, $p) . "'"; }, $jsonPids)) . ")";
+    }
     if (!empty($targetProduct)) $jsonProdConds[] = "productname = '" . mysqli_real_escape_string($krfconn, $targetProduct) . "'";
     $jsonProdFilter = !empty($jsonProdConds) ? " AND (" . implode(' OR ', $jsonProdConds) . ")" : "";
 
@@ -4168,6 +4173,16 @@ if ($action === 'confirm_load') {
                   AND IFNULL(tedit, '') = ''
             ");
 
+            // Was this swap already written once (an earlier confirm of the same trays)? Then do not reduce the other farmer again.
+            $alreadySwapped = [];
+            foreach ($swappedBatchesMap as $b => $bData) {
+                $eOp = mysqli_real_escape_string($krfconn, $bData['origin_pso']);
+                $eOb = mysqli_real_escape_string($krfconn, $b);
+                $qAs = $krfconn->query("SELECT id FROM krf_productionorder_consumed
+                    WHERE (psono = '{$eOp}' OR stockorderno = '{$eOb}') AND psono != '{$escTargetPso}' AND IFNULL(tedit, '') = ''
+                      AND remark LIKE '%swapped to Order {$escTargetPso}%' LIMIT 1");
+                $alreadySwapped[$b] = ($qAs && $qAs->num_rows > 0);
+            }
             // 2. Update Origin Orders in krf_productionorder_consumed
             foreach ($swappedBatchesMap as $b => $bData) {
                 $escOrigPso = mysqli_real_escape_string($krfconn, $bData['origin_pso']);
@@ -4190,166 +4205,49 @@ if ($action === 'confirm_load') {
                 }
             }
 
-            // 3. Upsert Target Client into krf_readystock_allocation
+            // 3. This order's allocation row: Save Allocation already made it (with psono + bed list).
+            //    Only if this order has NO active allocation row at all, add one — WITH psono (never a row without order no).
             $totalSwappedPlants = array_sum(array_column($swappedBatchesMap, 'plants'));
             $escClientId = mysqli_real_escape_string($krfconn, $clientId);
             $targetAllocPlants = ($totalLoadedPlants > 0) ? $totalLoadedPlants : $totalSwappedPlants;
-
-            $krfconn->query("
-                INSERT INTO krf_readystock_allocation (
-                    projectid,
-                    stockorder_no,
-                    allocate_stockorder_no,
-                    clientid,
-                    productid,
-                    productname,
-                    allocate_ordqty,
-                    healthyplant,
-                    unhealthyplant,
-                    isshifted,
-                    percentextrashifting,
-                    shiftingqty,
-                    created_at,
-                    created_by,
-                    updated_at,
-                    updated_by,
-                    status
-                ) VALUES (
-                    {$projectid},
-                    '{$escTargetStock}',
-                    '{$escSwappedBatches}',
-                    '{$escClientId}',
-                    '{$escProdId}',
-                    '{$escProdName}',
-                    {$targetAllocPlants},
-                    {$targetAllocPlants},
-                    0,
-                    " . ($isShiftedOrder ? 1 : 0) . ",
-                    0,
-                    0,
-                    NOW(),
-                    '{$loginname}',
-                    NOW(),
-                    '{$loginname}',
-                    'allocated'
-                )
-                ON DUPLICATE KEY UPDATE
-                    allocate_stockorder_no = '{$escSwappedBatches}',
-                    clientid = '{$escClientId}',
-                    productname = '{$escProdName}',
-                    allocate_ordqty = {$targetAllocPlants},
-                    healthyplant = {$targetAllocPlants},
-                    updated_at = NOW(),
-                    updated_by = '{$loginname}',
-                    status = 'allocated'
-            ");
-
-            // 4. Update / Upsert Origin Client(s) in krf_readystock_allocation so multiple entries exist for multiple clients
+            $qOwnRsa = $krfconn->query("SELECT id FROM krf_readystock_allocation
+                WHERE psono = '{$escTargetPso}' AND (productid = '{$escProdId}' OR productname = '{$escProdName}')
+                  AND (tedit IS NULL OR tedit = '') AND LOWER(IFNULL(status, '')) NOT IN ('cancel') LIMIT 1");
+            if ($escTargetPso !== '' && !($qOwnRsa && $qOwnRsa->num_rows > 0)) {
+                $krfconn->query("
+                    INSERT INTO krf_readystock_allocation (
+                        projectid, psono, stockorder_no, allocate_stockorder_no, clientid, productid, productname,
+                        allocate_ordqty, healthyplant, unhealthyplant, isshifted, percentextrashifting, shiftingqty,
+                        created_at, created_by, updated_at, updated_by, status
+                    ) VALUES (
+                        {$projectid}, '{$escTargetPso}', '{$escTargetStock}', '{$escSwappedBatches}', '{$escClientId}', '{$escProdId}', '{$escProdName}',
+                        {$targetAllocPlants}, {$targetAllocPlants}, 0, " . ($isShiftedOrder ? 1 : 0) . ", 0, 0,
+                        NOW(), '{$loginname}', NOW(), '{$loginname}', 'allocated'
+                    )
+                ");
+            }
+            // 4. Other farmer whose trays were taken: reduce ONLY their own active allocation row, and only the first time.
+            //    (No new rows are added for them; rows of other orders / cancelled / edited rows are never touched.)
             foreach ($swappedBatchesMap as $b => $bData) {
-                $escOrigBatch = mysqli_real_escape_string($krfconn, $b);
-                $escOrigPso = mysqli_real_escape_string($krfconn, $bData['origin_pso']);
+                if (!empty($alreadySwapped[$b])) continue;
                 $swPlants = (int)$bData['plants'];
-
-                // Find origin client id and order metadata
-                $qOrigClient = $krfconn->query("
-                    SELECT 
-                        COALESCE(NULLIF(TRIM(soi.clientid), ''), NULLIF(TRIM(pso.clientid), ''), NULLIF(TRIM(psto.clientid), ''), '') AS clientid,
-                        COALESCE(NULLIF(TRIM(soi.stockorder_no), ''), NULLIF(TRIM(psto.stockorder_no), ''), '{$escOrigBatch}') AS orig_stockorder,
-                        COALESCE(soi.product_id, psto.productid, '{$escProdId}') AS orig_prod_id,
-                        COALESCE(soi.product_name, psto.product_name, '{$escProdName}') AS orig_prod_name
-                    FROM krf_sales_order_items soi
-                    LEFT JOIN krf_provisional_sales_order pso ON soi.psono = pso.psono
-                    LEFT JOIN krf_production_stockorder psto ON (psto.stockorder_no = '{$escOrigBatch}' OR psto.psono = '{$escOrigPso}')
-                    WHERE (soi.stockorder_no = '{$escOrigBatch}' OR soi.psono = '{$escOrigPso}')
+                $escOrigPso = mysqli_real_escape_string($krfconn, $bData['origin_pso']);
+                $escOrigBatch = mysqli_real_escape_string($krfconn, $b);
+                if ($swPlants <= 0 || $escOrigPso === '' || strcasecmp($bData['origin_pso'], $psono) === 0) continue;
+                $krfconn->query("
+                    UPDATE krf_readystock_allocation
+                    SET healthyplant = GREATEST(0, healthyplant - {$swPlants}),
+                        allocate_ordqty = GREATEST(0, allocate_ordqty - {$swPlants}),
+                        updated_at = NOW(),
+                        updated_by = '{$loginname}'
+                    WHERE psono = '{$escOrigPso}'
+                      AND (allocate_stockorder_no = '{$escOrigBatch}' OR (IFNULL(allocate_stockorder_no, '') = '' AND stockorder_no = '{$escOrigBatch}'))
+                      AND (productid = '{$escProdId}' OR productname = '{$escProdName}')
+                      AND (tedit IS NULL OR tedit = '')
+                      AND LOWER(IFNULL(status, '')) IN ('allocated', 'readytoload')
+                    ORDER BY id DESC
                     LIMIT 1
                 ");
-                $origInfo = ($qOrigClient && $qOrigClient->num_rows > 0) ? $qOrigClient->fetch_assoc() : null;
-                $origClientId = trim($origInfo['clientid'] ?? '');
-                $origStockOrder = trim($origInfo['orig_stockorder'] ?? $b);
-                $origProdId = trim(strval($origInfo['orig_prod_id'] ?? $escProdId));
-                $origProdName = trim($origInfo['orig_prod_name'] ?? $escProdName);
-
-                if (!empty($origClientId) && strcasecmp($origClientId, $clientId) !== 0) {
-                    $escOrigClientId = mysqli_real_escape_string($krfconn, $origClientId);
-                    $escOrigStock = mysqli_real_escape_string($krfconn, $origStockOrder);
-                    $escOrigPId = mysqli_real_escape_string($krfconn, $origProdId);
-                    $escOrigPName = mysqli_real_escape_string($krfconn, $origProdName);
-
-                    // Check if origin client already has an allocation row
-                    $chkOrigRsa = $krfconn->query("
-                        SELECT id, allocate_ordqty, healthyplant 
-                        FROM krf_readystock_allocation 
-                        WHERE (stockorder_no = '{$escOrigStock}' OR stockorder_no = '{$escOrigBatch}')
-                          AND clientid = '{$escOrigClientId}'
-                          AND (productid = '{$escOrigPId}' OR productname = '{$escOrigPName}')
-                        LIMIT 1
-                    ");
-
-                    if ($chkOrigRsa && $chkOrigRsa->num_rows > 0) {
-                        // Update existing origin allocation row: reduce by swapped plants
-                        $krfconn->query("
-                            UPDATE krf_readystock_allocation 
-                            SET 
-                                healthyplant = GREATEST(0, healthyplant - {$swPlants}),
-                                allocate_ordqty = GREATEST(0, allocate_ordqty - {$swPlants}),
-                                updated_at = NOW(),
-                                updated_by = '{$loginname}'
-                            WHERE (stockorder_no = '{$escOrigStock}' OR stockorder_no = '{$escOrigBatch}')
-                              AND clientid = '{$escOrigClientId}'
-                              AND (productid = '{$escOrigPId}' OR productname = '{$escOrigPName}')
-                        ");
-                    } else {
-                        // Origin client didn't have an RSA row yet; query original batch quantity and insert remaining
-                        $qPsto = $krfconn->query("SELECT quantity FROM krf_production_stockorder WHERE stockorder_no = '{$escOrigBatch}' LIMIT 1");
-                        $batchQty = ($qPsto && $rPsto = $qPsto->fetch_assoc()) ? (int)$rPsto['quantity'] : 0;
-                        $remQty = max(0, $batchQty - $swPlants);
-
-                        $krfconn->query("
-                            INSERT INTO krf_readystock_allocation (
-                                projectid,
-                                stockorder_no,
-                                allocate_stockorder_no,
-                                clientid,
-                                productid,
-                                productname,
-                                allocate_ordqty,
-                                healthyplant,
-                                unhealthyplant,
-                                isshifted,
-                                percentextrashifting,
-                                shiftingqty,
-                                created_at,
-                                created_by,
-                                updated_at,
-                                updated_by,
-                                status
-                            ) VALUES (
-                                {$projectid},
-                                '{$escOrigStock}',
-                                '{$escOrigBatch}',
-                                '{$escOrigClientId}',
-                                '{$escOrigPId}',
-                                '{$escOrigPName}',
-                                {$remQty},
-                                {$remQty},
-                                0,
-                                1,
-                                0,
-                                0,
-                                NOW(),
-                                '{$loginname}',
-                                NOW(),
-                                '{$loginname}',
-                                'allocated'
-                            )
-                            ON DUPLICATE KEY UPDATE
-                                healthyplant = GREATEST(0, healthyplant - {$swPlants}),
-                                allocate_ordqty = GREATEST(0, allocate_ordqty - {$swPlants}),
-                                updated_at = NOW(),
-                                updated_by = '{$loginname}'
-                        ");
-                    }
-                }
             }
         }
 
@@ -5780,7 +5678,7 @@ if ($action === 'reverify_allocation_loading') {
             SELECT id, psono, stockorder_no, allocate_stockorder_no, productid, productname, isshifted, healthyplant, allocate_ordqty, allocatedbed
             FROM krf_readystock_allocation
             WHERE (tedit IS NULL OR tedit = '')
-              AND status = 'allocated'
+              AND status IN ('allocated', 'readytoload')
               AND psono = '{$escPso}'
               {$rsaProdFilter}
             ORDER BY id ASC
@@ -5797,14 +5695,11 @@ if ($action === 'reverify_allocation_loading') {
                 id, psono, stockorder_no, allocate_stockorder_no, productid, productname,
                 isshifted, healthyplant, allocate_ordqty, allocatedbed
             FROM krf_readystock_allocation
-            WHERE (
-                (NULLIF(TRIM(psono), '') IS NOT NULL AND psono = '{$escPso}')
-                OR (NULLIF(TRIM('{$escStock}'), '') IS NOT NULL AND (stockorder_no = '{$escStock}' OR allocate_stockorder_no = '{$escStock}'))
-            )
+            WHERE NULLIF(TRIM(psono), '') IS NOT NULL AND psono = '{$escPso}'   -- ONLY this order's rows (never other orders on the same batch)
             {$rsaProdFilter}
             AND LOWER(IFNULL(status, '')) != 'cancel'
             AND (tedit IS NULL OR tedit = '')
-            ORDER BY (psono = '{$escPso}') DESC, id ASC
+            ORDER BY id ASC
         ";
         $rsaRes = $krfconn->query($rsaSql);
         if ($rsaRes && $rsaRes->num_rows > 0) {
@@ -6021,15 +5916,14 @@ if ($action === 'match_allocated_trays_to_loaded') {
     // Same allocation rows the mismatch check uses
     $rsaRows = [];
     $q1 = $krfconn->query("SELECT * FROM krf_readystock_allocation
-        WHERE (tedit IS NULL OR tedit = '') AND status = 'allocated' AND psono = '{$escPso}' {$rsaProdFilter} ORDER BY id ASC");
+        WHERE (tedit IS NULL OR tedit = '') AND status IN ('allocated', 'readytoload') AND psono = '{$escPso}' {$rsaProdFilter} ORDER BY id ASC");
     if ($q1) while ($r = $q1->fetch_assoc()) $rsaRows[] = $r;
     if (empty($rsaRows)) {
         $q2 = $krfconn->query("SELECT * FROM krf_readystock_allocation
-            WHERE ((NULLIF(TRIM(psono), '') IS NOT NULL AND psono = '{$escPso}')
-                OR (NULLIF(TRIM('{$escStock}'), '') IS NOT NULL AND (stockorder_no = '{$escStock}' OR allocate_stockorder_no = '{$escStock}')))
+            WHERE NULLIF(TRIM(psono), '') IS NOT NULL AND psono = '{$escPso}'   -- ONLY this order's rows
               {$rsaProdFilter}
               AND LOWER(IFNULL(status, '')) != 'cancel' AND (tedit IS NULL OR tedit = '')
-            ORDER BY (psono = '{$escPso}') DESC, id ASC");
+            ORDER BY id ASC");
         if ($q2) while ($r = $q2->fetch_assoc()) $rsaRows[] = $r;
     }
     if (empty($rsaRows)) outJson(['status' => 'error', 'message' => 'No allocation found for this order.']);
@@ -6093,7 +5987,7 @@ if ($action === 'match_allocated_trays_to_loaded') {
 
     // Loaded trays per bed, to put the right number on each bed
     $perBed = [];
-    $qB = $krfconn->query("SELECT polyhouseid, LOWER(TRIM(COALESCE(NULLIF(TRIM(bedrackname), ''), bed_no))) AS bed,
+    $qB = $krfconn->query("SELECT polyhouseid, LOWER(TRIM(IFNULL(bed_no, ''))) AS bed,
             COUNT(DISTINCT CAST(COALESCE(NULLIF(barcode, ''), CONCAT('ID_', polyhouseplantid)) AS CHAR(100))) AS trays
         FROM krf_polyhouse_plant_details WHERE {$loadWhere} GROUP BY polyhouseid, bed");
     if ($qB) while ($b = $qB->fetch_assoc()) $perBed[(string)$b['polyhouseid'] . '|' . (string)$b['bed']] = (int)$b['trays'];
@@ -7145,20 +7039,57 @@ if ($action === 'confirm_final_dispatch') {
                 ? " AND (product_id = '{$escPId}' OR product_name = '{$escPName}')"
                 : (!empty($escPId) ? " AND product_id = '{$escPId}'" : (!empty($escPName) ? " AND product_name = '{$escPName}'" : ""));
 
+            // Consumed rows — user rule (shared with Mark Dispatch), per ORDER LINE (soi_id = delivery-date line):
+            //   dispatched = allocated -> status only; less -> old row keeps pending + new FullDispatch row;
+            //   dispatched as another product (invoice product = batch product) -> new row with that product.
+            require_once(__DIR__ . '/../../krf-orderandsales/functions/allocation_swap_functions.php');
+            $updConsumedCount = 0;
+            $anyLineRows = false;
+            $seenSoiForPoc = [];
+            // The line being dispatched (item_id = order line, or an invoice line pointing to it) — only this order's lines.
+            // Other lines of the same product (other delivery dates) must NOT be marked dispatched.
+            $targetSoiForPoc = 0;
+            if ($itemId > 0) {
+                $qTs = $krfconn->query("SELECT id FROM krf_sales_order_items WHERE psono = '{$escPso}' AND (id = {$itemId}
+                    OR id IN (SELECT original_soi_id FROM sales_invoice_items WHERE id = {$itemId} AND psono = '{$escPso}' AND original_soi_id > 0))
+                    ORDER BY (id = {$itemId}) DESC LIMIT 1");
+                if ($qTs && $rTs = $qTs->fetch_assoc()) $targetSoiForPoc = (int)$rTs['id'];
+            }
+            foreach ($itemsList as $itP) {
+                $sidP = (int)($itP['id'] ?? 0);
+                if ($sidP <= 0 || isset($seenSoiForPoc[$sidP])) continue;
+                if ($targetSoiForPoc > 0 && $sidP !== $targetSoiForPoc) continue;
+                $seenSoiForPoc[$sidP] = true;
+                $resP = as_apply_dispatch_to_consumed($krfconn, [
+                    'soi_id' => $sidP,
+                    'psono' => trim($itP['psono'] ?? $psono) ?: $psono,
+                    'booked_product_id' => trim(strval($itP['product_id'] ?? '')),
+                    'disp_product_id' => trim(strval($productId)),
+                    'disp_product_name' => $productName,
+                    'disp_batch' => (strpos($stockOrderNo, ',') === false) ? $stockOrderNo : '',
+                    'qty' => (int)($itP['calc_alloc_plants'] ?? 0),
+                    'loginid' => $loginname
+                ]);
+                if ((int)$resP['rows'] > 0) $anyLineRows = true;
+                $updConsumedCount += (int)$resP['full'] + (int)$resP['split'] + (int)$resP['closed'];
+            }
+            // Fallback (old behaviour) only when no line had open rows linked to it (old unlinked data)
+            if (!$anyLineRows) {
             $krfconn->query("
-                UPDATE krf_productionorder_consumed 
-                SET 
-                    status = 'FullDispatch',
-                    dispatchedqty = COALESCE(allocate_healthyplant, consumed_qty, 0),
-                    dispatchedby = '{$loginname}',
-                    dispatchedat = NOW(),
-                    updated_at = NOW()
-                WHERE (psono = '{$escPso}' OR (NULLIF(TRIM(sono), '') IS NOT NULL AND sono = '{$escPso}'))
-                  AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('fulldispatch', 'dispatched')
-                  AND IFNULL(tedit, '') = ''
-                  {$pocProdCond}
-            ");
-            $updConsumedCount = $krfconn->affected_rows;
+                    UPDATE krf_productionorder_consumed 
+                    SET 
+                        status = 'FullDispatch',
+                        dispatchedqty = COALESCE(allocate_healthyplant, consumed_qty, 0),
+                        dispatchedby = '{$loginname}',
+                        dispatchedat = NOW(),
+                        updated_at = NOW()
+                    WHERE (psono = '{$escPso}' OR (NULLIF(TRIM(sono), '') IS NOT NULL AND sono = '{$escPso}'))
+                      AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('fulldispatch', 'dispatched')
+                      AND IFNULL(tedit, '') = ''
+                      {$pocProdCond}
+                ");
+                $updConsumedCount = $krfconn->affected_rows;
+            }
 
             // 2. Update krf_sales_order_items: status -> 'FullDispatch'
             $soiIdList = [];

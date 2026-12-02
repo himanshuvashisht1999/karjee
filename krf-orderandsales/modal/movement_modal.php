@@ -1394,10 +1394,20 @@ if ($action === 'move_trays') {
             $targetPhEsc  = $krfconn->real_escape_string($target_polyhouseid);
             $targetBedEsc = $krfconn->real_escape_string($target_bed_no);
 
-            // 1. Update krf_polyhouse_plant_details: Update polyhouseid, bed_no & bedrackname
+            // Target polyhouse may be in another location: the tray must take that polyhouse's location,
+            // otherwise reports that filter by location (Bed-wise report, open stock) lose these trays.
+            $targetLocId = '';
+            $phLocRes = $krfconn->query("SELECT locationid FROM krf_polyhouse_master WHERE polyhouseid = '{$targetPhEsc}' AND status = 'Active' AND (tedit IS NULL OR tedit = '') LIMIT 1");
+            if ($phLocRes && $phLocRow = $phLocRes->fetch_assoc()) {
+                $targetLocId = trim((string)($phLocRow['locationid'] ?? ''));
+            }
+            $locUpdateSql = $targetLocId !== '' ? "locationid = '" . $krfconn->real_escape_string($targetLocId) . "'," : "";
+
+            // 1. Update krf_polyhouse_plant_details: Update locationid, polyhouseid, bed_no & bedrackname
             $updPlantSql = "
                 UPDATE krf_polyhouse_plant_details
-                SET 
+                SET
+                    {$locUpdateSql}
                     polyhouseid = '{$targetPhEsc}',
                     bed_no = '{$targetBedEsc}',
                     bedrackname = '{$targetBedEsc}',

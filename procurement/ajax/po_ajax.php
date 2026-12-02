@@ -4,8 +4,10 @@
  * Tables: karjeefarm.proc_po, proc_po_items, proc_history, proc_doc_series.
  *
  * Status flow:
- *   Draft     -> can be edited, approved or cancelled
+ *   Draft     -> made by the order form (it only saves drafts); approved on the order's details page; can be cancelled
  *   Approved  -> sent to vendor; goods can be received (GRN); cancel only while nothing is received
+ *   Edit      -> allowed for Draft and Approved while the order has no goods receipt at all (a cancelled receipt
+ *                counts too: its lines point at the order lines). Editing an approved order puts it back to Draft.
  *   Partial   -> some goods received; can be short-closed (Closed) if the rest will not come
  *   Received  -> everything received
  * All amounts are worked out again here; numbers sent by the browser are never trusted.
@@ -89,38 +91,7 @@ function po_vendors(mysqli $krf, mysqli $acc): array
     return $out;
 }
 
-/**
- * Last price of every item, per its stock unit (rate / conversion), so the order form can fill the price:
- * 1st the latest goods receipt (what was really paid), else the latest purchase order, else nothing.
- * Returns [item_id => ['base_rate' => .., 'src' => 'received'|'ordered', 'doc' => .., 'date' => ..]]
- */
-function po_last_prices(mysqli $krf): array
-{
-    $out = [];
-    foreach (proc_rows($krf,
-        "SELECT gi.item_id, gi.rate, gi.conversion_factor, g.grn_no, g.grn_date
-         FROM proc_grn_items gi JOIN proc_grn g ON g.grn_id = gi.grn_id
-         WHERE g.status = 'Posted' AND gi.accepted_qty > 0 AND gi.rate > 0
-         ORDER BY g.grn_date DESC, g.grn_id DESC, gi.grn_item_id DESC") as $r) {
-        $id = (int) $r['item_id'];
-        if (!isset($out[$id])) {
-            $conv = (float) $r['conversion_factor'] > 0 ? (float) $r['conversion_factor'] : 1;
-            $out[$id] = ['base_rate' => round((float) $r['rate'] / $conv, 4), 'src' => 'received', 'doc' => $r['grn_no'], 'date' => $r['grn_date']];
-        }
-    }
-    foreach (proc_rows($krf,
-        "SELECT pi.item_id, pi.rate, pi.conversion_factor, p.po_no, p.po_date
-         FROM proc_po_items pi JOIN proc_po p ON p.po_id = pi.po_id
-         WHERE p.status <> 'Cancelled' AND pi.rate > 0
-         ORDER BY p.po_date DESC, p.po_id DESC, pi.po_item_id DESC") as $r) {
-        $id = (int) $r['item_id'];
-        if (!isset($out[$id])) {
-            $conv = (float) $r['conversion_factor'] > 0 ? (float) $r['conversion_factor'] : 1;
-            $out[$id] = ['base_rate' => round((float) $r['rate'] / $conv, 4), 'src' => 'ordered', 'doc' => $r['po_no'], 'date' => $r['po_date']];
-        }
-    }
-    return $out;
-}
+// po_last_prices() is in functions/proc_functions.php (also used by the goods received form)
 
 function po_lookups(mysqli $krf, mysqli $acc, mysqli $hrm): array
 {
@@ -160,7 +131,8 @@ function po_lookups(mysqli $krf, mysqli $acc, mysqli $hrm): array
         'vendors'            => po_vendors($krf, $acc),
         'items'              => $items,
         'locations'          => $locs,
-        'company_state_code' => PROC_COMPANY_STATE_CODE,
+        'company_state_code' => proc_company_gst($krf)['state_code'],
+        'gst_rates'          => proc_gst_rates(),
         'today'              => date('Y-m-d'),
     ];
 }
@@ -186,7 +158,8 @@ function po_list(mysqli $krf, mysqli $hrm): array
         "SELECT p.po_id, p.po_no, p.order_type, p.po_date, p.expected_date, p.vendor_paytoid, p.vendor_name, p.location_id, p.status,
                 p.total_amount, p.created_by, p.approved_by,
                 COUNT(i.po_item_id) AS line_count, COALESCE(SUM(i.qty), 0) AS qty, COALESCE(SUM(i.received_qty), 0) AS received,
-                COALESCE(AVG(LEAST(i.received_qty / NULLIF(i.qty, 0), 1)), 0) AS rec_ratio
+                COALESCE(AVG(LEAST(i.received_qty / NULLIF(i.qty, 0), 1)), 0) AS rec_ratio,
+                (SELECT COUNT(*) FROM proc_grn g WHERE g.po_id = p.po_id) AS grn_count
          FROM proc_po p LEFT JOIN proc_po_items i ON i.po_id = p.po_id
          WHERE " . implode(' AND ', $where) . "
          GROUP BY p.po_id ORDER BY p.po_date DESC, p.po_id DESC", $types, $params);
@@ -218,7 +191,8 @@ function po_get(mysqli $krf, mysqli $hrm, int $id)
         'i', [$id]);
     $locs = po_locations($hrm);
     $po['location'] = $locs[(int) $po['location_id']] ?? '';
-    $po['can_edit'] = $po['status'] === 'Draft';
+    $po['has_grn'] = po_has_grn($krf, (int) $po['po_id']);
+    $po['can_edit'] = in_array($po['status'], ['Draft', 'Approved'], true) && !$po['has_grn'];
     $po['can_approve'] = $po['status'] === 'Draft';
     $received = 0.0;
     foreach ($po['items'] as $it) {
@@ -232,13 +206,13 @@ function po_get(mysqli $krf, mysqli $hrm, int $id)
 function po_save(mysqli $krf, mysqli $acc, mysqli $hrm): array
 {
     $id = (int) proc_post('po_id', 0);
-    $approve = proc_post('approve') === '1';
+    $approve = false;   // the form only saves drafts; approving is done on the order's details page
     $orderType = proc_post('order_type') === 'SEED' ? 'SEED' : 'ITEM';   // a new order's type; an edited order keeps its own
     $vendorId = (int) proc_post('vendor_paytoid', 0);
     $poDate = proc_post('po_date');
     $expDate = proc_post('expected_date');
     $locId = (int) proc_post('location_id', 0);
-    $taxType = 'INTRA'; // GST is not used in this module
+    $taxType = 'INTRA';   // worked out from the vendor below
     $other = (float) proc_post('other_charges', 0);
     $payTerms = mb_substr(proc_post('payment_terms'), 0, 200);
     $terms = proc_post('terms');
@@ -256,6 +230,10 @@ function po_save(mysqli $krf, mysqli $acc, mysqli $hrm): array
     if (!$vendor) {
         throw new Exception('Please choose an active vendor.');
     }
+    // GST (prices are without GST; GST is added on top): a vendor with a GSTIN in our state -> CGST + SGST,
+    // in another state -> IGST, no GSTIN -> no GST.
+    $registered = trim((string) $vendor['gstno']) !== '';
+    $taxType = $registered && $vendor['state_code'] !== '' && $vendor['state_code'] !== proc_company_gst($krf)['state_code'] ? 'INTER' : 'INTRA';
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $poDate) || !strtotime($poDate)) {
         throw new Exception('Please enter the order date.');
     }
@@ -323,7 +301,7 @@ function po_save(mysqli $krf, mysqli $acc, mysqli $hrm): array
         $qty = (float) ($_POST['it_qty'][$k] ?? 0);
         $rate = (float) ($_POST['it_rate'][$k] ?? 0);
         $disc = (float) ($_POST['it_disc'][$k] ?? 0);
-        $gst = 0.0; // GST is not used in this module: every line is saved with 0 %
+        $gst = $registered ? round((float) ($_POST['it_gst'][$k] ?? 0), 2) : 0.0;   // vendor without GSTIN: no GST
         if ($qty <= 0) {
             throw new Exception("Line {$n} ({$it['item_name']}): quantity must be more than 0.");
         }
@@ -333,8 +311,8 @@ function po_save(mysqli $krf, mysqli $acc, mysqli $hrm): array
         if ($disc < 0 || $disc > 100) {
             throw new Exception("Line {$n} ({$it['item_name']}): discount must be 0 to 100 %.");
         }
-        if ($gst < 0 || $gst > 28) {
-            throw new Exception("Line {$n} ({$it['item_name']}): GST must be 0 to 28 %.");
+        if (!in_array($gst, proc_gst_rates(), true)) {
+            throw new Exception("Line {$n} ({$it['item_name']}): GST % is not a valid GST rate.");
         }
         $key = $itemId . '|' . $unitMode;
         if (isset($seen[$key])) {
@@ -381,9 +359,13 @@ function po_save(mysqli $krf, mysqli $acc, mysqli $hrm): array
             if (!$old) {
                 throw new Exception('Purchase order not found.');
             }
-            if ($old['status'] !== 'Draft') {
+            if (!in_array($old['status'], ['Draft', 'Approved'], true)) {
                 throw new Exception("Order {$old['po_no']} is " . strtolower(proc_status_text($old['status'])) . " and can no longer be edited.");
             }
+            if (po_has_grn($krf, $id)) {
+                throw new Exception("Goods have already been received against order {$old['po_no']}, so it can no longer be edited.");
+            }
+            $wasApproved = $old['status'] === 'Approved';
             $poNo = $old['po_no'];
             proc_exec($krf,
                 "UPDATE proc_po SET vendor_paytoid = ?, vendor_name = ?, vendor_gstno = ?, po_date = ?, expected_date = ?,
@@ -395,7 +377,10 @@ function po_save(mysqli $krf, mysqli $acc, mysqli $hrm): array
                 [$vendorId, $vendor['name'], $vendor['gstno'], $poDate, $expDate, $locId, $taxType,
                  $sum['gross'], $sum['disc'], $sum['taxable'], $sum['cgst'], $sum['sgst'], $sum['igst'], $sum['gst'], $other, $roundOff, $total,
                  $payTerms, $terms, $remarks, $user, $id]);
-            proc_exec($krf, "DELETE FROM proc_po_items WHERE po_id = ?", 'i', [$id]); // Draft only: nothing points at these lines yet
+            proc_exec($krf, "DELETE FROM proc_po_items WHERE po_id = ?", 'i', [$id]); // no goods receipt yet: nothing points at these lines
+            if ($wasApproved) {   // changed after approval: approve it again
+                proc_exec($krf, "UPDATE proc_po SET status = 'Draft', approved_by = NULL, approved_at = NULL WHERE po_id = ?", 'i', [$id]);
+            }
             $hist = 'EDITED';
         } else {
             $poNo = proc_next_doc_no($krf, 'PO', $poDate);
@@ -428,7 +413,8 @@ function po_save(mysqli $krf, mysqli $acc, mysqli $hrm): array
         }
 
         proc_history($krf, 'PO', $id, $poNo, $hist,
-            count($lines) . ' item(s), total Rs ' . number_format($total, 2) . ', vendor ' . $vendor['name'], $id);
+            count($lines) . ' item(s), total Rs ' . number_format($total, 2) . ', vendor ' . $vendor['name'] .
+            (!empty($wasApproved) ? '. Was approved: back to draft, approve again' : ''), $id);
 
         if ($approve) {
             po_apply_status($krf, $id, $poNo, 'approve', '');
@@ -439,6 +425,12 @@ function po_save(mysqli $krf, mysqli $acc, mysqli $hrm): array
         throw $e;
     }
     return ['po_id' => $id, 'po_no' => $poNo, 'approved' => $approve];
+}
+
+/** True when the order has any goods receipt (also a cancelled one). */
+function po_has_grn(mysqli $krf, int $poId): bool
+{
+    return (int) (proc_row($krf, "SELECT COUNT(*) AS n FROM proc_grn WHERE po_id = ?", 'i', [$poId])['n'] ?? 0) > 0;
 }
 
 /** approve / cancel / close inside an open transaction. */

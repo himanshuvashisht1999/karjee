@@ -89,7 +89,8 @@
             var isActive = v.status === 'Active';
             return '<tr data-id="' + v.paytoid + '">' +
                 '<td class="font-monospace">' + esc(v.vendor_code || ('#' + v.paytoid)) + '</td>' +
-                '<td class="name">' + esc(v.name) + (v.email ? '<span class="inline-note">' + esc(v.email) + '</span>' : '') + '</td>' +
+                '<td class="name">' + esc(v.name) + (v.gstno ? '<span class="inline-note" title="GSTIN">GSTIN ' + esc(v.gstno) + '</span>' : '') +
+                (v.email ? '<span class="inline-note">' + esc(v.email) + '</span>' : '') + '</td>' +
                 '<td>' + (esc(v.vendor_type) || '<span class="muted">&mdash;</span>') + '</td>' +
                 '<td>' + (contact || '<span class="muted">&mdash;</span>') + '</td>' +
                 '<td>' + (place || '<span class="muted">&mdash;</span>') + '</td>' +
@@ -127,8 +128,8 @@
         $('#vMobile').val(v.mobile);
         $('#vAltMobile').val(v.alt_mobile);
         $('#vEmail').val(v.email);
-        $('#vGst').val(v.gstno).trigger('input');
         $('#vPan').val(v.panno);
+        $('#vGst').val(v.gstno).trigger('input');   // a valid GSTIN fills PAN and state
         $('#vPincode').val(v.pincode);
         $('#vAddress').val(v.address);
         $('#vCity').val(v.city);
@@ -254,9 +255,9 @@
     /* ---------- export ---------- */
 
     $('#btnExport').on('click', function () {
-        window.Proc.csv('Vendors', [['Code', 'Vendor', 'Type', 'Contact person', 'Mobile', 'Email', 'City', 'State', 'Orders', 'Order value', 'Status']]
+        window.Proc.csv('Vendors', [['Code', 'Vendor', 'GSTIN', 'Type', 'Contact person', 'Mobile', 'Email', 'City', 'State', 'Orders', 'Order value', 'Status']]
             .concat(filtered().map(function (v) {
-                return [v.vendor_code, v.name, v.vendor_type, v.contact_person, v.mobile, v.email, v.city, v.state,
+                return [v.vendor_code, v.name, v.gstno || '', v.vendor_type, v.contact_person, v.mobile, v.email, v.city, v.state,
                     v.po_count, Number(v.po_value || 0).toFixed(2), window.Proc.STATUS_TEXT[v.status] || v.status];
             })));
     });

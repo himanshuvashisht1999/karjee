@@ -46,9 +46,9 @@
         $('#listBody').html(list.map(function (r) {
             var view = 'po_view.php?k=' + k + '&id=' + r.po_id;
             var btns = '<a class="btn btn-light btn-icon" href="' + view + '">Open</a> ';
-            if (r.status === 'Draft') {
-                btns += '<a class="btn btn-light btn-icon" href="po_form.php?k=' + k + '&id=' + r.po_id + '">Edit</a> ' +
-                    '<button type="button" class="btn btn-outline-success btn-icon js-approve">Approve</button>';
+            // Edit until the first goods receipt (an approved order goes back to draft when edited)
+            if ((r.status === 'Draft' || r.status === 'Approved') && !(Number(r.grn_count) > 0)) {
+                btns += '<a class="btn btn-light btn-icon" href="po_form.php?k=' + k + '&id=' + r.po_id + '">Edit</a> ';
             }
             if (r.status === 'Approved' || r.status === 'Partial') {
                 btns += '<a class="btn btn-outline-success btn-icon" href="grn_form.php?k=' + k + '&po_id=' + r.po_id + '">Receive goods</a>';
@@ -76,17 +76,7 @@
     $('#fType, #fStatus, #fVendor').on('change', render);
     $('#fFrom, #fTo').on('change', load);
 
-    $('#listBody').on('click', '.js-approve', function () {
-        var id = $(this).closest('tr').data('id');
-        var r = rows.filter(function (x) { return x.po_id === id; })[0];
-        P.confirm('Approve order ' + r.po_no + '?', r.vendor_name + ', Rs ' + P.money(r.total_amount) + '. You cannot change the order after this.', 'Approve')
-            .then(function () {
-                P.post(AJAX, { action: 'approve', po_id: id }).then(function (res) {
-                    P.toast('success', res.message);
-                    load();
-                }, function (msg) { P.error(msg, 'Could not approve'); });
-            });
-    });
+    // Orders are approved only on their details page (Open), not from this list.
 
     $('#btnExport').on('click', function () {
         P.csv('Purchase_Orders', [['Order no.', 'Order for', 'Order date', 'Vendor', 'Deliver to', 'Items', 'Amount', 'Delivery by', 'Received %', 'Status', 'Made by', 'Approved by']]

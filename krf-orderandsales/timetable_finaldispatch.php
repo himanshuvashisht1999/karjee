@@ -6915,10 +6915,67 @@ $(document).ready(function() {
         });
     }
 
+    // ---- "Not in PH" batches: hidden by default, toggle to show ----
+    let showNotInPhBatches = false;
+    let lastGridListForToggle = null;
+    function batchIsNotInPh(item) {
+        let t = parseInt(item.ph_total_plants || 0);
+        let a = parseInt(item.ph_avail_plants !== undefined ? item.ph_avail_plants : (item.polyhouse_ready_qty || 0));
+        return !(t > 0 && a > 0);
+    }
+    // Keep visible even when not in PH: this order already has plants on it, or it is the farmer's own production order
+    function batchMustStayVisible(item) {
+        let sNo = String(item.stockorder_no || '');
+        if (parseInt(currentBatchAllocations[sNo] || 0) > 0) return true;
+        if (parseInt(item.is_own_production_order || 0) === 1) return true;
+        let cur = (currentModalDispatchRow && currentModalDispatchRow.effective_stockorderno) ? String(currentModalDispatchRow.effective_stockorderno) : '';
+        if (cur && cur !== 'Not Allocated' && cur.split(',').map(s => s.trim().toLowerCase()).includes(sNo.toLowerCase())) return true;
+        return false;
+    }
+    window.resetNotInPhToggle = function() { showNotInPhBatches = false; lastGridListForToggle = null; };
+    $(document).on("click", ".btn-toggle-notinph", function() {
+        showNotInPhBatches = !showNotInPhBatches;
+        renderStockOrderGrid(lastGridListForToggle || cachedAvailableStockOrders);
+    });
+
     function renderStockOrderGrid(list) {
         let $tbody = $("#modalStockOrderGridBody, #growth_modalStockOrderGridBody");
         $tbody.empty();
-        $("#modal_stockorder_grid_count, #growth_modal_stockorder_grid_count").text(`${list ? list.length : 0} Batches`);
+
+        // Hide "Plant not available in PH" rows unless toggled on (or they must stay visible)
+        lastGridListForToggle = list;
+        let hideable = (list || []).filter(it => batchIsNotInPh(it) && !batchMustStayVisible(it));
+        if (!showNotInPhBatches && hideable.length) {
+            let hideSet = new Set(hideable.map(it => it.stockorder_no));
+            list = list.filter(it => !hideSet.has(it.stockorder_no));
+        }
+        $("#modal_stockorder_grid_count, #growth_modal_stockorder_grid_count").each(function() {
+            $(this).text(`${list ? list.length : 0} Batches`);
+            let $btn = $(this).next(".btn-toggle-notinph");
+            if (!$btn.length) {
+                $btn = $(`<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 btn-toggle-notinph" style="font-size:11px; white-space:nowrap;"></button>`);
+                $(this).after($btn);
+            }
+            if (hideable.length) {
+                $btn.show().html(showNotInPhBatches
+                    ? `<i class="fa fa-eye-slash me-1"></i>Hide not in PH (${hideable.length})`
+                    : `<i class="fa fa-eye me-1"></i>Show not in PH (${hideable.length})`);
+            } else {
+                $btn.hide();
+            }
+        });
+
+        if ((!list || list.length === 0) && hideable.length && !showNotInPhBatches) {
+            $tbody.html(`
+                <tr>
+                    <td colspan="12" class="text-center py-4 text-muted">
+                        <i class="fa fa-info-circle me-1"></i> All ${hideable.length} matching batches have no plants in PH.
+                        <button type="button" class="btn btn-sm btn-link p-0 ms-1 btn-toggle-notinph">Show them</button>
+                    </td>
+                </tr>
+            `);
+            return;
+        }
 
         if (!list || list.length === 0) {
             $tbody.html(`
@@ -9040,6 +9097,7 @@ $(document).ready(function() {
     // Cleanup state when Allocate Modal is closed
     $(document).on("hidden.bs.modal", "#allocateStockOrderModal", function() {
         pendingSwaps = [];
+        if (typeof window.resetNotInPhToggle === "function") window.resetNotInPhToggle();
         currentBatchAllocations = {};
         currentBatchExtraAllocations = {};
         cachedAvailableStockOrders = [];
@@ -9057,6 +9115,7 @@ $(document).ready(function() {
     // Cleanup state when Growth Status Modal is closed
     $(document).on("hidden.bs.modal", "#orderGrowthStatusModal", function() {
         pendingSwaps = [];
+        if (typeof window.resetNotInPhToggle === "function") window.resetNotInPhToggle();
         currentBatchAllocations = {};
         currentBatchExtraAllocations = {};
         cachedAvailableStockOrders = [];

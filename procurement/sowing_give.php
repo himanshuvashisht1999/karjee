@@ -81,10 +81,10 @@ include_once('functions/proc_functions.php');
             </div>
             <div class="pf-field">
                 <label for="fLate">Late sowings</label>
-                <select class="form-control" id="fLate" data-default="30" data-keep>
-                    <option value="30" selected>Last 30 days</option>
-                    <option value="all">All</option>
-                    <option value="0">Do not show</option>
+                <select class="form-control" id="fLate" data-default="0" data-keep title="Sowings before the dates above that are still not fully issued">
+                    <option value="0" selected>Only the dates above</option>
+                    <option value="30">Also late: last 30 days</option>
+                    <option value="all">Also late: all</option>
                 </select>
             </div>
             <div class="pf-field pf-grow">

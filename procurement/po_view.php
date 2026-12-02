@@ -22,7 +22,7 @@ foreach ($items as $it) {
     $received += (float) $it['received_qty'];
 }
 $st = $po['status'] ?? '';
-$canEdit = $st === 'Draft';
+$canApprove = $st === 'Draft';
 $canCancel = in_array($st, ['Draft', 'Approved'], true) && $received == 0.0;
 $canClose = $st === 'Partial';
 $canReceive = in_array($st, ['Approved', 'Partial'], true);
@@ -35,36 +35,7 @@ $rets = $po ? proc_rows($krfconn,
 $inter = ($po['tax_type'] ?? '') === 'INTER';
 $k = urlencode($key);
 
-/** Amount in words, Indian system (lakh, crore). */
-function proc_words(float $amount): string
-{
-    $n = (int) round($amount);
-    if ($n === 0) {
-        return 'Zero';
-    }
-    $ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen',
-        'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
-    $tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
-    $two = function ($x) use ($ones, $tens) {
-        return $x < 20 ? $ones[$x] : trim($tens[intdiv($x, 10)] . ' ' . $ones[$x % 10]);
-    };
-    $three = function ($x) use ($ones, $two) {
-        $h = intdiv($x, 100);
-        $r = $x % 100;
-        return trim(($h ? $ones[$h] . ' Hundred ' : '') . ($r ? $two($r) : ''));
-    };
-    $parts = [];
-    foreach ([[10000000, 'Crore'], [100000, 'Lakh'], [1000, 'Thousand']] as [$div, $label]) {
-        if ($n >= $div) {
-            $parts[] = ($div === 10000000 ? proc_words((float) intdiv($n, $div)) : $two(intdiv($n, $div))) . ' ' . $label;
-            $n %= $div;
-        }
-    }
-    if ($n) {
-        $parts[] = $three($n);
-    }
-    return trim(implode(' ', $parts));
-}
+// proc_words() / proc_amount_words() are in functions/proc_functions.php
 ?>
 <link rel="stylesheet" href="<?php echo proc_asset('css/procurement.css'); ?>">
 
@@ -82,8 +53,12 @@ function proc_words(float $amount): string
             <div class="sub"><?php echo proc_h($po['vendor_name']); ?> &middot; Rs <?php echo number_format((float) $po['total_amount'], 2); ?></div>
         </div>
         <div class="head-actions">
+            <?php $canEdit = in_array($st, ['Draft', 'Approved'], true) && empty($grns); // until the first goods receipt (also a cancelled one) ?>
             <?php if ($canEdit): ?>
-                <a class="btn btn-light btn-sm" href="po_form.php?k=<?php echo $k; ?>&id=<?php echo $poId; ?>"><i class="fa fa-pencil"></i> Edit</a>
+                <a class="btn btn-light btn-sm" href="po_form.php?k=<?php echo $k; ?>&id=<?php echo $poId; ?>"
+                   title="<?php echo $st === 'Approved' ? 'After editing, the order goes back to draft and must be approved again' : 'Change this order'; ?>"><i class="fa fa-pencil"></i> Edit</a>
+            <?php endif; ?>
+            <?php if ($canApprove): ?>
                 <button type="button" class="btn btn-success btn-sm js-act" data-act="approve"><i class="fa fa-check"></i> Approve</button>
             <?php endif; ?>
             <?php if ($canCancel): ?>
@@ -106,6 +81,7 @@ function proc_words(float $amount): string
                 <div class="d-flex justify-content-between align-items-start flex-wrap mb-3" style="gap:1rem">
                     <div>
                         <div class="co-name"><?php echo proc_h($proj['projectname'] ?? $companyname); ?></div>
+                        <?php $cg = proc_company_gst($krfconn); if ($cg['gstin']): ?><div class="small">GSTIN: <b><?php echo proc_h($cg['gstin']); ?></b> &middot; <?php echo proc_h($cg['state']); ?></div><?php endif; ?>
                         <div class="small text-muted" style="max-width:380px"><?php echo proc_h($proj['project_inchargepersonaddress'] ?? ''); ?></div>
                     </div>
                     <div class="text-right">
@@ -122,6 +98,7 @@ function proc_words(float $amount): string
                         <div class="box">
                             <div class="ttl">Vendor</div>
                             <div class="font-weight-bold"><?php echo proc_h($po['vendor_name']); ?></div>
+                            <?php if ($po['vendor_gstno']): ?><div class="small">GSTIN: <b><?php echo proc_h($po['vendor_gstno']); ?></b></div><?php endif; ?>
                             <div class="small"><?php echo nl2br(proc_h($vendor['supplieraddress'] ?? '')); ?></div>
                             <div class="small"><?php echo proc_h(trim(($vendor['city'] ?? '') . ', ' . ($vendor['state'] ?? ''), ', ')); ?></div>
                             <?php $vm = $vprof['mobile'] ?? ($vendor['mobileno'] ?? ''); if ($vm || !empty($vprof['contact_person'])): ?>
@@ -146,8 +123,8 @@ function proc_words(float $amount): string
                     <table class="table table-sm lines mb-2">
                         <thead>
                             <tr>
-                                <th>#</th><th>Item</th><th class="num">Quantity</th><th>Unit</th><th class="num">Price</th>
-                                <th class="num">Discount %</th><th class="num">Amount</th>
+                                <th>#</th><th>Item</th><th>HSN</th><th class="num">Quantity</th><th>Unit</th><th class="num">Price</th>
+                                <th class="num">Discount %</th><th class="num">GST %</th><th class="num">Amount</th>
                                 <?php if (!in_array($st, ['Draft', 'Cancelled'], true)): ?><th class="num no-print">Received</th><?php endif; ?>
                             </tr>
                         </thead>
@@ -158,11 +135,13 @@ function proc_words(float $amount): string
                                 <td><?php echo proc_h($it['item_name']); ?>
                                     <?php if ((float) $it['conversion_factor'] != 1): ?><div class="small text-muted">= <?php echo rtrim(rtrim(number_format((float) $it['base_qty'], 3), '0'), '.'); ?></div><?php endif; ?>
                                     <?php if ($it['remark']): ?><div class="small text-muted"><?php echo proc_h($it['remark']); ?></div><?php endif; ?></td>
+                                <td class="small"><?php echo proc_h($it['hsn_code'] ?: '—'); ?></td>
                                 <td class="num"><?php echo rtrim(rtrim(number_format((float) $it['qty'], 3), '0'), '.'); ?></td>
                                 <td><?php echo proc_h($it['unit_name']); ?></td>
                                 <td class="num"><?php echo number_format((float) $it['rate'], 2); ?></td>
                                 <td class="num"><?php echo (float) $it['discount_pct'] ? rtrim(rtrim($it['discount_pct'], '0'), '.') : ''; ?></td>
-                                <td class="num font-weight-bold"><?php echo number_format((float) $it['line_total'], 2); ?></td>
+                                <td class="num"><?php echo proc_qty($it['gst_pct']); ?></td>
+                                <td class="num font-weight-bold"><?php echo number_format((float) $it['taxable_amount'], 2); ?></td>
                                 <?php if (!in_array($st, ['Draft', 'Cancelled'], true)): ?>
                                     <td class="num no-print"><?php echo rtrim(rtrim(number_format((float) $it['received_qty'], 3), '0'), '.') ?: '0'; ?> / <?php echo rtrim(rtrim(number_format((float) $it['qty'], 3), '0'), '.'); ?></td>
                                 <?php endif; ?>
@@ -171,10 +150,16 @@ function proc_words(float $amount): string
                         </tbody>
                     </table>
                 </div>
+                <?php if ((float) $po['gst_amount'] > 0) {
+                    echo proc_hsn_summary_html(array_map(function ($it) {
+                        return ['hsn' => (string) $it['hsn_code'], 'rate' => (float) $it['gst_pct'], 'taxable' => (float) $it['taxable_amount'],
+                            'cgst' => (float) $it['cgst_amount'], 'sgst' => (float) $it['sgst_amount'], 'igst' => (float) $it['igst_amount']];
+                    }, $items), $inter);
+                } ?>
 
                 <div class="row">
                     <div class="col-md-7">
-                        <div class="small mb-2"><b>Amount in words:</b> Rupees <?php echo proc_h(proc_words((float) $po['total_amount'])); ?> only</div>
+                        <div class="small mb-2"><b>Amount in words:</b> <?php echo proc_h(proc_amount_words((float) $po['total_amount'])); ?></div>
                         <?php if (trim((string) $po['terms']) !== ''): ?>
                             <div class="small"><b>Terms &amp; conditions</b><br><?php echo nl2br(proc_h($po['terms'])); ?></div>
                         <?php endif; ?>
@@ -183,6 +168,12 @@ function proc_words(float $amount): string
                         <table class="table table-sm tot mb-0">
                             <tr><td>Items total</td><td class="num"><?php echo number_format((float) $po['subtotal'], 2); ?></td></tr>
                             <?php if ((float) $po['discount_amount']): ?><tr><td>Discount</td><td class="num">- <?php echo number_format((float) $po['discount_amount'], 2); ?></td></tr><?php endif; ?>
+                            <?php if ((float) $po['gst_amount'] > 0): ?>
+                                <tr><td>Taxable value</td><td class="num"><?php echo number_format((float) $po['taxable_amount'], 2); ?></td></tr>
+                                <?php if ($inter): ?><tr><td>IGST</td><td class="num"><?php echo number_format((float) $po['igst_amount'], 2); ?></td></tr>
+                                <?php else: ?><tr><td>CGST</td><td class="num"><?php echo number_format((float) $po['cgst_amount'], 2); ?></td></tr>
+                                <tr><td>SGST</td><td class="num"><?php echo number_format((float) $po['sgst_amount'], 2); ?></td></tr><?php endif; ?>
+                            <?php endif; ?>
                             <?php if ((float) $po['other_charges']): ?><tr><td>Other charges</td><td class="num"><?php echo number_format((float) $po['other_charges'], 2); ?></td></tr><?php endif; ?>
                             <?php if ((float) $po['round_off']): ?><tr><td>Round off</td><td class="num"><?php echo number_format((float) $po['round_off'], 2); ?></td></tr><?php endif; ?>
                             <tr class="grand"><td>Total (&#8377;)</td><td class="num"><?php echo number_format((float) $po['total_amount'], 2); ?></td></tr>
@@ -262,7 +253,7 @@ function proc_words(float $amount): string
     var id = $('#poViewPage').data('po-id');
     var no = <?php echo json_encode($po['po_no'] ?? ''); ?>;
     var cfg = {
-        approve: ['Approve order ' + no + '?', 'You cannot change the order after this. You can then receive the goods.', 'Approve', null],
+        approve: ['Approve order ' + no + '?', 'You can then receive the goods. The order can still be edited until goods are received (it then needs approval again).', 'Approve', null],
         cancel: ['Cancel order ' + no + '?', 'The order stays in the list, marked Cancelled.', 'Cancel order', 'Why are you cancelling?'],
         close: ['Mark order ' + no + ' as completed?', 'Use this when the rest of the goods will not come. They will no longer be waited for.', 'Mark as completed', 'Why will the rest not come?']
     };

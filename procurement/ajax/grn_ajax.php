@@ -30,6 +30,8 @@ try {
             proc_ok(grn_get_for_edit($krf, $hrm, (int) proc_post('grn_id')));
         case 'list':
             proc_ok(grn_list($krf, $hrm));
+        case 'gst_register':
+            proc_ok(grn_gst_register($krf));
         case 'cancel':
             $no = grn_cancel($krf, (int) proc_post('grn_id'), proc_post('reason'));
             proc_ok([], "Receipt {$no} cancelled. Goods taken out of stock again.");
@@ -78,11 +80,14 @@ function grn_po(mysqli $krf, mysqli $hrm, int $poId, int $editGrnId = 0): array
         }
     }
     $base = [];
-    foreach (proc_rows($krf, "SELECT i.item_id, m.base_uom FROM proc_po_items i
+    $itemTax = [];
+    foreach (proc_rows($krf, "SELECT i.item_id, m.base_uom, m.hsn_code, m.tax_percent FROM proc_po_items i
                               LEFT JOIN inventory_purchase_item_master m ON m.item_id = i.item_id WHERE i.po_id = ?", 'i', [$poId]) as $b) {
         $base[(int) $b['item_id']] = $b['base_uom'];
+        $itemTax[(int) $b['item_id']] = ['hsn' => (string) $b['hsn_code'], 'gst' => (float) $b['tax_percent']];
     }
     $lines = [];
+    $last = po_last_prices($krf);   // latest price per item, used when the order line has no price
     foreach (proc_rows($krf, "SELECT * FROM proc_po_items WHERE po_id = ? ORDER BY line_no, po_item_id", 'i', [$poId]) as $l) {
         $recv = (float) $l['received_qty'] - ($mine[(int) $l['po_item_id']] ?? 0);
         $pending = max(0, round((float) $l['qty'] - $recv, 3));
@@ -90,7 +95,8 @@ function grn_po(mysqli $krf, mysqli $hrm, int $poId, int $editGrnId = 0): array
             'po_item_id' => (int) $l['po_item_id'],
             'item_id'    => (int) $l['item_id'],
             'item_name'  => $l['item_name'],
-            'hsn'        => $l['hsn_code'],
+            'hsn'        => ($itemTax[(int) $l['item_id']]['hsn'] ?? '') !== '' ? $itemTax[(int) $l['item_id']]['hsn'] : (string) $l['hsn_code'],
+            'item_gst'   => $itemTax[(int) $l['item_id']]['gst'] ?? 0.0,   // GST rate of the item's HSN today
             'unit'       => $l['unit_name'],
             'conversion' => (float) $l['conversion_factor'],
             'base_uom'   => $base[(int) $l['item_id']] ?? $l['unit_name'],
@@ -98,6 +104,8 @@ function grn_po(mysqli $krf, mysqli $hrm, int $poId, int $editGrnId = 0): array
             'received'   => round($recv, 3),
             'pending'    => $pending,
             'rate'       => (float) $l['rate'],
+            'last_rate'  => isset($last[(int) $l['item_id']]) ? round($last[(int) $l['item_id']]['base_rate'] * ((float) $l['conversion_factor'] > 0 ? (float) $l['conversion_factor'] : 1), 2) : 0,
+            'last_from'  => isset($last[(int) $l['item_id']]) ? $last[(int) $l['item_id']]['doc'] . ', ' . date('d-m-Y', strtotime($last[(int) $l['item_id']]['date'])) : '',
             'disc_pct'   => (float) $l['discount_pct'],
             'gst_pct'    => (float) $l['gst_pct'],
         ];
@@ -111,6 +119,9 @@ function grn_po(mysqli $krf, mysqli $hrm, int $poId, int $editGrnId = 0): array
     }
     $po['locations'] = $locs;
     $po['today'] = date('Y-m-d');
+    $tax = grn_tax_mode($krf, (string) $po['vendor_gstno']);
+    $po['registered'] = $tax['registered'];
+    $po['inter'] = $tax['inter'];
     return $po;
 }
 
@@ -135,7 +146,7 @@ function grn_get_for_edit(mysqli $krf, mysqli $hrm, int $grnId): array
     foreach ($items as $it) {
         $vals[(int) $it['po_item_id']] = [
             'received' => (float) $it['received_qty'], 'accepted' => (float) $it['accepted_qty'], 'reason' => $it['reject_reason'] ?? '',
-            'rate' => (float) $it['rate'],
+            'rate' => (float) $it['rate'], 'amount' => (float) $it['taxable_amount'], 'remark' => $it['remark'] ?? '', 'gst' => (float) $it['gst_pct'],
             'batch' => $it['batch_no'] ?? '', 'expiry' => $it['expiry_date'] ?? '',
         ];
     }
@@ -144,10 +155,62 @@ function grn_get_for_edit(mysqli $krf, mysqli $hrm, int $grnId): array
             'grn_id' => (int) $g['grn_id'], 'grn_no' => $g['grn_no'], 'grn_date' => $g['grn_date'], 'location_id' => (int) $g['location_id'],
             'vendor_invoice_no' => $g['vendor_invoice_no'] ?? '', 'vendor_invoice_date' => $g['vendor_invoice_date'] ?? '',
             'vehicle_no' => $g['vehicle_no'] ?? '', 'transporter' => $g['transporter'] ?? '', 'remarks' => $g['remarks'] ?? '',
+            'discount_type' => $g['discount_type'] ?? '', 'discount_value' => (float) ($g['discount_value'] ?? 0),
+            'round_off' => (float) ($g['round_off'] ?? 0),
         ],
         'po'     => $po,
         'values' => $vals,
     ];
+}
+
+/** How a vendor is taxed: registered (has a GSTIN) and inter (GSTIN of another state than ours -> IGST). */
+function grn_tax_mode(mysqli $krf, string $vendorGstin): array
+{
+    $gstin = strtoupper(trim($vendorGstin));
+    $registered = $gstin !== '';
+    $sc = proc_gst_state_code($gstin);
+    return ['registered' => $registered, 'inter' => $registered && $sc !== '' && $sc !== proc_company_gst($krf)['state_code']];
+}
+
+/** Line figures from a typed amount (before GST), same keys as proc_calc_line. */
+function grn_line_from_taxable(float $taxable, float $gstPct, bool $inter): array
+{
+    if ($inter) {
+        $igst = round($taxable * $gstPct / 100, 2);
+        $cgst = $sgst = 0.0;
+    } else {
+        $cgst = round($taxable * $gstPct / 200, 2);
+        $sgst = $cgst;
+        $igst = 0.0;
+    }
+    $gst = round($cgst + $sgst + $igst, 2);
+    return ['taxable' => $taxable, 'cgst' => $cgst, 'sgst' => $sgst, 'igst' => $igst, 'gst' => $gst, 'total' => round($taxable + $gst, 2)];
+}
+
+/**
+ * GST purchase register: one row per receipt, HSN and GST rate (posted receipts in the date range).
+ * Values are after the receipt discount, like the tax on the bill.
+ */
+function grn_gst_register(mysqli $krf): array
+{
+    $from = proc_post('from');
+    $to = proc_post('to');
+    $where = "g.status = 'Posted'";
+    $types = '';
+    $params = [];
+    if ($from !== '' && grn_valid_date($from)) { $where .= ' AND g.grn_date >= ?'; $types .= 's'; $params[] = $from; }
+    if ($to !== '' && grn_valid_date($to)) { $where .= ' AND g.grn_date <= ?'; $types .= 's'; $params[] = $to; }
+    return proc_rows($krf,
+        "SELECT g.grn_date, g.grn_no, p.po_no, p.vendor_name, p.vendor_gstno, g.vendor_invoice_no, g.vendor_invoice_date,
+                COALESCE(g.tax_type, p.tax_type) AS tax_type, COALESCE(NULLIF(gi.hsn_code, ''), pi.hsn_code, '') AS hsn, gi.gst_pct,
+                ROUND(SUM(gi.taxable_amount - gi.discount_amount), 2) AS taxable, ROUND(SUM(gi.cgst_amount), 2) AS cgst,
+                ROUND(SUM(gi.sgst_amount), 2) AS sgst, ROUND(SUM(gi.igst_amount), 2) AS igst
+         FROM proc_grn g JOIN proc_po p ON p.po_id = g.po_id
+         JOIN proc_grn_items gi ON gi.grn_id = g.grn_id AND gi.accepted_qty > 0
+         JOIN proc_po_items pi ON pi.po_item_id = gi.po_item_id
+         WHERE {$where}
+         GROUP BY g.grn_id, hsn, gi.gst_pct
+         ORDER BY g.grn_date, g.grn_id, hsn", $types, $params);
 }
 
 function grn_valid_date(string $d): bool
@@ -248,7 +311,14 @@ function grn_save(mysqli $krf, mysqli $hrm): array
         foreach (proc_rows($krf, "SELECT * FROM proc_po_items WHERE po_id = ? FOR UPDATE", 'i', [$poId]) as $l) {
             $poLines[(int) $l['po_item_id']] = $l;
         }
-        $inter = $po['tax_type'] === 'INTER';
+        // GST: vendor with a GSTIN in our state -> CGST + SGST, other state -> IGST, no GSTIN -> no GST
+        $taxMode = grn_tax_mode($krf, (string) $po['vendor_gstno']);
+        $inter = $taxMode['inter'];
+        $itemHsn = [];
+        foreach (proc_rows($krf, "SELECT m.item_id, m.hsn_code FROM inventory_purchase_item_master m
+                                  JOIN proc_po_items i ON i.item_id = m.item_id WHERE i.po_id = ?", 'i', [$poId]) as $h) {
+            $itemHsn[(int) $h['item_id']] = (string) $h['hsn_code'];
+        }
 
         // Lines: g_po_item[], g_received[], g_accepted[], g_reason[], g_batch[], g_expiry[]
         $lines = [];
@@ -279,48 +349,128 @@ function grn_save(mysqli $krf, mysqli $hrm): array
             if ($expiry !== '' && !grn_valid_date($expiry)) {
                 throw new Exception("{$name}: expiry date is not valid.");
             }
-            // Price on the vendor bill: starts as the order price, can be changed here; the order keeps its own price
+            // Price on the vendor bill: starts as the order price, can be changed here; the order keeps its own price.
+            // Or the line amount (for the accepted quantity) is typed and the price per unit is worked out from it.
             $rateIn = trim((string) ($_POST['g_rate'][$k] ?? ''));
             $rate = $rateIn === '' ? (float) $l['rate'] : round((float) $rateIn, 2);
             if ($rate < 0 || !is_numeric($rateIn === '' ? '0' : $rateIn)) {
                 throw new Exception("{$name}: price is not valid.");
             }
-            $calc = proc_calc_line($acc, $rate, (float) $l['discount_pct'], (float) $l['gst_pct'], $inter);
+            $amtIn = trim((string) ($_POST['g_amount'][$k] ?? ''));
+            $byAmount = (($_POST['g_mode'][$k] ?? '') === 'AMT') && $amtIn !== '';
+            if ($byAmount) {
+                if (!is_numeric($amtIn) || (float) $amtIn < 0) {
+                    throw new Exception("{$name}: amount is not valid.");
+                }
+                $amount = $acc > 0 ? round((float) $amtIn, 2) : 0.0;
+                $keep = 1 - (float) $l['discount_pct'] / 100;
+                $rate = ($acc > 0 && $keep > 0) ? round($amount / ($acc * $keep), 2) : $rate;
+            }
+            // GST % on the vendor bill: starts as the order's, can be changed for this receipt
+            $gstIn = trim((string) ($_POST['g_gst'][$k] ?? ''));
+            $gstPct = !$taxMode['registered'] ? 0.0 : ($gstIn === '' ? (float) $l['gst_pct'] : round((float) $gstIn, 2));
+            if (!in_array($gstPct, proc_gst_rates(), true)) {
+                throw new Exception("{$name}: GST % is not a valid GST rate.");
+            }
+            $calc = proc_calc_line($acc, $rate, (float) $l['discount_pct'], 0, $inter);
+            if ($byAmount) {   // keep the typed amount exactly (price per unit is rounded to paise)
+                $calc = grn_line_from_taxable($amount, 0, $inter) + $calc;
+            }
             $lines[] = [
                 'po_item_id' => $pid, 'item_id' => (int) $l['item_id'], 'seed_id' => $l['seed_id'], 'item_name' => $name,
                 'conv' => (float) $l['conversion_factor'], 'recv' => $recv, 'acc' => $acc, 'rej' => $rej,
                 'acc_base' => round($acc * (float) $l['conversion_factor'], 3), 'rate' => $rate,
-                'gst_pct' => (float) $l['gst_pct'], 'batch' => mb_substr(trim((string) ($_POST['g_batch'][$k] ?? '')), 0, 60),
+                'gst_pct' => $gstPct, 'hsn' => mb_substr(($itemHsn[(int) $l['item_id']] ?? '') !== '' ? $itemHsn[(int) $l['item_id']] : (string) $l['hsn_code'], 0, 8), 'batch' => mb_substr(trim((string) ($_POST['g_batch'][$k] ?? '')), 0, 60),
                 'expiry' => $expiry !== '' ? $expiry : null, 'reason' => $reason,
+                'remark' => mb_substr(trim((string) ($_POST['g_remark'][$k] ?? '')), 0, 300), 'share' => 0.0,
             ] + $calc;
         }
         if (!$lines) {
             throw new Exception('Please enter the quantity received for at least one item.');
         }
-        $taxable = $gst = 0.0;
+        $sub = $gst = 0.0;
         foreach ($lines as $l) {
-            $taxable = round($taxable + $l['taxable'], 2);
+            $sub = round($sub + $l['taxable'], 2);
             $gst = round($gst + $l['gst'], 2);
         }
-        $total = round($taxable + $gst, 2);
+        // Discount on the whole receipt: percent or rupees. Shared out over the lines by value (the last line
+        // takes the paise left over), so a later return takes off the same share.
+        $discType = in_array(proc_post('disc_type'), ['PCT', 'AMT'], true) ? proc_post('disc_type') : null;
+        $discValue = round((float) proc_post('disc_value', 0), 2);
+        if ($discValue < 0) {
+            throw new Exception('Discount cannot be negative.');
+        }
+        if (!$discType || $discValue == 0.0) {
+            $discType = null;
+            $discValue = 0.0;
+        }
+        if ($discType === 'PCT' && $discValue > 100) {
+            throw new Exception('Discount cannot be more than 100 %.');
+        }
+        $discAmt = $discType === 'PCT' ? round($sub * $discValue / 100, 2) : $discValue;
+        if ($discAmt > $sub + 0.004) {
+            throw new Exception('Discount (Rs ' . number_format($discAmt, 2) . ') cannot be more than the value of the goods (Rs ' . number_format($sub, 2) . ').');
+        }
+        if ($discAmt > 0) {
+            $lastPos = null;
+            foreach ($lines as $i => $l) {
+                if ($l['taxable'] > 0) { $lastPos = $i; }
+            }
+            $given = 0.0;
+            foreach ($lines as $i => &$l) {
+                if ($l['taxable'] <= 0) { continue; }
+                $l['share'] = $i === $lastPos ? round($discAmt - $given, 2) : round($discAmt * $l['taxable'] / $sub, 2);
+                $given = round($given + $l['share'], 2);
+            }
+            unset($l);
+        }
+        $taxable = round($sub - $discAmt, 2);
+        // GST is worked out on each line's value after its share of the receipt discount
+        $gst = $cgst = $sgst = $igst = 0.0;
+        foreach ($lines as &$l) {
+            $t = grn_line_from_taxable(round($l['taxable'] - $l['share'], 2), $l['gst_pct'], $inter);
+            $l['cgst'] = $t['cgst'];
+            $l['sgst'] = $t['sgst'];
+            $l['igst'] = $t['igst'];
+            $l['gst'] = $t['gst'];
+            $l['total'] = $t['total'];
+            $cgst = round($cgst + $t['cgst'], 2);
+            $sgst = round($sgst + $t['sgst'], 2);
+            $igst = round($igst + $t['igst'], 2);
+        }
+        unset($l);
+        $gst = round($cgst + $sgst + $igst, 2);
+        $roundOff = round((float) proc_post('round_off', 0), 2);
+        if (abs($roundOff) > 5) {
+            throw new Exception('Round off can be at most Rs 5 up or down.');
+        }
+        $total = round($taxable + $gst + $roundOff, 2);
+        $taxType = $inter ? 'INTER' : 'INTRA';
+        if ($gst > 0 && ($invNo === '' || !$invDate)) {
+            throw new Exception('GST is charged on this receipt, so please enter the vendor bill number and bill date.');
+        }
 
         if ($old) {
             $grnNo = $old['grn_no'];
             $grnId = $editId;
             proc_exec($krf,
                 "UPDATE proc_grn SET location_id = ?, grn_date = ?, vendor_invoice_no = ?, vendor_invoice_date = ?, vehicle_no = ?, transporter = ?,
-                        taxable_amount = ?, gst_amount = ?, total_amount = ?, remarks = ? WHERE grn_id = ?",
-                'isssss' . 'ddd' . 'si',
-                [$locId, $grnDate, $invNo, $invDate, $vehicle, $transporter, $taxable, $gst, $total, $remarks, $grnId]);
+                        subtotal = ?, discount_type = ?, discount_value = ?, discount_amount = ?,
+                        taxable_amount = ?, gst_amount = ?, cgst_amount = ?, sgst_amount = ?, igst_amount = ?, round_off = ?, total_amount = ?,
+                        tax_type = ?, remarks = ? WHERE grn_id = ?",
+                'isssss' . 'dsdd' . 'ddddddd' . 'ss' . 'i',
+                [$locId, $grnDate, $invNo, $invDate, $vehicle, $transporter, $sub, $discType, $discValue, $discAmt,
+                 $taxable, $gst, $cgst, $sgst, $igst, $roundOff, $total, $taxType, $remarks, $grnId]);
         } else {
         $grnNo = proc_next_doc_no($krf, 'GRN', $grnDate);
         $stmt = proc_exec($krf,
             "INSERT INTO proc_grn (grn_no, projectid, po_id, vendor_paytoid, location_id, grn_date, vendor_invoice_no, vendor_invoice_date,
-                    vehicle_no, transporter, status, taxable_amount, gst_amount, total_amount, remarks, created_by, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Posted', ?, ?, ?, ?, ?, NOW())",
-            'siiiisssss' . 'ddd' . 'ss',
+                    vehicle_no, transporter, status, subtotal, discount_type, discount_value, discount_amount,
+                    taxable_amount, gst_amount, cgst_amount, sgst_amount, igst_amount, round_off, total_amount, tax_type, remarks, created_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Posted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())",
+            'siiiisssss' . 'dsdd' . 'ddddddd' . 'sss',
             [$grnNo, $projectid, $poId, (int) $po['vendor_paytoid'], $locId, $grnDate, $invNo, $invDate, $vehicle, $transporter,
-             $taxable, $gst, $total, $remarks, $user]);
+             $sub, $discType, $discValue, $discAmt, $taxable, $gst, $cgst, $sgst, $igst, $roundOff, $total, $taxType, $remarks, $user]);
         $grnId = (int) $stmt->insert_id;
         $stmt->close();
         }
@@ -331,19 +481,22 @@ function grn_save(mysqli $krf, mysqli $hrm): array
                 unset($oldLines[$l['po_item_id']]);
                 proc_exec($krf,
                     "UPDATE proc_grn_items SET item_id = ?, seed_id = ?, conversion_factor = ?, received_qty = ?, accepted_qty = ?, rejected_qty = ?,
-                            accepted_base_qty = ?, rate = ?, taxable_amount = ?, gst_pct = ?, gst_amount = ?, line_total = ?, batch_no = ?,
-                            expiry_date = ?, reject_reason = ? WHERE grn_item_id = ?",
-                    'is' . 'dddddddddd' . 'sss' . 'i',
+                            accepted_base_qty = ?, rate = ?, taxable_amount = ?, discount_amount = ?, gst_pct = ?, cgst_amount = ?, sgst_amount = ?, igst_amount = ?,
+                            gst_amount = ?, line_total = ?, batch_no = ?, expiry_date = ?, reject_reason = ?, remark = ?, hsn_code = ? WHERE grn_item_id = ?",
+                    'is' . 'dddddddddddddd' . 'sssss' . 'i',
                     [$l['item_id'], $l['seed_id'], $l['conv'], $l['recv'], $l['acc'], $l['rej'], $l['acc_base'],
-                     $l['rate'], $l['taxable'], $l['gst_pct'], $l['gst'], $l['total'], $l['batch'], $l['expiry'], $l['reason'], $keepId]);
+                     $l['rate'], $l['taxable'], $l['share'], $l['gst_pct'], $l['cgst'], $l['sgst'], $l['igst'], $l['gst'], $l['total'],
+                     $l['batch'], $l['expiry'], $l['reason'], $l['remark'], $l['hsn'], $keepId]);
             } else {
             proc_exec($krf,
                 "INSERT INTO proc_grn_items (grn_id, po_item_id, item_id, seed_id, unit_id, conversion_factor, received_qty, accepted_qty,
-                        rejected_qty, accepted_base_qty, rate, taxable_amount, gst_pct, gst_amount, line_total, batch_no, expiry_date, reject_reason)
-                 VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                'iiis' . 'dddddddddd' . 'sss',
+                        rejected_qty, accepted_base_qty, rate, taxable_amount, discount_amount, gst_pct, cgst_amount, sgst_amount, igst_amount,
+                        gst_amount, line_total, batch_no, expiry_date, reject_reason, remark, hsn_code)
+                 VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                'iiis' . 'dddddddddddddd' . 'sssss',
                 [$grnId, $l['po_item_id'], $l['item_id'], $l['seed_id'], $l['conv'], $l['recv'], $l['acc'], $l['rej'], $l['acc_base'],
-                 $l['rate'], $l['taxable'], $l['gst_pct'], $l['gst'], $l['total'], $l['batch'], $l['expiry'], $l['reason']]);
+                 $l['rate'], $l['taxable'], $l['share'], $l['gst_pct'], $l['cgst'], $l['sgst'], $l['igst'], $l['gst'], $l['total'],
+                 $l['batch'], $l['expiry'], $l['reason'], $l['remark'], $l['hsn']]);
             }
             if ($l['acc'] > 0) {
                 proc_exec($krf, "UPDATE proc_po_items SET received_qty = received_qty + ? WHERE po_item_id = ?", 'di', [$l['acc'], $l['po_item_id']]);
@@ -354,7 +507,8 @@ function grn_save(mysqli $krf, mysqli $hrm): array
 
         foreach ($oldLines as $goneId) {
             proc_exec($krf, "UPDATE proc_grn_items SET received_qty = 0, accepted_qty = 0, rejected_qty = 0, accepted_base_qty = 0,
-                                taxable_amount = 0, gst_amount = 0, line_total = 0 WHERE grn_item_id = ?", 'i', [$goneId]);
+                                taxable_amount = 0, discount_amount = 0, cgst_amount = 0, sgst_amount = 0, igst_amount = 0, gst_amount = 0,
+                                line_total = 0 WHERE grn_item_id = ?", 'i', [$goneId]);
         }
         $newStatus = proc_po_refresh_status($krf, $poId);
         // "Nothing more will come": mark the order completed even though less came than ordered
@@ -370,6 +524,7 @@ function grn_save(mysqli $krf, mysqli $hrm): array
         }
         proc_history($krf, 'GRN', $grnId, $grnNo, $old ? 'EDITED' : 'RECEIVED', ($old ? 'Changed: ' : '') .
             count($lines) . ' item(s) at ' . $locs[$locId] . ($rejTotal > 0 ? ', some rejected' : '') .
+            ($discAmt > 0 ? ', discount Rs ' . number_format($discAmt, 2) . ($discType === 'PCT' ? ' (' . proc_qty($discValue) . ' %)' : '') : '') .
             ', value Rs ' . number_format($total, 2) . '. PO is now ' . $newStatus, $poId);
         $krf->commit();
     } catch (Throwable $e) {

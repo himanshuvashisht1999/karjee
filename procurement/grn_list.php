@@ -64,6 +64,7 @@ include_once('functions/proc_functions.php');
             <div class="pf-actions">
                 <button type="button" class="btn btn-light btn-sm" data-clear-filters>Clear filters</button>
                 <button type="button" class="btn btn-light btn-sm" id="btnExport" title="Download this list as an Excel file"><i class="fa fa-file-excel-o"></i> Excel</button>
+                <button type="button" class="btn btn-light btn-sm" id="btnGstReg" title="GST purchase register for the dates chosen: one row per receipt, HSN and GST rate"><i class="fa fa-file-excel-o"></i> GST register</button>
             </div>
         </div>
         <div class="pf-summary"><span id="fCount">Loading&hellip;</span></div>
@@ -143,6 +144,19 @@ include_once('functions/proc_functions.php');
     $('#fSearch').on('input', render);
     $('#fType, #fStatus, #fVendor, #fLoc').on('change', render);
     $('#fFrom, #fTo').on('change', load);
+    $('#btnGstReg').on('click', function () {
+        P.post(AJAX, { action: 'gst_register', from: $('#fFrom').val(), to: $('#fTo').val() }).then(function (res) {
+            var rows = res.data || [];
+            if (!rows.length) { P.error('No goods received in these dates.', 'Nothing to download'); return; }
+            P.csv('GST_Purchase_Register', [['Receipt date', 'Receipt no.', 'Order no.', 'Vendor', 'Vendor GSTIN', 'Bill no.', 'Bill date', 'Tax',
+                'HSN', 'GST %', 'Taxable value', 'CGST', 'SGST', 'IGST', 'Total tax', 'Total']].concat(rows.map(function (r) {
+                var tax = Math.round((Number(r.cgst) + Number(r.sgst) + Number(r.igst)) * 100) / 100;
+                return [r.grn_date, r.grn_no, r.po_no, r.vendor_name, r.vendor_gstno || 'Not registered', r.vendor_invoice_no || '', r.vendor_invoice_date || '',
+                    !r.vendor_gstno ? 'No GST' : (r.tax_type === 'INTER' ? 'IGST' : 'CGST + SGST'), r.hsn, Number(r.gst_pct), Number(r.taxable),
+                    Number(r.cgst), Number(r.sgst), Number(r.igst), tax, Math.round((Number(r.taxable) + tax) * 100) / 100];
+            })));
+        }, function (msg) { P.error(msg); });
+    });
     $('#btnExport').on('click', function () {
         P.csv('Goods_Received', [['Receipt no.', 'Date received', 'Order no.', 'Order for', 'Vendor', 'Vendor bill no.', 'Bill date', 'Received at store', 'Items', 'Value', 'Status', 'Entered by']]
             .concat(filtered().map(function (r) {

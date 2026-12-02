@@ -9,7 +9,7 @@ include_once('functions/proc_functions.php');
     <div class="proc-head">
         <div>
             <h4>Purchase Orders</h4>
-            <div class="sub">Seed orders and item orders sent to vendors. A new order starts as Draft; after you approve it, you can receive the goods.</div>
+            <div class="sub">Seed orders and item orders sent to vendors. A new order starts as Draft. Open it to approve it; after that you can receive the goods.</div>
         </div>
         <div class="head-actions">
             <a class="btn btn-proc btn-sm" id="btnNewSeed" href="po_form.php?k=<?php echo urlencode($key); ?>&type=seed"><i class="fa fa-leaf"></i> New seed order</a>

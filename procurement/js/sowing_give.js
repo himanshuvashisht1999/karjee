@@ -40,7 +40,7 @@
             var ids = {};
             data.lines.forEach(function (l) { ids[l.id] = true; });
             Object.keys(sel).forEach(function (id) { if (!ids[id]) { delete sel[id]; } });
-            $('#lateNote').text(data.late_hidden > 0 ? '· ' + data.late_hidden + ' older late sowing(s) not shown (change "Late sowings")' : '');
+            $('#lateNote').text(data.late_hidden > 0 ? '· ' + data.late_hidden + ' late sowing(s) before these dates not shown (choose them in "Late sowings")' : '');
             render();
         }, function (msg) {
             $('#listBody').html('<tr><td colspan="11" class="proc-empty text-danger">' + P.esc(msg) + '</td></tr>');
@@ -283,8 +283,8 @@
         $('.proc-tile').removeClass('active');
         $('#fSearch').val('');
         $('#fState').val('');
-        var lateChanged = $('#fLate').val() !== '30';
-        $('#fLate').val('30');
+        var lateChanged = $('#fLate').val() !== '0';
+        $('#fLate').val('0');
         setRange('next7');
         load();
         if (!lateChanged) { return; }

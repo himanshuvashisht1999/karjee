@@ -36,7 +36,7 @@ $states = ['Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgar
         <div class="pf-bar">
             <div class="pf-field pf-grow">
                 <label for="fSearch">Search</label>
-                <input type="search" class="form-control" id="fSearch" placeholder="Name, mobile or city">
+                <input type="search" class="form-control" id="fSearch" placeholder="Name, GSTIN, mobile or city">
             </div>
             <div class="pf-field">
                 <label for="fType">Vendor type</label>
@@ -137,12 +137,12 @@ $states = ['Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgar
 
                     <div class="section-title">Address</div>
                     <div class="form-row">
-                        <div class="form-group col-md-4" style="display:none">
-                            <label for="vGst">GST no.</label>
+                        <div class="form-group col-md-4">
+                            <label for="vGst">GSTIN</label>
                             <input type="text" class="form-control text-uppercase" id="vGst" name="gstno" maxlength="15">
                             <div class="hint" id="vGstHint"></div>
                         </div>
-                        <div class="form-group col-md-4" style="display:none">
+                        <div class="form-group col-md-4">
                             <label for="vPan">PAN</label>
                             <input type="text" class="form-control text-uppercase" id="vPan" name="panno" maxlength="10">
                         </div>

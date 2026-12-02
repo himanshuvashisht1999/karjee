@@ -144,6 +144,15 @@ include_once('functions/proc_functions.php');
                             <label for="iGst">GST %</label>
                             <select class="form-control" id="iGst" name="gst"><option value="0">0</option></select>
                         </div>
+                        <div class="form-group col-md-8">
+                            <label for="iHsnId">HSN</label>
+                            <select class="form-control" id="iHsnId" name="hsn_id"><option value="0">No HSN</option></select>
+                            <div class="hint">From the <a href="#" id="lnkHsn">HSN Master</a>. The GST rate comes with the HSN.</div>
+                        </div>
+                        <div class="form-group col-md-4">
+                            <label for="iGstShow">GST %</label>
+                            <input type="text" class="form-control" id="iGstShow" readonly tabindex="-1" value="&mdash;">
+                        </div>
                     </div>
 
                     <div class="section-title">UOM Master Settings</div>

@@ -14,6 +14,8 @@ $typeWord = $orderType === 'SEED' ? 'seed' : 'item';
     #lineTable .c-unit { width: 110px; }
     #lineTable .c-num { width: 100px; }
     #lineTable .c-pct { width: 80px; }
+    #lineTable .it-gst { min-width: 78px; padding-left: 4px !important; padding-right: 4px !important; }
+    #vendorHint.gst-note { color: #1b5e20; font-weight: 600; }
     #lineTable .c-amt { width: 115px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
     #lineTable .item-meta { font-size: 12px; color: #4b5563; margin-top: 2px; }
     .po-totals { width: 100%; }
@@ -76,7 +78,8 @@ $typeWord = $orderType === 'SEED' ? 'seed' : 'item';
                         <tr>
                             <th style="width:36px">#</th><th class="c-item">Item</th><th class="c-unit">Unit</th>
                             <th class="c-num num">Quantity</th><th class="c-num num">Price (&#8377;)</th><th class="c-pct num">Discount %</th>
-                            <th class="c-amt">Amount (&#8377;)</th><th></th>
+                            <th class="c-pct num" title="GST rate. Comes from the item's HSN; can be changed for this order.">GST %</th>
+                            <th class="c-amt" title="Amount before GST">Amount (&#8377;)</th><th></th>
                         </tr>
                     </thead>
                     <tbody id="lineBody"></tbody>
@@ -107,6 +110,10 @@ $typeWord = $orderType === 'SEED' ? 'seed' : 'item';
                         <table class="po-totals">
                             <tr><td>Items total</td><td class="text-right" id="sGross">0.00</td></tr>
                             <tr><td>Discount</td><td class="text-right" id="sDisc">0.00</td></tr>
+                            <tr><td>Taxable value</td><td class="text-right" id="sTaxable">0.00</td></tr>
+                            <tr class="r-intra"><td>CGST</td><td class="text-right" id="sCgst">0.00</td></tr>
+                            <tr class="r-intra"><td>SGST</td><td class="text-right" id="sSgst">0.00</td></tr>
+                            <tr class="r-inter" style="display:none"><td>IGST</td><td class="text-right" id="sIgst">0.00</td></tr>
                             <tr><td>Other charges <span class="muted">(transport, loading)</span></td>
                                 <td class="text-right"><input type="number" class="form-control form-control-sm text-right ml-auto" style="max-width:130px" id="fOther" name="other_charges" min="0" step="0.01" value="0"></td></tr>
                             <tr><td>Rounding</td><td class="text-right" id="sRound">0.00</td></tr>
@@ -119,8 +126,7 @@ $typeWord = $orderType === 'SEED' ? 'seed' : 'item';
 
         <div class="proc-savebar">
             <a class="btn btn-light btn-sm" href="po_list.php?k=<?php echo urlencode($key); ?>">Cancel</a>
-            <button type="submit" class="btn btn-light btn-sm" data-approve="0"><i class="fa fa-save"></i> Save as draft</button>
-            <button type="submit" class="btn btn-proc btn-sm" data-approve="1"><i class="fa fa-check"></i> Save and approve</button>
+            <button type="submit" class="btn btn-proc btn-sm" data-approve="0" title="Saves the order as a draft and opens it. Approve it there."><i class="fa fa-save"></i> Save as draft</button>
         </div>
     </form>
 </div>

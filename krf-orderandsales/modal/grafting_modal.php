@@ -884,11 +884,23 @@ else if($action=="PendingForSubmissionGrafting"){
       $krfconn->begin_transaction();
       $updateCount = 0;
 
+      // The tray takes the location of the polyhouse it is placed in (keeps the old location if the polyhouse has none).
+      $phLocationId = '';
+      $phLocStmt = $krfconn->prepare("SELECT locationid FROM krf_polyhouse_master WHERE polyhouseid = ? AND status = 'Active' AND (tedit IS NULL OR tedit = '') LIMIT 1");
+      if ($phLocStmt) {
+          $phLocStmt->bind_param("i", $polyhouseid);
+          $phLocStmt->execute();
+          $phLocRow = $phLocStmt->get_result()->fetch_assoc();
+          $phLocationId = trim((string)($phLocRow['locationid'] ?? ''));
+          $phLocStmt->close();
+      }
+
       // Prepare the UPDATE query once (better performance)
       $update = $krfconn->prepare("
-          UPDATE krf_polyhouse_plant_details 
-          SET bed_no = ?, rack_no = ?, floar_no = ?, tray_position = ?, barcode = ?, 
-              updated_at = NOW(), updated_by = ?, polyhouseid = ?
+          UPDATE krf_polyhouse_plant_details
+          SET bed_no = ?, rack_no = ?, floar_no = ?, tray_position = ?, barcode = ?,
+              updated_at = NOW(), updated_by = ?, polyhouseid = ?,
+              locationid = COALESCE(NULLIF(?, ''), locationid)
           WHERE projectid = ? AND polyhouseplantid = ?
       ");
 
@@ -910,9 +922,9 @@ else if($action=="PendingForSubmissionGrafting"){
 
           // Bind parameters for this iteration
           $update->bind_param(
-              "ssssssisi",
+              "ssssssissi",
               $bed_no, $rack_no, $floar_no, $tray_position,
-              $barcodeno, $loginid, $polyhouseid,
+              $barcodeno, $loginid, $polyhouseid, $phLocationId,
               $projectid, $polyhouseplantid
           );
 

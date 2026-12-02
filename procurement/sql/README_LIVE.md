@@ -17,8 +17,8 @@ table below.
 Every file starts with a `USE` line that picks the right **live** database, so no
 database name is needed on the command line:
 
-* data files (01, 04, 07, 09, 10, 11, 13, 15): `USE karjeefarm;`  (connection.php `db_krf`)
-* menu files (02, 03, 05, 06, 08, 12, 14, 16): `USE dbauthorization;`  (connection.php `db_auth`)
+* data files (01, 04, 07, 09, 10, 11, 13, 15, 17, 18, 20): `USE karjeefarm;`  (connection.php `db_krf`)
+* menu files (02, 03, 05, 06, 08, 12, 14, 16, 19): `USE dbauthorization;`  (connection.php `db_auth`)
 
 Use the mysql client **without `--force`**, so a file stops at the first error.
 
@@ -55,6 +55,10 @@ in a menu file before running it locally.
 | 14 | `14_menu_order.sql` | **auth DB** (as 2) | after 12 | Sidebar order: Stock Given to Staff right after Give Seeds for Sowing. Run on local 2026-11-22. |
 | 15 | `15_issue_give_at.sql` | karjeefarm | before the new code | Adds `to_location_id` ("Give at": where given seeds / items are used) to `proc_issue` and `proc_issue_items`. Old slips stay empty. Run on local 2026-11-23. |
 | 16 | `16_menu_issue_names.sql` | **auth DB** (as 2) | with the new code | Renames two sidebar pages to clearer names: **Issue Seeds for Sowing** (was Give Seeds for Sowing) and **Stock Issued to Staff** (was Stock Given to Staff). Found by page path. Run on local 2026-11-26. |
+| 17 | `17_grn_remark_discount.sql` | karjeefarm | **before** the new code | Goods Received: adds `proc_grn_items.remark` (note per item) and `proc_grn_items.discount_amount` (the line's share of the receipt discount), and on `proc_grn` adds `subtotal`, `discount_type` (PCT / AMT), `discount_value`, `discount_amount`. Receipt value = subtotal - discount. Old receipts get subtotal = their value, no discount. Run on local 2026-12-02. |
+| 18 | `18_hsn_master.sql` | karjeefarm | **before** the new code | Creates `proc_hsn` (HSN code, description, GST rate, status) and adds `inventory_purchase_item_master.hsn_id`. Copies in every valid HSN code already on items / categories (GST rate 0 unless the items had one) and links items to it. The old item columns `hsn_code`, `tax_percent`, `cgst`, `sgst`, `igst` are kept filled from the HSN. Run on local 2026-12-02. |
+| 19 | `19_menu_hsn_master.sql` | **auth DB** (as 2) | after 18 and the code | Adds the **HSN Master** page after Items and sets the order of Items, HSN Master, Categories, Units. Run on local 2026-12-02. |
+| 20 | `20_grn_return_tax.sql` | karjeefarm | **before** the new code | GST on Goods Received and Returns: adds `tax_type`, `cgst_amount`, `sgst_amount`, `igst_amount`, `round_off` to `proc_grn`; `hsn_code` + CGST/SGST/IGST amounts to `proc_grn_items` and `proc_return_items`; CGST/SGST/IGST amounts to `proc_return`. Old receipts get their order's tax type. Run on local 2026-12-02. |
 
 ## What the module reads and writes outside its own tables
 

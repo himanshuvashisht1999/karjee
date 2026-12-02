@@ -9,6 +9,7 @@
     var lk = null;
     var itemsById = {};
     var approveClicked = '0';
+    var registered = true;   // vendor has a GSTIN (no vendor chosen yet: assume yes); no GSTIN = no GST
     var orderType = $('#fOrderType').val() === 'SEED' ? 'SEED' : 'ITEM';   // seed order or item order
 
     /** Set the order type: title, tag, and which items can be picked. */
@@ -42,10 +43,10 @@
             var $tr = $(this);
             $tr.find('.ln').text(i + 1);
             var c = calcLine(Number($tr.find('.it-qty').val()) || 0, Number($tr.find('.it-rate').val()) || 0,
-                Number($tr.find('.it-disc').val()) || 0, Number($tr.find('.it-gst').val()) || 0, inter);
+                Number($tr.find('.it-disc').val()) || 0, registered ? (Number($tr.find('.it-gst').val()) || 0) : 0, inter);
             $tr.find('.a-taxable').text(P.money(c.taxable));
             $tr.find('.a-gst').text(P.money(c.gst));
-            $tr.find('.a-total').text(P.money(c.total));
+            $tr.find('.a-total').text(P.money(c.taxable));   // amount before GST; GST is added in the totals
             if ($tr.find('.it-item').val()) {
                 Object.keys(s).forEach(function (key) { s[key] = r2(s[key] + c[key]); });
             }
@@ -63,6 +64,7 @@
         $('#sTotal').text(P.money(total));
         $('.r-intra').toggle(!inter);
         $('.r-inter').toggle(inter);
+        $('#lineBody .it-gst').css('opacity', registered ? 1 : 0.45);
     }
 
     /* ---------- lines ---------- */
@@ -76,10 +78,20 @@
         return html;
     }
 
-    /** Last price of an item for the chosen unit: last receipt, else last order, else '' (blank). */
+    /**
+     * Latest price of an item for the chosen unit: the newest receipt or order (this module or the old
+     * Purchase Order module), else the purchase price saved in Items, else '' (blank). Price is optional.
+     */
     function lastRate(it, unitMode) {
-        if (!it || !it.last || !(it.last.base_rate > 0)) { return ''; }
-        return r2(it.last.base_rate * (unitMode === 'BASE' ? 1 : (it.conversion || 1)));
+        if (!it) { return ''; }
+        var conv = it.conversion || 1;
+        if (it.last && it.last.base_rate > 0) {
+            return r2(it.last.base_rate * (unitMode === 'BASE' ? 1 : conv));
+        }
+        if (it.price > 0) {   // Items purchase price is for one Purchase UOM
+            return r2(unitMode === 'BASE' && it.buy_uom !== it.base_uom ? it.price / conv : it.price);
+        }
+        return '';
     }
 
     /** Text under the item: code, pack size, and where the price came from. Plain text (shown with .text()). */
@@ -87,29 +99,38 @@
         if (!it) { return ''; }
         var bits = [];
         if (it.sku && !it.is_seed) { bits.push(it.sku); }
+        bits.push(it.hsn ? 'HSN ' + it.hsn : 'No HSN');
         if (it.buy_uom !== it.base_uom && unitMode !== 'BASE') {
             bits.push('1 ' + it.buy_uom + ' = ' + P.qty(it.conversion) + ' ' + it.base_uom);
         }
+        var unit = unitMode === 'BASE' ? it.base_uom : it.buy_uom;
         if (it.last && it.last.base_rate > 0) {
-            bits.push((it.last.src === 'received' ? 'Last received at ' : 'Last ordered at ') + P.money(lastRate(it, unitMode)) +
-                ' / ' + (unitMode === 'BASE' ? it.base_uom : it.buy_uom) + ' (' + it.last.doc + ', ' + P.date(it.last.date) + ')');
+            bits.push((it.last.src === 'received' ? 'Latest price (received) ' : 'Latest price (ordered) ') + P.money(lastRate(it, unitMode)) +
+                ' / ' + unit + ' (' + it.last.doc + ', ' + P.date(it.last.date) + ')');
+        } else if (it.price > 0) {
+            bits.push('Price from Items: ' + P.money(lastRate(it, unitMode)) + ' / ' + unit);
         } else {
-            bits.push('Never bought before: enter the price');
+            bits.push('No price yet (price is optional)');
         }
         return bits.join(' · ');
     }
+
+    // A new empty order adds a blank row after each item you pick. When the items come filled in
+    // (from Stock, Seed Requirement, Issue Seeds, or editing a saved order) no blank row is added: use "+ Add item".
+    var autoBlank = true;
 
     function addLine(data) {
         data = data || {};
         var $tr = $('<tr>' +
             '<td class="ln muted"></td>' +
-            '<td class="c-item"><input type="hidden" class="it-gst" name="it_gst[]" value="0"><select class="form-control it-item" name="it_item[]"></select>' +
+            '<td class="c-item"><select class="form-control it-item" name="it_item[]"></select>' +
             '<div class="item-meta"></div>' +
             '<input type="text" class="form-control form-control-sm mt-1 it-remark" name="it_remark[]" maxlength="500" placeholder="Note for this item (optional)" style="display:none"></td>' +
             '<td class="c-unit"><select class="form-control it-unit" name="it_unit[]">' + unitOptions(null) + '</select></td>' +
             '<td class="c-num"><input type="number" class="form-control text-right it-qty" name="it_qty[]" min="0" step="any"></td>' +
-            '<td class="c-num"><input type="number" class="form-control text-right it-rate" name="it_rate[]" min="0" step="0.01"></td>' +
+            '<td class="c-num"><input type="number" class="form-control text-right it-rate" name="it_rate[]" min="0" step="0.01" placeholder="Optional"></td>' +
             '<td class="c-pct"><input type="number" class="form-control text-right it-disc" name="it_disc[]" min="0" max="100" step="0.01" value="0"></td>' +
+            '<td class="c-pct"><select class="form-control text-right it-gst" name="it_gst[]">' + gstOptions() + '</select></td>' +
             '<td class="c-amt a-total font-weight-bold">0.00</td>' +
             '<td class="text-nowrap"><button type="button" class="btn btn-link btn-sm p-0 mr-1 js-note" title="Add a note"><i class="fa fa-comment-o"></i></button>' +
             '<button type="button" class="btn btn-link btn-sm text-danger p-0 js-del" title="Remove"><i class="fa fa-trash"></i></button></td>' +
@@ -147,9 +168,14 @@
         return $tr;
     }
 
-    // GST is not used in this module: every line is saved with 0 %.
-    function setGst($tr) {
-        $tr.find('.it-gst').val(0);
+    function gstOptions() {
+        return ((lk && lk.gst_rates) || [0, 5, 12, 18, 28]).map(function (r) { return '<option value="' + r + '">' + P.qty(r) + '</option>'; }).join('');
+    }
+    /** GST % of a line: from the item's HSN (or the saved order line). A vendor without GSTIN pays no GST. */
+    function setGst($tr, rate) {
+        var $s = $tr.find('.it-gst'), r = Number(rate) || 0;
+        if (!$s.find('option').filter(function () { return Number(this.value) === r; }).length) { $s.append('<option value="' + r + '">' + P.qty(r) + '</option>'); }
+        $s.find('option').filter(function () { return Number(this.value) === r; }).first().prop('selected', true);
     }
 
     $('#lineBody').on('select2:select', '.it-item', function () {
@@ -157,11 +183,11 @@
         var it = itemsById[$(this).val()];
         if (!it) { return; }
         $tr.find('.it-unit').html(unitOptions(it)).val('BUY');
-        $tr.find('.it-rate').val(lastRate(it, 'BUY'));   // last receipt price, else last order price, else blank
+        $tr.find('.it-rate').val(lastRate(it, 'BUY'));   // latest price, else Items purchase price, else blank
         setGst($tr, it.gst);
         $tr.find('.item-meta').text(itemMeta(it, 'BUY'));
         $tr.find('.it-qty').focus();
-        if (!$('#lineBody tr').filter(function () { return !$(this).find('.it-item').val(); }).length) { addLine(); }
+        if (autoBlank && !$('#lineBody tr').filter(function () { return !$(this).find('.it-item').val(); }).length) { addLine(); }
         recalc();
     });
 
@@ -200,14 +226,23 @@
     $('#fVendor').on('change', function () {
         var v = vendorById($(this).val());
         if (!v) { $('#vendorHint').text(''); return; }
-        var inter = !!v.state_code && v.state_code !== lk.company_state_code;
-        $('#fTaxType').val('INTRA');
+        applyVendorTax(v);
         if (!$('#fPayTerms').val()) {
             $('#fPayTerms').val(v.payment_terms || (v.credit_days ? v.credit_days + ' days credit' : ''));
         }
-        $('#vendorHint').text('');
         recalc();
     });
+
+    /** CGST + SGST (same state), IGST (other state), or no GST (vendor without GSTIN). */
+    function applyVendorTax(v) {
+        registered = !v || !!(v.gstno && String(v.gstno).trim());
+        var inter = registered && !!v && !!v.state_code && v.state_code !== lk.company_state_code;
+        $('#fTaxType').val(inter ? 'INTER' : 'INTRA');
+        $('#lineBody .it-gst').prop('disabled', false).css('opacity', registered ? 1 : 0.45)
+            .attr('title', registered ? '' : 'This vendor has no GSTIN, so no GST is charged');
+        $('#vendorHint').addClass('gst-note').text(!v ? '' : (!registered ? 'No GSTIN: GST is not charged on this order.'
+            : (inter ? 'GSTIN ' + v.gstno + ' (other state): IGST' : 'GSTIN ' + v.gstno + ' (same state): CGST + SGST')));
+    }
 
     /* ---------- load ---------- */
 
@@ -222,19 +257,21 @@
     }
 
     function fillPo(po) {
-        if (po.status !== 'Draft') {
-            Swal.fire('This order cannot be changed', 'Order ' + po.po_no + ' is already ' + (P.STATUS_TEXT[po.status] || po.status).toLowerCase() + '. Only a draft can be changed.', 'info')
+        if (!po.can_edit) {
+            Swal.fire('This order cannot be changed', po.has_grn ? 'Goods have already been received against order ' + po.po_no + '.' :
+                'Order ' + po.po_no + ' is already ' + (P.STATUS_TEXT[po.status] || po.status).toLowerCase() + '.', 'info')
                 .then(function () { window.location.href = 'po_view.php?k=' + k + '&id=' + po.po_id; });
             return;
         }
         setType(po.order_type, 'Edit order ' + po.po_no);
-        $('#pageSub').text('Draft made by ' + (po.created_by || '') + ' on ' + P.date(po.created_at) + '.');
+        $('#pageSub').text(po.status === 'Approved'
+            ? 'This order is approved. Saving your changes puts it back to draft; approve it again on the next page.'
+            : 'Draft made by ' + (po.created_by || '') + ' on ' + P.date(po.created_at) + '.');
         if (!vendorById(po.vendor_paytoid)) {
             $('#fVendor').append(new Option(po.vendor_name + ' (not in use)', po.vendor_paytoid));
         }
         $('#fVendor').val(String(po.vendor_paytoid)).trigger('change.select2');
         var v = vendorById(po.vendor_paytoid);
-        $('#vendorHint').text('');
         $('#fDate').val(po.po_date);
         $('#fExpected').val(po.expected_date || '');
         $('#fLocation').val(String(po.location_id));
@@ -244,7 +281,9 @@
         $('#fRemarks').val(po.remarks || '');
         $('#fOther').val(Number(po.other_charges));
         po.items.forEach(addLine);
-        addLine();
+        applyVendorTax(v || { gstno: po.vendor_gstno, state_code: '' });
+        if (!v) { $('#fTaxType').val(po.tax_type || 'INTRA'); }
+        autoBlank = false;
         recalc();
     }
 
@@ -272,7 +311,7 @@
                 rate: lastRate(it, fromStock || it.buy_uom === it.base_uom ? 'BUY' : 'BASE'),
                 discount_pct: 0, gst_pct: it.gst, remark: l.remark });
         });
-        addLine();
+        if ($('#lineBody tr').length) { autoBlank = false; } else { addLine(); }
         $('#fRemarks').val(pre.note || '');
         $('#pageSub').text(fromStock
             ? 'Items were filled in from the Stock page. Choose the vendor and enter how much to buy.'

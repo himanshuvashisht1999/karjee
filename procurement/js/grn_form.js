@@ -12,9 +12,18 @@
 
     function calcValue(line, acc, rate) {
         var gross = P.round2(acc * (rate === undefined ? line.rate : rate));
-        var taxable = P.round2(gross - P.round2(gross * line.disc_pct / 100));
-        var gst = po.tax_type === 'INTER' ? P.round2(taxable * line.gst_pct / 100) : 2 * P.round2(taxable * line.gst_pct / 200);
-        return P.round2(taxable + gst);
+        return P.round2(gross - P.round2(gross * line.disc_pct / 100));   // value before GST; GST is added in the totals
+    }
+
+    /** Value of a line whose amount (before GST) was typed. */
+    function valueFromAmount(line, amount) {
+        return P.round2(amount);
+    }
+
+    /** Price per unit from a typed amount for the accepted quantity (the order line discount is kept). */
+    function rateFromAmount(line, acc, amount) {
+        var keep = 1 - (line.disc_pct || 0) / 100;
+        return acc > 0 && keep > 0 ? P.round2(amount / (acc * keep)) : 0;
     }
 
     function loadOpenPos(selectId) {
@@ -43,6 +52,8 @@
         $('#fLoc').html('<option value="">Select</option>' + po.locations.map(function (l) {
             return '<option value="' + l.id + '">' + P.esc(l.name) + '</option>';
         }).join('')).val(String(po.location_id || ''));
+        $('#poHint').append(' · <span id="gstNote">' + (!po.registered ? 'Vendor has no GSTIN: no GST' : (po.inter ? 'Other state: IGST' : 'Same state: CGST + SGST')) + '</span>');
+        roundTyped = false;
         renderLines();
         $('#grnForm').show();
     }
@@ -69,6 +80,10 @@
             $('#fVeh').val(g.vehicle_no);
             $('#fTrans').val(g.transporter);
             $('#fRemarks').val(g.remarks);
+            $('#fDiscType').val(g.discount_type || 'PCT');
+            $('#fDiscValue').val(g.discount_value > 0 ? g.discount_value : '');
+            $('#fRound').val(Number(g.round_off || 0).toFixed(2));
+            roundTyped = true;
             $('#grnBody tr').each(function () {
                 var v = d.values[po.lines[$(this).data('i')].po_item_id];
                 if (!v) { return; }
@@ -78,6 +93,14 @@
                 $(this).find('input[name="g_batch[]"]').val(v.batch);
                 $(this).find('input[name="g_expiry[]"]').val(v.expiry || '');
                 if (v.rate !== undefined && v.rate !== null) { $(this).find('.g-rate').val(v.rate); }
+                $(this).find('.g-remark').val(v.remark || '');
+                if (v.gst !== undefined) { $(this).find('.g-gst').html(gstOptions(po.registered ? v.gst : 0)); }
+                // The amount was typed (it differs from accepted x price): keep it as typed
+                var l = po.lines[$(this).data('i')], byRate = v.accepted > 0 ? P.round2(v.accepted * v.rate * (1 - (l.disc_pct || 0) / 100)) : 0;
+                if (v.accepted > 0 && Math.abs(byRate - v.amount) > 0.004) {
+                    $(this).find('.g-amt').val(v.amount).addClass('typed');
+                    $(this).find('.g-mode').val('AMT');
+                }
             });
             recalc();
             $('#btnSave').html('<i class="fa fa-save"></i> Save changes');
@@ -93,7 +116,8 @@
             var done = l.pending <= 0;
             var conv = l.conversion !== 1 ? '<div class="muted">1 ' + P.esc(l.unit) + ' = ' + P.qty(l.conversion) + ' ' + P.esc(l.base_uom) + '</div>' : '';
             return '<tr data-i="' + i + '" class="' + (done ? 'done' : '') + '">' +
-                '<td class="name">' + P.esc(l.item_name) + conv + '<input type="hidden" name="g_po_item[]" value="' + l.po_item_id + '"' + '></td>' +
+                '<td class="name">' + P.esc(l.item_name) + conv + '<div class="hsn-line">' + (l.hsn ? 'HSN ' + P.esc(l.hsn) : 'No HSN') + '</div>' +
+                '<input type="hidden" name="g_po_item[]" value="' + l.po_item_id + '"' + '></td>' +
                 '<td>' + P.esc(l.unit) + '</td>' +
                 '<td class="num">' + P.qty(l.ordered) + '</td>' +
                 '<td class="num">' + (l.received ? P.qty(l.received) : P.dash) + '</td>' +
@@ -104,14 +128,35 @@
                 '<td class="t"><input type="text" class="form-control g-reason" name="g_reason[]" maxlength="300" readonly' + '></td>' +
                 '<td class="t"><input type="text" class="form-control" name="g_batch[]" maxlength="60"' + '></td>' +
                 '<td><input type="date" class="form-control" name="g_expiry[]"' + '></td>' +
-                '<td class="num"><input type="number" class="form-control text-right g-rate" name="g_rate[]" min="0" step="0.01" value="' + l.rate + '" title="Order price: ' + P.money(l.rate) + '"></td>' +
-                '<td class="num g-val">' + P.dash + '</td></tr>';
+                '<td class="num"><input type="number" class="form-control text-right g-rate" name="g_rate[]" min="0" step="0.01" placeholder="Optional" value="' + startRate(l) + '" title="' + (l.rate > 0 ? 'Order price: ' + P.money(l.rate) : (l.last_rate > 0 ? 'Latest price: ' + P.money(l.last_rate) + ' (' + P.esc(l.last_from) + ')' : 'No price yet (optional)')) + '"></td>' +
+                '<td class="num"><input type="hidden" class="g-mode" name="g_mode[]" value="RATE">' +
+                    '<input type="number" class="form-control text-right g-amt" name="g_amount[]" min="0" step="0.01" placeholder="0.00" title="Amount for the accepted quantity. Type it from the bill and the price per unit is worked out."></td>' +
+                '<td class="num"><select class="form-control text-right g-gst" name="g_gst[]"' + (po.registered ? '' : ' title="Vendor has no GSTIN: no GST"') + '>' + gstOptions(startGst(l)) + '</select></td>' +
+                '<td class="t"><input type="text" class="form-control g-remark" name="g_remark[]" maxlength="300" placeholder="Note for this item"></td></tr>';
         }).join(''));
         recalc();
     }
 
+    var RATES = [0, 0.1, 0.25, 1, 1.5, 3, 5, 6, 7.5, 12, 18, 28, 40];
+    /** GST % a line starts with: the order's, else the item's HSN rate; none when the vendor has no GSTIN. */
+    function startGst(l) {
+        if (!po.registered) { return 0; }
+        return l.gst_pct > 0 ? l.gst_pct : (l.item_gst || 0);
+    }
+    function gstOptions(sel) {
+        var list = RATES.indexOf(Number(sel)) === -1 ? RATES.concat([Number(sel)]) : RATES;
+        return list.map(function (r) { return '<option value="' + r + '"' + (r === Number(sel) ? ' selected' : '') + '>' + P.qty(r) + '</option>'; }).join('');
+    }
+    var roundTyped = false;   // round off changed by hand: keep it
+
+    /** Price a line starts with: the order price, else the latest price of the item (old or new module), else blank. */
+    function startRate(l) {
+        if (l.rate > 0) { return l.rate; }
+        return l.last_rate > 0 ? l.last_rate : '';
+    }
+
     function recalc() {
-        var total = 0;
+        var total = 0, taxLines = [];
         $('#grnBody tr').each(function () {
             var $tr = $(this), l = po.lines[$tr.data('i')];
             var recv = Number($tr.find('.g-recv').val()) || 0;
@@ -129,16 +174,59 @@
             // Price on the bill can differ from the order: it changes only this receipt
             var $rate = $tr.find('.g-rate');
             var rate = $rate.val() === '' ? l.rate : (Number($rate.val()) || 0);
-            var changed = Math.abs(rate - l.rate) > 0.004;
+            var changed = l.rate > 0 && Math.abs(rate - l.rate) > 0.004;   // order had no price: nothing to compare
             $rate.toggleClass('changed', changed);
             $tr.find('.price-note').remove();
             if (changed) { $rate.after('<div class="price-note">order: ' + P.money(l.rate) + '</div>'); }
-            var v = acc > 0 ? calcValue(l, acc, rate) : 0;
-            $tr.find('.g-val').html(v ? P.money(v) : P.dash);
+            else if (!(l.rate > 0) && l.last_rate > 0 && Math.abs(rate - l.last_rate) < 0.005) {
+                $rate.after('<div class="price-note" title="' + P.esc(l.last_from) + '">latest price</div>');
+            }
+            var $amt = $tr.find('.g-amt'), v;
+            if ($tr.find('.g-mode').val() === 'AMT' && $amt.val() !== '') {
+                // Amount typed from the bill: the price per unit follows it
+                var amount = Number($amt.val()) || 0;
+                if (acc > 0) { $rate.val(rateFromAmount(l, acc, amount)); }
+                v = acc > 0 ? valueFromAmount(l, amount) : 0;
+                $amt.attr('title', acc > 0 ? 'Price per unit: ' + P.money(rateFromAmount(l, acc, amount)) : 'Enter the accepted quantity first');
+            } else {
+                v = acc > 0 ? calcValue(l, acc, rate) : 0;
+                if (document.activeElement !== $amt[0]) { $amt.val(acc > 0 && v ? v.toFixed(2) : ''); }
+            }
             $tr.toggleClass('has-qty', recv > 0);
             total += v;
+            taxLines.push({ v: v, rate: po.registered ? (Number($tr.find('.g-gst').val()) || 0) : 0 });
         });
-        $('#sTotal').text(P.money(total));
+        total = P.round2(total);
+        var dType = $('#fDiscType').val(), dVal = Number($('#fDiscValue').val()) || 0;
+        var disc = dType === 'PCT' ? P.round2(total * Math.min(dVal, 100) / 100) : P.round2(dVal);
+        var tooMuch = disc > total + 0.004;
+        $('#fDiscValue').toggleClass('is-invalid', tooMuch || (dType === 'PCT' && dVal > 100))
+            .attr('title', tooMuch ? 'Discount is more than the subtotal' : (dType === 'PCT' && dVal > 100 ? 'Cannot be more than 100 %' : ''));
+        $('#sSub').text(P.money(total));
+        $('#sDisc').text(disc > 0 ? '- ' + P.money(Math.min(disc, total)) : '0.00');
+        // GST on each line after its share of the discount (same as the server)
+        var dAmt = Math.min(disc, total), given = 0, lastI = -1, cg = 0, sg = 0, ig = 0, inter = !!po.inter;
+        taxLines.forEach(function (t, i) { if (t.v > 0) { lastI = i; } });
+        taxLines.forEach(function (t, i) {
+            if (!(t.v > 0)) { return; }
+            var share = dAmt > 0 ? (i === lastI ? P.round2(dAmt - given) : P.round2(dAmt * t.v / total)) : 0;
+            given = P.round2(given + share);
+            var net = P.round2(t.v - share);
+            if (inter) { ig = P.round2(ig + P.round2(net * t.rate / 100)); }
+            else { var h = P.round2(net * t.rate / 200); cg = P.round2(cg + h); sg = P.round2(sg + h); }
+        });
+        var taxable = P.round2(total - dAmt), gst = P.round2(cg + sg + ig);
+        if (!roundTyped) { $('#fRound').val((P.round2(Math.round(taxable + gst) - (taxable + gst))).toFixed(2)); }
+        var ro = P.round2(Number($('#fRound').val()) || 0);
+        $('#fRound').toggleClass('is-invalid', Math.abs(ro) > 5).attr('title', Math.abs(ro) > 5 ? 'At most Rs 5 up or down' : '');
+        $('#sTaxable').text(P.money(taxable));
+        $('#sCgst').text(P.money(cg));
+        $('#sSgst').text(P.money(sg));
+        $('#sIgst').text(P.money(ig));
+        $('.r-intra').toggle(!inter);
+        $('.r-inter').toggle(inter);
+        $('.gst-req').toggle(gst > 0);
+        $('#sTotal').text(P.money(P.round2(taxable + gst + ro)));
         // Offer "mark completed" when something will still be short after this delivery
         var short = shortLines();
         $('#completeBox').css('display', short.length ? 'flex' : 'none');
@@ -174,7 +262,22 @@
         if (!$acc.data('touched')) { $acc.val(this.value); }
         recalc();
     });
-    $('#grnBody').on('input', '.g-rate', recalc);
+    $('#grnBody').on('input', '.g-rate', function () {
+        var $tr = $(this).closest('tr');
+        $tr.find('.g-mode').val('RATE');
+        $tr.find('.g-amt').removeClass('typed');
+        recalc();
+    });
+    $('#grnBody').on('input', '.g-amt', function () {
+        var $tr = $(this).closest('tr');
+        $tr.find('.g-mode').val(this.value === '' ? 'RATE' : 'AMT');
+        $(this).toggleClass('typed', this.value !== '');
+        recalc();
+    });
+    $('#grnBody').on('blur', '.g-amt', recalc);
+    $('#fDiscType, #fDiscValue').on('input change', recalc);
+    $('#grnBody').on('change', '.g-gst', recalc);
+    $('#fRound').on('input', function () { roundTyped = this.value !== ''; recalc(); });
     $('#grnBody').on('input', '.g-acc', function () {
         $(this).data('touched', true);
         recalc();
@@ -191,7 +294,9 @@
         recalc();
     });
     $('#btnClear').on('click', function () {
-        $('#grnBody .g-recv, #grnBody .g-acc').val('').data('touched', false);
+        $('#grnBody .g-recv, #grnBody .g-acc, #grnBody .g-amt').val('').data('touched', false);
+        $('#grnBody .g-mode').val('RATE');
+        $('#grnBody .g-amt').removeClass('typed');
         recalc();
     });
 
@@ -209,6 +314,15 @@
             P.error('An accepted quantity is more than what was received. Check the boxes marked in red.');
             return;
         }
+        if ($('#fRound').hasClass('is-invalid')) { P.error('Round off can be at most Rs 5 up or down.'); return; }
+        if ($('.gst-req').first().is(':visible') && (!$('#fInv').val().trim() || !$('#fInvDate').val())) {
+            P.error('GST is charged on this receipt, so please enter the vendor bill number and bill date.');
+            return;
+        }
+        if ($('#fDiscValue').hasClass('is-invalid')) {
+            P.error($('#fDiscValue').attr('title') || 'Check the discount.');
+            return;
+        }
         var lines = 0;
         $('#grnBody .g-recv').each(function () { if (Number(this.value) > 0) { lines++; } });
         if (!lines) {
@@ -218,6 +332,7 @@
         var data = $(this).serialize() + '&action=save&projectid=' + encodeURIComponent($page.data('projectid'));
         var extra = extraLines(), short = shortLines(), complete = $('#fComplete').is(':checked');
         var msg = lines + ' item(s), stored at ' + $('#fLoc option:selected').text() + '. Value Rs ' + $('#sTotal').text() +
+            ($('#sDisc').text() !== '0.00' ? ' (after discount Rs ' + $('#sDisc').text().replace('- ', '') + ')' : '') +
             '. The accepted quantity will be added to stock.';
         if (extra.length) {
             msg += ' More than ordered: ' + extra.map(function (x) { return x.name + ' +' + P.qty(x.extra) + ' ' + x.unit; }).join(', ') + '.';

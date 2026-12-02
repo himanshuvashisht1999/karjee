@@ -16,7 +16,7 @@ require_once dirname(__DIR__) . '/functions/demand_functions.php';
 try {
     switch ($action) {
         case 'list':
-            proc_ok(sg_list($krf, $hrm, proc_post('from'), proc_post('to'), proc_post('late', '30')));
+            proc_ok(sg_list($krf, $hrm, proc_post('from'), proc_post('to'), proc_post('late', '0')));
         case 'give':
             $r = sg_give($krf, $hrm);
             proc_ok($r, "Slip {$r['slips'][0]['issue_no']} saved: seeds for {$r['lines']} sowing(s) issued to {$r['person']} from {$r['slips'][0]['store']}.");
@@ -28,7 +28,7 @@ try {
 }
 
 /** $late: how far back late (not fully given) sowings are shown: number of days, "all" or "0" (none). */
-function sg_list(mysqli $krf, mysqli $hrm, string $from, string $to, string $late = '30'): array
+function sg_list(mysqli $krf, mysqli $hrm, string $from, string $to, string $late = '0'): array
 {
     $from = dem_date($from) ?: date('Y-m-d');
     $to = dem_date($to) ?: date('Y-m-d', strtotime('+7 days'));

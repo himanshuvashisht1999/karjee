@@ -97,6 +97,7 @@ $grnId = (int) ($_GET['grn_id'] ?? 0);
 
     function value(l, q) {
         var gross = P.round2(q * l.rate), taxable = P.round2(gross - P.round2(gross * l.disc_pct / 100));
+        if (l.disc_ratio > 0) { taxable = P.round2(taxable * (1 - l.disc_ratio)); }   // share of the receipt discount
         var gst = grn.tax_type === 'INTER' ? P.round2(taxable * l.gst_pct / 100) : 2 * P.round2(taxable * l.gst_pct / 200);
         return P.round2(taxable + gst);
     }

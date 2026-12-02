@@ -169,6 +169,162 @@ if ($isAjax) {
             'message' => "Fixed {$fixed} row(s)." . (count($skipped) ? " Skipped " . count($skipped) . "." : "")]);
         exit;
     }
+    // Duplicate allocation rows: same order + batch + product + quantity, more than one open row
+    if ($action === 'dup_list' || $action === 'dup_close') {
+        $res = $krfconn->query("
+            SELECT psono, allocate_stockorder_no, stockorder_no, productid, productname, allocate_ordqty, status,
+                   COUNT(*) AS n,
+                   GROUP_CONCAT(id ORDER BY id) AS ids, GROUP_CONCAT(DATE_FORMAT(created_at, '%d-%m-%Y %H:%i') ORDER BY id SEPARATOR ' | ') AS created
+            FROM krf_readystock_allocation
+            WHERE (tedit IS NULL OR tedit = '') AND NULLIF(TRIM(IFNULL(psono, '')), '') IS NOT NULL
+              AND LOWER(IFNULL(status, '')) IN ('allocated', 'readytoload')
+            GROUP BY psono, allocate_stockorder_no, stockorder_no, productid, productname, allocate_ordqty, status
+            HAVING COUNT(*) > 1
+            ORDER BY MAX(id) DESC");
+        $groups = [];
+        while ($res && $g = $res->fetch_assoc()) {
+            $ids = array_map('intval', explode(',', $g['ids']));
+            $groups[] = ['psono' => $g['psono'], 'batch' => $g['allocate_stockorder_no'] ?: $g['stockorder_no'], 'product' => $g['productname'],
+                         'qty' => (int)$g['allocate_ordqty'], 'status' => $g['status'], 'ids' => $ids, 'keep' => max($ids), 'created' => $g['created']];
+        }
+        if ($action === 'dup_list') { echo json_encode(['status' => 'success', 'groups' => $groups]); exit; }
+
+        // dup_close: close the extra copies (keep the newest row of each chosen group), checked again here
+        $want = json_decode($_POST['keep_ids'] ?? '[]', true);
+        $want = is_array($want) ? array_map('intval', $want) : [];
+        $closed = 0; $now = date('d-M-Y H:i');
+        $upd = $krfconn->prepare("UPDATE krf_readystock_allocation SET tedit = '1', status = 'cancel', teditremark = ?, updated_at = NOW(), updated_by = ?
+                                  WHERE id = ? AND (tedit IS NULL OR tedit = '')");
+        foreach ($groups as $g) {
+            if (!in_array($g['keep'], $want, true)) continue;
+            foreach ($g['ids'] as $id) {
+                if ($id === $g['keep']) continue;
+                $rm = "Duplicate of #{$g['keep']} closed (tray fix page) on {$now} by {$loginid}";
+                $upd->bind_param("ssi", $rm, $loginid, $id);
+                $upd->execute();
+                $closed += $upd->affected_rows;
+            }
+        }
+        echo json_encode(['status' => 'success', 'closed' => $closed, 'message' => "Closed {$closed} duplicate row(s). The newest row of each order was kept."]); exit;
+    }
+    // Consumed rows not linked to an order line (same product on 2+ lines with different delivery dates)
+    if ($action === 'link_list') {
+        $rows = [];
+        $res = $krfconn->query("SELECT id, psono, product_id, product_name, stockorderno, allocated_stockorderno, consumed_qty, status, created_at
+            FROM krf_productionorder_consumed
+            WHERE soi_id IS NULL AND IFNULL(tedit, '') = '' AND NULLIF(TRIM(IFNULL(psono, '')), '') IS NOT NULL
+              AND LOWER(IFNULL(status, '')) NOT IN ('dispatched', 'fulldispatch', 'cancelled', 'cancel')
+            ORDER BY psono, product_id, id");
+        while ($res && $r = $res->fetch_assoc()) {
+            $lines = [];
+            $q = $krfconn->query("SELECT id, quantity, deliverydate, stockorder_no, status FROM krf_sales_order_items
+                WHERE psono = '" . $krfconn->real_escape_string($r['psono']) . "' AND product_id = '" . $krfconn->real_escape_string($r['product_id']) . "'
+                  AND IFNULL(tedit, '') = '' ORDER BY deliverydate, id");
+            while ($q && $l = $q->fetch_assoc()) $lines[] = $l;
+            if (empty($lines)) continue;   // no order lines (e.g. internal transfer) — nothing to link to
+            $r['lines'] = $lines;
+            $rows[] = $r;
+        }
+        echo json_encode(['status' => 'success', 'rows' => $rows]); exit;
+    }
+    if ($action === 'link_save') {
+        $pocId = (int)($_POST['poc_id'] ?? 0); $soiId = (int)($_POST['soi_id'] ?? 0);
+        // the line must belong to the same order + product as the consumed row
+        $ok = $krfconn->query("SELECT poc.id FROM krf_productionorder_consumed poc JOIN krf_sales_order_items soi
+              ON soi.id = {$soiId} AND soi.psono = poc.psono AND soi.product_id = poc.product_id
+            WHERE poc.id = {$pocId} AND poc.soi_id IS NULL AND IFNULL(poc.tedit, '') = ''");
+        if (!$ok || $ok->num_rows !== 1) { echo json_encode(['status' => 'error', 'message' => 'This line does not belong to the same order and product, or the row is already linked.']); exit; }
+        $krfconn->query("UPDATE krf_productionorder_consumed SET soi_id = {$soiId} WHERE id = {$pocId} AND soi_id IS NULL");
+        echo json_encode(['status' => 'success', 'message' => "Row #{$pocId} linked to order line #{$soiId}."]); exit;
+    }
+    // Allocation rows left open after re-allocation: an open allocation (allocated / readytoload) of an order
+    // whose batch is in NO open consumed row of that order any more (old code did not close rows of a batch of
+    // another variety, e.g. UNNATI batch on a VNR 446 line). Closed only when no tray of it is loaded.
+    if ($action === 'open_list' || $action === 'open_close') {
+        $res = $krfconn->query("
+            SELECT r.id, r.psono, COALESCE(NULLIF(TRIM(r.allocate_stockorder_no), ''), TRIM(r.stockorder_no)) AS batch,
+                   r.productid, r.productname, r.allocate_ordqty, r.status, r.created_at
+            FROM krf_readystock_allocation r
+            WHERE (r.tedit IS NULL OR r.tedit = '') AND NULLIF(TRIM(IFNULL(r.psono, '')), '') IS NOT NULL
+              AND LOWER(IFNULL(r.status, '')) IN ('allocated', 'readytoload')
+              AND NOT EXISTS (SELECT 1 FROM krf_productionorder_consumed p
+                    WHERE p.psono = r.psono AND IFNULL(p.tedit, '') = '' AND LOWER(IFNULL(p.status, '')) NOT IN ('cancel', 'cancelled')
+                      AND COALESCE(NULLIF(TRIM(p.allocated_stockorderno), ''), TRIM(p.stockorderno)) = COALESCE(NULLIF(TRIM(r.allocate_stockorder_no), ''), TRIM(r.stockorder_no)))
+            ORDER BY r.id DESC");
+        $list = [];
+        while ($res && $r = $res->fetch_assoc()) {
+            $ep = $krfconn->real_escape_string($r['psono']); $eb = $krfconn->real_escape_string($r['batch']);
+            $q = $krfconn->query("SELECT COUNT(*) n FROM krf_polyhouse_plant_details WHERE dispd_agst_psono = '{$ep}' AND stockorder_no = '{$eb}'
+                                  AND LOWER(TRIM(IFNULL(status, ''))) IN ('loaded', 'readytodispatch', 'ready to dispatch')");
+            $loaded = $q ? (int)($q->fetch_assoc()['n'] ?? 0) : 0;
+            $q = $krfconn->query("SELECT GROUP_CONCAT(CONCAT(product_name, ' (', status, ')') SEPARATOR ', ') l FROM krf_sales_order_items WHERE psono = '{$ep}' AND IFNULL(tedit, '') = ''");
+            $lines = $q ? (string)($q->fetch_assoc()['l'] ?? '') : '';
+            $list[] = ['id' => (int)$r['id'], 'psono' => $r['psono'], 'batch' => $r['batch'], 'product' => $r['productname'],
+                       'qty' => (int)$r['allocate_ordqty'], 'status' => $r['status'], 'created' => $r['created_at'],
+                       'order_lines' => $lines, 'loaded' => $loaded, 'can_close' => $loaded === 0];
+        }
+        if ($action === 'open_list') { echo json_encode(['status' => 'success', 'rows' => $list]); exit; }
+
+        $want = json_decode($_POST['ids'] ?? '[]', true);
+        $want = is_array($want) ? array_map('intval', $want) : [];
+        $closed = 0; $now = date('d-M-Y H:i');
+        $upd = $krfconn->prepare("UPDATE krf_readystock_allocation SET tedit = '1', status = 'cancel', teditremark = ?, updated_at = NOW(), updated_by = ?
+                                  WHERE id = ? AND (tedit IS NULL OR tedit = '')");
+        foreach ($list as $r) {   // checked again here: only rows still in the list and with nothing loaded
+            if (!$r['can_close'] || !in_array($r['id'], $want, true)) continue;
+            $rm = "Left open after re-allocation (batch {$r['batch']} not in any open consumed row), closed (tray fix page) on {$now} by {$loginid}";
+            $upd->bind_param("ssi", $rm, $loginid, $r['id']);
+            $upd->execute();
+            $closed += $upd->affected_rows;
+        }
+        echo json_encode(['status' => 'success', 'message' => "Closed {$closed} row(s)."]); exit;
+    }
+
+    // Invoice line product not the same as the allocated batch's product (invoice made before a batch of another
+    // variety was allocated; re-allocation used to change only the batch no). Invoice gets the batch's product.
+    // Quantity, rate and amounts are not changed.
+    if ($action === 'inv_list' || $action === 'inv_fix') {
+        $res = $krfconn->query("SELECT id, psono, invoiceno, stockorder_no, productid, productname, quantity, status FROM sales_invoice_items
+            WHERE (tedit IS NULL OR tedit = '') AND LOWER(IFNULL(status, '')) NOT IN ('dispatched', 'cancelled', 'cancel')
+              AND IFNULL(is_box_packing, 0) = 0 AND NULLIF(TRIM(IFNULL(stockorder_no, '')), '') IS NOT NULL
+              AND NULLIF(TRIM(IFNULL(psono, '')), '') IS NOT NULL
+            ORDER BY id DESC");
+        $list = [];
+        while ($res && $s = $res->fetch_assoc()) {
+            $batches = array_values(array_filter(array_map('trim', explode(',', $s['stockorder_no']))));
+            if (empty($batches)) continue;
+            $inB = implode(',', array_map(function ($b) use ($krfconn) { return "'" . $krfconn->real_escape_string($b) . "'"; }, $batches));
+            $ep = $krfconn->real_escape_string($s['psono']);
+            $q = $krfconn->query("SELECT DISTINCT TRIM(productid) pid, TRIM(productname) pname FROM krf_readystock_allocation
+                WHERE psono = '{$ep}' AND COALESCE(NULLIF(TRIM(allocate_stockorder_no), ''), TRIM(stockorder_no)) IN ({$inB})
+                  AND (tedit IS NULL OR tedit = '') AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'cancelled')
+                  AND NULLIF(TRIM(IFNULL(productid, '')), '') IS NOT NULL");
+            $bp = [];
+            while ($q && $r = $q->fetch_assoc()) $bp[$r['pid']] = $r['pname'];
+            if (count($bp) !== 1) continue;   // no allocation, or batches of 2+ products: left alone
+            $pid = (string)key($bp); $pname = (string)current($bp);
+            if ($pid === trim((string)$s['productid'])) continue;
+            $list[] = ['id' => (int)$s['id'], 'psono' => $s['psono'], 'invoiceno' => $s['invoiceno'], 'batch' => $s['stockorder_no'],
+                       'qty' => (int)$s['quantity'], 'status' => $s['status'], 'inv_pid' => $s['productid'], 'inv_product' => $s['productname'],
+                       'alloc_pid' => $pid, 'alloc_product' => $pname];
+        }
+        if ($action === 'inv_list') { echo json_encode(['status' => 'success', 'rows' => $list]); exit; }
+
+        $want = json_decode($_POST['ids'] ?? '[]', true);
+        $want = is_array($want) ? array_map('intval', $want) : [];
+        $fixed = 0; $now = date('d-M-Y H:i');
+        $upd = $krfconn->prepare("UPDATE sales_invoice_items SET productid = ?, productname = ?,
+                remarks = CONCAT_WS('\n', NULLIF(TRIM(remarks), ''), ?), updated_at = NOW()
+            WHERE id = ? AND productid = ? AND (tedit IS NULL OR tedit = '') AND LOWER(IFNULL(status, '')) NOT IN ('dispatched', 'cancelled', 'cancel')");
+        foreach ($list as $r) {
+            if (!in_array($r['id'], $want, true)) continue;
+            $note = "Product changed {$r['inv_product']} -> {$r['alloc_product']} (allocated batch {$r['batch']}) (tray fix page) on {$now} by {$loginid}";
+            $upd->bind_param("sssis", $r['alloc_pid'], $r['alloc_product'], $note, $r['id'], $r['inv_pid']);
+            $upd->execute();
+            $fixed += $upd->affected_rows;
+        }
+        echo json_encode(['status' => 'success', 'message' => "Fixed {$fixed} invoice line(s)."]); exit;
+    }
     echo json_encode(['status' => 'error', 'message' => 'Unknown action.']); exit;
 }
 ?>
@@ -215,6 +371,53 @@ if ($isAjax) {
         <th>Beds: saved → correct</th><th class="text-end">Saved</th><th class="text-end">Correct</th><th class="text-end">Loaded</th><th>Status</th><th></th>
       </tr></thead>
       <tbody id="tb"><tr><td colspan="12" class="text-center py-4 text-muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="d-flex align-items-center gap-2 mt-4 mb-2">
+    <h2 class="h6 fw-bold mb-0"><i class="fa fa-link me-1"></i> Allocations not linked to an order line</h2>
+    <span class="small text-muted">Same product on 2+ lines of one order (different delivery dates). Pick the line each allocation belongs to.</span>
+  </div>
+  <div class="table-responsive bg-white border rounded">
+    <table class="table table-sm table-hover mb-0">
+      <thead class="table-light"><tr><th>Row</th><th>Order</th><th>Product</th><th>Batch</th><th class="text-end">Plants</th><th>Status</th><th>Order line (delivery date · qty · batch)</th><th></th></tr></thead>
+      <tbody id="tbLink"><tr><td colspan="8" class="text-center py-3 text-muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="d-flex align-items-center gap-2 mt-4 mb-2">
+    <h2 class="h6 fw-bold mb-0"><i class="fa fa-clone me-1"></i> Duplicate allocations</h2>
+    <span class="small text-muted">Same order, batch, product and quantity saved more than once (open rows). The newest row is kept; extra copies are closed, not deleted.</span>
+    <button class="btn btn-sm btn-warning fw-bold ms-auto" id="btnDupAll"><i class="fa fa-check-double"></i> Close All Extra Copies</button>
+  </div>
+  <div class="table-responsive bg-white border rounded">
+    <table class="table table-sm table-hover mb-0">
+      <thead class="table-light"><tr><th>Order</th><th>Batch</th><th>Product</th><th class="text-end">Plants</th><th>Status</th><th>Rows (oldest → newest)</th><th>Saved at</th><th></th></tr></thead>
+      <tbody id="tbDup"><tr><td colspan="8" class="text-center py-3 text-muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="d-flex align-items-center gap-2 mt-4 mb-2">
+    <h2 class="h6 fw-bold mb-0"><i class="fa fa-door-open me-1"></i> Allocations left open after re-allocation</h2>
+    <span class="small text-muted">Open allocation whose batch is no longer allocated to the order (old rows of a batch of another variety were not closed on re-allocation). Closed, not deleted.</span>
+    <button class="btn btn-sm btn-warning fw-bold ms-auto" id="btnOpenAll"><i class="fa fa-check-double"></i> Close All</button>
+  </div>
+  <div class="table-responsive bg-white border rounded">
+    <table class="table table-sm table-hover mb-0">
+      <thead class="table-light"><tr><th>ID</th><th>Order</th><th>Batch</th><th>Product (batch)</th><th class="text-end">Plants</th><th>Status</th><th>Order lines now</th><th>Saved at</th><th></th></tr></thead>
+      <tbody id="tbOpen"><tr><td colspan="9" class="text-center py-3 text-muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="d-flex align-items-center gap-2 mt-4 mb-2">
+    <h2 class="h6 fw-bold mb-0"><i class="fa fa-file-invoice me-1"></i> Invoice product not same as allocation</h2>
+    <span class="small text-muted">Invoice line shows the order's product, but a batch of another variety is allocated. Invoice gets the batch's product. Quantity, rate and amount are not changed.</span>
+    <button class="btn btn-sm btn-warning fw-bold ms-auto" id="btnInvAll"><i class="fa fa-check-double"></i> Fix All</button>
+  </div>
+  <div class="table-responsive bg-white border rounded">
+    <table class="table table-sm table-hover mb-0">
+      <thead class="table-light"><tr><th>Line</th><th>Order</th><th>Invoice</th><th>Batch</th><th class="text-end">Plants</th><th>Status</th><th>Invoice product → Allocation product</th><th></th></tr></thead>
+      <tbody id="tbInv"><tr><td colspan="8" class="text-center py-3 text-muted">Loading…</td></tr></tbody>
     </table>
   </div>
 </div>
@@ -281,7 +484,107 @@ function fix(ids, label) {
 
 $(document).on("click", ".btn-fix", function () { let id = parseInt($(this).data("id")); fix([id], `Fix row #${id}?`); });
 $("#btnFixAll").on("click", () => { let ids = shown().filter(r => r.can_fix).map(r => r.id); if (ids.length) fix(ids, `Fix ${ids.length} row(s)?`); });
-$("#btnReload").on("click", load);
+let dups = [];
+function loadDup() {
+  $.getJSON("allocation_tray_fix.php", { action: "dup_list" }, res => {
+    dups = (res && res.groups) || [];
+    $("#btnDupAll").prop("disabled", !dups.length).html(`<i class="fa fa-check-double"></i> Close All Extra Copies (${dups.length})`);
+    if (!dups.length) { $("#tbDup").html('<tr><td colspan="8" class="text-center py-3 good"><i class="fa fa-circle-check"></i> No duplicate allocations.</td></tr>'); return; }
+    $("#tbDup").html(dups.map(g => `<tr>
+      <td class="fw-bold">${esc(g.psono)}</td><td class="font-monospace">${esc(g.batch)}</td><td>${esc(g.product)}</td>
+      <td class="text-end">${Number(g.qty).toLocaleString()}</td><td>${esc(g.status)}</td>
+      <td>${g.ids.map(id => id === g.keep ? `<b class="good">#${id} keep</b>` : `<span class="bad">#${id}</span>`).join(', ')}</td>
+      <td class="small text-muted">${esc(g.created)}</td>
+      <td><button class="btn btn-sm btn-success py-0 btn-dup" data-keep="${g.keep}"><i class="fa fa-check"></i> Close extra</button></td>
+    </tr>`).join(''));
+  });
+}
+function closeDup(keeps, label) {
+  Swal.fire({ title: label, html: 'Extra copies will be closed (tedit = 1, status cancel). The newest row of each order is kept. Nothing is deleted.',
+    icon: 'question', showCancelButton: true, confirmButtonText: 'Yes, close', confirmButtonColor: '#15803d',
+    showLoaderOnConfirm: true, allowOutsideClick: () => !Swal.isLoading(),
+    preConfirm: () => $.post("allocation_tray_fix.php", { action: "dup_close", keep_ids: JSON.stringify(keeps) }, null, "json")
+      .then(r => { if (!r || r.status !== "success") { Swal.showValidationMessage(r && r.message || 'Could not close'); return false; } return r; })
+      .catch(() => { Swal.showValidationMessage('Server error'); return false; })
+  }).then(r => { if (!r.isConfirmed || !r.value) return; Swal.fire({ icon: 'success', title: r.value.message }); loadDup(); load(); });
+}
+$(document).on("click", ".btn-dup", function () { closeDup([parseInt($(this).data("keep"))], "Close extra copies of this allocation?"); });
+$("#btnDupAll").on("click", () => { if (dups.length) closeDup(dups.map(g => g.keep), `Close extra copies in ${dups.length} order(s)?`); });
+$("#btnReload").on("click", () => { load(); loadDup(); loadLink(); loadOpen(); loadInv(); });
+
+// shared confirm + post for the two old-data sections
+function postFix(action, ids, title, html, after) {
+  Swal.fire({ title, html, icon: 'question', showCancelButton: true, confirmButtonText: 'Yes', confirmButtonColor: '#15803d',
+    showLoaderOnConfirm: true, allowOutsideClick: () => !Swal.isLoading(),
+    preConfirm: () => $.post("allocation_tray_fix.php", { action, ids: JSON.stringify(ids) }, null, "json")
+      .then(r => { if (!r || r.status !== "success") { Swal.showValidationMessage(r && r.message || 'Could not save'); return false; } return r; })
+      .catch(() => { Swal.showValidationMessage('Server error'); return false; })
+  }).then(r => { if (!r.isConfirmed || !r.value) return; Swal.fire({ icon: 'success', title: r.value.message }); after(); });
+}
+
+let openRows = [];
+function loadOpen() {
+  $.getJSON("allocation_tray_fix.php", { action: "open_list" }, res => {
+    openRows = (res && res.rows) || [];
+    let ok = openRows.filter(r => r.can_close);
+    $("#btnOpenAll").prop("disabled", !ok.length).html(`<i class="fa fa-check-double"></i> Close All (${ok.length})`);
+    if (!openRows.length) { $("#tbOpen").html('<tr><td colspan="9" class="text-center py-3 good"><i class="fa fa-circle-check"></i> No allocations left open.</td></tr>'); return; }
+    $("#tbOpen").html(openRows.map(r => `<tr>
+      <td class="text-muted">#${r.id}</td><td class="fw-bold">${esc(r.psono)}</td><td class="font-monospace">${esc(r.batch)}</td>
+      <td>${esc(r.product)}</td><td class="text-end">${Number(r.qty).toLocaleString()}</td><td>${esc(r.status)}</td>
+      <td class="small">${esc(r.order_lines || '-')}</td><td class="small text-muted">${esc(r.created)}</td>
+      <td>${r.can_close ? `<button class="btn btn-sm btn-success py-0 btn-open" data-id="${r.id}"><i class="fa fa-check"></i> Close</button>`
+                        : `<span class="text-danger small">${r.loaded} tray(s) loaded, check</span>`}</td>
+    </tr>`).join(''));
+  });
+}
+const closeOpen = (ids, t) => postFix("open_close", ids, t, 'These allocation rows will be closed (tedit = 1, status cancel). Nothing is deleted.', () => { loadOpen(); load(); loadDup(); });
+$(document).on("click", ".btn-open", function () { let id = parseInt($(this).data("id")); closeOpen([id], `Close row #${id}?`); });
+$("#btnOpenAll").on("click", () => { let ids = openRows.filter(r => r.can_close).map(r => r.id); if (ids.length) closeOpen(ids, `Close ${ids.length} row(s)?`); });
+
+let invRows = [];
+function loadInv() {
+  $.getJSON("allocation_tray_fix.php", { action: "inv_list" }, res => {
+    invRows = (res && res.rows) || [];
+    $("#btnInvAll").prop("disabled", !invRows.length).html(`<i class="fa fa-check-double"></i> Fix All (${invRows.length})`);
+    if (!invRows.length) { $("#tbInv").html('<tr><td colspan="8" class="text-center py-3 good"><i class="fa fa-circle-check"></i> All invoice products match the allocation.</td></tr>'); return; }
+    $("#tbInv").html(invRows.map(r => `<tr>
+      <td class="text-muted">#${r.id}</td><td class="fw-bold">${esc(r.psono)}</td><td>${esc(r.invoiceno)}</td><td class="font-monospace">${esc(r.batch)}</td>
+      <td class="text-end">${Number(r.qty).toLocaleString()}</td><td>${esc(r.status)}</td>
+      <td><span class="bad">${esc(r.inv_product)}</span> → <span class="good">${esc(r.alloc_product)}</span></td>
+      <td><button class="btn btn-sm btn-success py-0 btn-inv" data-id="${r.id}"><i class="fa fa-check"></i> Fix</button></td>
+    </tr>`).join(''));
+  });
+}
+const fixInv = (ids, t) => postFix("inv_fix", ids, t, "Invoice line product will be set to the allocated batch's product. Quantity, rate and amount stay the same.", loadInv);
+$(document).on("click", ".btn-inv", function () { let id = parseInt($(this).data("id")); fixInv([id], `Fix invoice line #${id}?`); });
+$("#btnInvAll").on("click", () => { if (invRows.length) fixInv(invRows.map(r => r.id), `Fix ${invRows.length} invoice line(s)?`); });
+loadOpen();
+loadInv();
+loadDup();
+function loadLink() {
+  $.getJSON("allocation_tray_fix.php", { action: "link_list" }, res => {
+    let rows = (res && res.rows) || [];
+    if (!rows.length) { $("#tbLink").html('<tr><td colspan="8" class="text-center py-3 good"><i class="fa fa-circle-check"></i> All open allocations are linked.</td></tr>'); return; }
+    $("#tbLink").html(rows.map(r => `<tr>
+      <td class="text-muted">#${r.id}</td><td class="fw-bold">${esc(r.psono)}</td><td>${esc(r.product_name)}</td>
+      <td class="font-monospace">${esc(r.allocated_stockorderno || r.stockorderno)}</td>
+      <td class="text-end">${Number(r.consumed_qty).toLocaleString()}</td><td>${esc(r.status)}</td>
+      <td><select class="form-select form-select-sm link-sel" data-poc="${r.id}"><option value="">— pick line —</option>${(r.lines || []).map(l =>
+        `<option value="${l.id}">#${l.id} · ${esc(l.deliverydate || '-')} · ${Number(l.quantity).toLocaleString()} · ${esc(l.stockorder_no || '-')}</option>`).join('')}</select></td>
+      <td><button class="btn btn-sm btn-success py-0 btn-link-save" data-poc="${r.id}"><i class="fa fa-link"></i> Link</button></td>
+    </tr>`).join(''));
+  });
+}
+$(document).on("click", ".btn-link-save", function () {
+  let poc = $(this).data("poc"), soi = $(`.link-sel[data-poc="${poc}"]`).val();
+  if (!soi) { Swal.fire('Pick a line', 'Choose the order line first.', 'info'); return; }
+  $.post("allocation_tray_fix.php", { action: "link_save", poc_id: poc, soi_id: soi }, null, "json").done(r => {
+    if (!r || r.status !== 'success') { Swal.fire('Not linked', (r && r.message) || 'Error', 'error'); return; }
+    Swal.fire({ icon: 'success', title: r.message, timer: 1500, showConfirmButton: false }); loadLink();
+  });
+});
+loadLink();
 $("#q").on("input", render);
 load();
 </script>

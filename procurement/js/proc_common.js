@@ -472,5 +472,84 @@
         applySort(table);
     });
 
+    /* ---------- number boxes: digits only ----------
+     * Every <input type="number"> in the module takes only digits: no minus, no "+", no "e", no letters.
+     * A decimal point is allowed only when the box takes decimals (step "any" or a step like 0.01); boxes
+     * with no step (credit days, decimal places) take whole numbers only. Decimals are cut to the step
+     * (0.01 -> 2 places, "any" -> 3 places, like the stock tables). Pasted text is cleaned, a value above
+     * "max" is brought down to max, and the mouse wheel no longer changes a focused box by accident.
+     * Works for boxes added later (table rows, pop-ups) because the handlers sit on the document. */
+    function numInfo(el) {
+        var step = (el.getAttribute('step') || '').toLowerCase();
+        var places = 0;
+        if (step === 'any') { places = 3; }
+        else if (step && Number(step) > 0 && Math.floor(Number(step)) !== Number(step)) {
+            places = Math.min(4, (String(step).split('.')[1] || '').length);
+        }
+        var min = el.getAttribute('min');
+        if (min && /\./.test(min)) { places = Math.max(places, (min.split('.')[1] || '').length); }
+        var max = el.getAttribute('max');
+        return { places: places, max: max !== null && max !== '' && !isNaN(Number(max)) ? Number(max) : null };
+    }
+
+    /** Keep digits and (when allowed) one decimal point with at most `places` decimals. */
+    function cleanNum(text, info) {
+        var t = String(text == null ? '' : text).replace(/,/g, '').replace(info.places ? /[^0-9.]/g : /[^0-9]/g, '');
+        if (info.places) {
+            var i = t.indexOf('.');
+            if (i >= 0) { t = t.slice(0, i + 1) + t.slice(i + 1).replace(/\./g, '').slice(0, info.places); }
+        }
+        if (info.max !== null && t !== '' && t !== '.' && Number(t) > info.max) { t = String(info.max); }
+        return t;
+    }
+    Proc.cleanNum = function (el) { return cleanNum(el.value, numInfo(el)); };
+
+    $(document).on('keydown', 'input[type=number]', function (e) {
+        if (e.ctrlKey || e.metaKey || e.altKey) { return; }   // copy, paste, select all ...
+        var k = e.key;
+        if (!k || k.length !== 1) { return; }                 // arrows, Tab, Backspace, Delete, Enter ...
+        if (/[0-9]/.test(k)) { return; }
+        if ((k === '.' ) && numInfo(this).places > 0) { return; }
+        e.preventDefault();                                   // minus, plus, e, letters, comma, spaces ...
+    });
+
+    // Text put in all at once (drag and drop, some phone keyboards, autofill): clean it instead of losing it.
+    $(document).on('beforeinput', 'input[type=number]', function (e) {
+        var ev = e.originalEvent || e, data = ev.data;
+        if (!data || data.length < 2 || !/^insert/.test(ev.inputType || '')) { return; }
+        var info = numInfo(this);
+        if (cleanNum(data, info) === data) { return; }
+        e.preventDefault();
+        var t = cleanNum(String(this.value || '') + data, info);
+        this.value = t === '.' ? '' : t;
+        $(this).trigger('input').trigger('change');
+    });
+
+    $(document).on('paste', 'input[type=number]', function (e) {
+        var cd = (e.originalEvent || e).clipboardData;
+        if (!cd) { return; }
+        e.preventDefault();
+        var t = cleanNum(cd.getData('text'), numInfo(this));
+        if (t === '.') { t = ''; }
+        this.value = t;
+        $(this).trigger('input').trigger('change');
+    });
+
+    $(document).on('input', 'input[type=number]', function () {
+        // The browser gives '' for text it cannot read as a number (for example "1-2"): empty the box then.
+        if (this.validity && this.validity.badInput) { this.value = ''; return; }
+        var v = this.value;
+        if (v === '') { return; }
+        var info = numInfo(this), n = Number(v);
+        if (n < 0) { this.value = String(Math.abs(n)); v = this.value; n = Number(v); }   // e.g. arrow keys past 0 on an old browser
+        if (info.max !== null && n > info.max) { this.value = String(info.max); return; }
+        if (info.places === 0 && /\./.test(v)) { this.value = String(Math.floor(n)); return; }
+        var dot = v.indexOf('.');
+        if (dot >= 0 && v.length - dot - 1 > info.places) { this.value = v.slice(0, dot + 1 + info.places); }
+    });
+
+    // Scrolling the page with the mouse over a focused number box must not change its value.
+    $(document).on('wheel', 'input[type=number]', function () { if (document.activeElement === this) { this.blur(); } });
+
     window.Proc = Proc;
 })(jQuery, window);

@@ -1,9 +1,8 @@
-/* Missing Sticker Reprint: reprint printed-but-unscanned tray codes of one production order. */
+/* Missing Sticker Reprint: reprint the codes of sowing trays that never reached the polyhouse (one production order). */
 (function ($) {
     'use strict';
 
     var AJAX = 'ajax/sticker_reprint_ajax.php';
-    var STAGE = { germ: 'Not sent from sowing', bed: 'Bed not verified' };
     var data = null;            // last detail response
     var lotByKey = {};
     var picked = {};            // barcode => true
@@ -41,17 +40,67 @@
     }
 
     /* ---------- Orders list ---------- */
+    var orders = [];
+
     function loadOrders() {
+        $('#srOrdersInfo').text('Loading...');
         post({ action: 'orders' }).then(function (r) {
-            var opts = r.orders.map(function (o) {
-                var t = [];
-                if (o.germ) t.push(o.germ + ' not sent from sowing');
-                if (o.bed) t.push(o.bed + ' bed not verified');
-                return '<option value="' + esc(o.so) + '">' + esc(t.join(', ')) + '</option>';
+            orders = r.orders;
+            var opts = orders.map(function (o) {
+                return '<option value="' + esc(o.so) + '">' + esc(fmt(o.missing) + ' of ' + fmt(o.sowing) + ' trays not in polyhouse') + '</option>';
             });
             $('#srOrderList').html(opts.join(''));
-            $('#srOrdersInfo').html('<b>' + fmt(r.orders.length) + '</b> production orders have printed codes that are not scanned yet. Pick one from the list or scan a tray code.');
-        }, function (e) { $('#srOrdersInfo').text(e.message); });
+            renderOrders();
+        }, function (e) {
+            $('#srOrdersInfo').text(e.message);
+            $('#srOrders').html('<tr><td colspan="8" class="proc-empty">' + esc(e.message) + '</td></tr>');
+        });
+    }
+
+    function sowDate(o) {
+        if (!o.sow_from) return '';
+        return o.sow_from === o.sow_to ? fmtDate(o.sow_from) : fmtDate(o.sow_from) + ' - ' + fmtDate(o.sow_to);
+    }
+
+    function renderOrders() {
+        var find = $.trim($('#srFind').val()).toUpperCase();
+        var from = $('#srFFrom').val();
+        var to = $('#srFTo').val();
+        var list = orders.filter(function (o) {
+            if (find && (o.so + ' ' + (o.seed || '')).toUpperCase().indexOf(find) < 0) return false;
+            if (from && (!o.sow_to || o.sow_to.slice(0, 10) < from)) return false;
+            if (to && (!o.sow_from || o.sow_from.slice(0, 10) > to)) return false;
+            return true;
+        });
+        var miss = 0;
+        list.forEach(function (o) { miss += o.missing; });
+        $('#srOrdersInfo').html('<b>' + fmt(list.length) + '</b> of ' + fmt(orders.length) +
+            ' production orders &middot; <b>' + fmt(miss) + '</b> tray' + (miss === 1 ? '' : 's') + ' not in polyhouse' +
+            '. Click an order to see its trays.');
+        if (!list.length) {
+            $('#srOrders').html('<tr><td colspan="8" class="proc-empty">' + (orders.length ? 'No order matches the filter.' : 'Every sown tray is in the polyhouse. Nothing to reprint.') + '</td></tr>');
+            return;
+        }
+        $('#srOrders').html(list.map(function (o, i) {
+            return '<tr>' +
+                '<td class="sr-no">' + (i + 1) + '</td>' +
+                '<td><span class="sr-order-link srOpen" data-so="' + esc(o.so) + '">' + esc(o.so) + '</span></td>' +
+                '<td>' + esc(o.seed || '') + '</td>' +
+                '<td>' + esc(sowDate(o)) + '</td>' +
+                '<td class="text-end">' + fmt(o.sowing) + '</td>' +
+                '<td class="text-end">' + fmt(o.in_poly) + '</td>' +
+                '<td class="text-end sr-miss-n">' + fmt(o.missing) + '</td>' +
+                '<td><button type="button" class="btn btn-success btn-sm srOpen" data-so="' + esc(o.so) + '">Open</button></td>' +
+                '</tr>';
+        }).join(''));
+    }
+
+    function backToList() {
+        data = null;
+        picked = {};
+        $('#srResult').hide();
+        $('#srQuery').val('');
+        $('#srOrdersBox').show();
     }
 
     /* ---------- One order ---------- */
@@ -67,23 +116,30 @@
             $('#srQuery').val(r.so);
             $('#srCodeFilter').val('');
             renderAll();
+            $('#srOrdersBox').hide();
             $('#srResult').show();
             if (r.searched_code) {
                 var hit = r.codes.filter(function (c) { return c.barcode === r.searched_code; })[0];
-                var inf = r.searched_info || {};
-                var at = inf.where ? ' It is in <b>' + esc(inf.where) + '</b>' +
-                    (inf.verified_at ? ', verified on <b>' + esc(fmtDateTime(inf.verified_at)) + '</b>' + (inf.verified_by ? ' by ' + esc(inf.verified_by) : '') : '') + '.' : '';
-                var msg = hit
-                    ? 'Code <b>' + esc(r.searched_code) + '</b> of <b>' + esc(r.so) + '</b> is <b>not scanned yet</b> (' + STAGE[hit.stage] + ').'
-                    : 'Code <b>' + esc(r.searched_code) + '</b> is <b>already scanned</b>.' + at +
-                      '<br>A second tray with this sticker has a <b>double sticker</b>: keep it aside, remove the sticker and give it one of the codes below.';
-                if (hit && $('#srStage').val() && $('#srStage').val() !== hit.stage) { $('#srStage').val(hit.stage); renderCodes(); }
+                var inf = r.searched_info;
+                var msg;
+                if (hit) {
+                    msg = 'Code <b>' + esc(r.searched_code) + '</b> of <b>' + esc(r.so) + '</b> is <b>not in the polyhouse</b> (sowing status: ' + esc(hit.status) + ').';
+                } else if (inf) {
+                    msg = 'Code <b>' + esc(r.searched_code) + '</b> is <b>already in the polyhouse</b>' + (inf.where ? ' at <b>' + esc(inf.where) + '</b>' : '') + ' (' + esc(inf.status) + ').' +
+                        (r.codes.length ? '<br>A second tray with this sticker has a <b>double sticker</b>: keep it aside, remove the sticker and give it one of the codes below.' : '');
+                } else {
+                    msg = 'Code <b>' + esc(r.searched_code) + '</b> of <b>' + esc(r.so) + '</b> is not in the polyhouse yet, but this order has no tray in the polyhouse at all.';
+                }
                 if (window.Swal) Swal.fire({ icon: 'info', title: r.so, html: msg });
             }
         }, function (e) { warn(esc(e.message)); }).always(function () { $('#srShow').prop('disabled', false); });
     }
 
     function renderAll() {
+        $('#srCounts').html(
+            '<span>Sown trays: <b>' + fmt(data.sowing_trays) + '</b></span>' +
+            '<span>In polyhouse: <b>' + fmt(data.in_poly) + '</b></span>' +
+            '<span class="sr-miss">Not in polyhouse: <b>' + fmt(data.codes.length) + '</b></span>');
         if (!data.log_ready) {
             $('#srPrintNote').html('<span class="text-danger">Print log table is missing. Run sql/01_create_reprint_log.sql first.</span>');
         }
@@ -92,9 +148,8 @@
 
     function renderCodes() {
         var find = $.trim($('#srCodeFilter').val()).toUpperCase();
-        var stage = $('#srStage').val();
-        var inStage = data.codes.filter(function (c) { return !stage || c.stage === stage; });
-        shown = inStage.filter(function (c) {
+        var all = data.codes;
+        shown = all.filter(function (c) {
             return !find || c.barcode.toUpperCase().indexOf(find) >= 0;
         });
         // a code hidden by the filter must not stay selected (it would print without being seen)
@@ -102,16 +157,10 @@
         shown.forEach(function (c) { vis[c.barcode] = true; });
         Object.keys(picked).forEach(function (bc) { if (!vis[bc]) delete picked[bc]; });
 
-        var counts = { germ: 0, bed: 0 };
-        data.codes.forEach(function (c) { counts[c.stage]++; });
-        $('#srStage option[value="germ"]').text('Not sent from sowing (' + counts.germ + ')');
-        $('#srStage option[value="bed"]').text('Bed not verified (' + counts.bed + ')');
-        $('#srStage option[value=""]').text('Both (' + data.codes.length + ')');
-
-        if (!inStage.length) {
-            $('#srCodes').html('<tr><td colspan="7" class="proc-empty">' + (data.codes.length
-                ? 'No codes of ' + esc(data.so) + ' are waiting at "' + STAGE[stage] + '". Change "Waiting at" to see the others.'
-                : 'All printed codes of ' + esc(data.so) + ' are scanned. Nothing to reprint.') + '</td></tr>');
+        if (!all.length) {
+            $('#srCodes').html('<tr><td colspan="7" class="proc-empty">' + (data.has_poly
+                ? 'Every sown tray of ' + esc(data.so) + ' is in the polyhouse. Nothing to reprint.'
+                : 'No tray of ' + esc(data.so) + ' is in the polyhouse yet, so nothing can be missing there.') + '</td></tr>');
         } else if (!shown.length) {
             $('#srCodes').html('<tr><td colspan="7" class="proc-empty">No code matches "' + esc(find) + '".</td></tr>');
         } else {
@@ -125,15 +174,14 @@
                     '<td class="sr-no">' + (i + 1) + '</td>' +
                     '<td class="name font-monospace">' + esc(c.barcode) + '</td>' +
                     '<td>' + esc(l.batch || '') + '</td>' +
-                    '<td><span class="proc-badge ' + (c.stage === 'germ' ? 'partial' : 'approved') + '">' + STAGE[c.stage] + '</span></td>' +
-                    '<td>' + esc(c.where || '') + '</td>' +
+                    '<td>' + esc(l.lotno || '') + '</td>' +
+                    '<td><span class="proc-badge partial">' + esc(c.status) + '</span></td>' +
                     '<td>' + re + '</td>' +
                     '</tr>';
             }).join(''));
         }
-        $('#srCodesInfo').html('<b>' + esc(data.so) + '</b>: <b>' + fmt(inStage.length) + '</b> code' + (inStage.length === 1 ? '' : 's') +
-            (stage ? ' ' + STAGE[stage].toLowerCase() : ' not scanned yet') +
-            (shown.length !== inStage.length ? ' (showing ' + fmt(shown.length) + ')' : ''));
+        $('#srCodesInfo').html('<b>' + esc(data.so) + '</b>: <b>' + fmt(all.length) + '</b> code' + (all.length === 1 ? '' : 's') + ' not in polyhouse' +
+            (shown.length !== all.length ? ' (showing ' + fmt(shown.length) + ')' : ''));
         updateSel();
     }
 
@@ -155,20 +203,20 @@
     /* ---------- Checks before printing ---------- */
     function confirmPrint(sel, aside) {
         var html = [];
-        // 1. Codes left in the same lot + stage that are not selected: their trays may still be unscanned.
+        // 1. Codes left in the same lot that are not selected: their trays may still be waiting to be scanned in.
         var groups = {};
-        sel.forEach(function (c) { var k = c.lot + '#' + c.stage; groups[k] = groups[k] || { lot: c.lot, stage: c.stage, n: 0 }; groups[k].n++; });
+        sel.forEach(function (c) { groups[c.lot] = groups[c.lot] || { lot: c.lot, n: 0 }; groups[c.lot].n++; });
         var leftover = [];
         Object.keys(groups).forEach(function (k) {
             var g = groups[k];
-            var all = data.codes.filter(function (c) { return c.lot === g.lot && c.stage === g.stage; }).length;
+            var all = data.codes.filter(function (c) { return c.lot === g.lot; }).length;
             if (all > g.n) leftover.push({ g: g, rest: all - g.n });
         });
         if (leftover.length) {
-            html.push('<div class="sr-alert"><b>Wait: some trays may still be unscanned.</b><br>' + leftover.map(function (x) {
+            html.push('<div class="sr-alert"><b>Wait: some trays may still be on the way.</b><br>' + leftover.map(function (x) {
                 var l = lotByKey[x.g.lot] || {};
-                return 'Batch <b>' + esc(l.batch) + '</b> (' + STAGE[x.g.stage] + '): <b>' + x.rest + '</b> more code' + (x.rest > 1 ? 's are' : ' is') + ' not scanned and not selected.';
-            }).join('<br>') + '<br>If any of those trays are still in the bed or in sowing, scan them first. Reprinting a code whose tray still has its sticker makes <b>another double sticker</b>.</div>');
+                return 'Batch <b>' + esc(l.batch) + '</b>: <b>' + x.rest + '</b> more code' + (x.rest > 1 ? 's are' : ' is') + ' not in the polyhouse and not selected.';
+            }).join('<br>') + '<br>If any of those trays still have their sticker (in sowing or germination), scan them first. Reprinting a code whose tray still has its sticker makes <b>a double sticker</b>.</div>');
         }
         // 2. Codes that were already reprinted.
         var again = sel.filter(function (c) { return c.log; });
@@ -210,6 +258,7 @@
             }).then(function () {
                 if (window.Swal) Swal.fire({ icon: 'success', title: 'Sent to printer', html: 'Stick the stickers on the trays kept aside and <b>scan each tray</b>.' });
                 show(data.so);
+                loadOrders();
             }, function (e) {
                 if (e && e.message && !e.qzShown) warn(esc(e.message));
             }).always(function () {
@@ -274,7 +323,12 @@
     $('#srQuery').on('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); show(); } });
     $('#srRefresh').on('click', function () { loadOrders(); if (data) show(data.so); });
     $('#srCodeFilter').on('input', renderCodes);
-    $('#srStage').on('change', function () { if (data) renderCodes(); });
+    $('#srFind').on('input', renderOrders);
+    $('#srFFrom, #srFTo').on('change', renderOrders);
+    $('#srFClear').on('click', function () { $('#srFind, #srFFrom, #srFTo').val(''); renderOrders(); });
+    $('#srOrdersRefresh').on('click', loadOrders);
+    $('#srBack').on('click', backToList);
+    $(document).on('click', '.srOpen', function () { var so = String($(this).data('so')); $('#srQuery').val(so); show(so); });
     $(document).on('change', '.srPick', function () {
         var bc = String($(this).data('bc'));
         if (this.checked) picked[bc] = true; else delete picked[bc];

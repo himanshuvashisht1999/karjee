@@ -4,10 +4,10 @@ include_once('functions/proc_functions.php');
 
 $retId = (int) ($_GET['id'] ?? 0);
 $r = $retId ? proc_row($krfconn, "SELECT * FROM proc_return WHERE return_id = ?", 'i', [$retId]) : null;
-$g = $r ? proc_row($krfconn, "SELECT grn_id, grn_no, grn_date, vendor_invoice_no, vendor_invoice_date FROM proc_grn WHERE grn_id = ?", 'i', [(int) $r['grn_id']]) : null;
+$g = $r ? proc_row($krfconn, "SELECT grn_id, grn_no, grn_date, vendor_invoice_no, vendor_invoice_date, tax_type FROM proc_grn WHERE grn_id = ?", 'i', [(int) $r['grn_id']]) : null;
 $po = $r ? proc_row($krfconn, "SELECT po_id, po_no, po_date, vendor_name, vendor_gstno, tax_type FROM proc_po WHERE po_id = ?", 'i', [(int) $r['po_id']]) : null;
 $items = $r ? proc_rows($krfconn,
-    "SELECT ri.*, pi.item_name, pi.hsn_code, pi.unit_name, gi.batch_no
+    "SELECT ri.*, pi.item_name, COALESCE(NULLIF(ri.hsn_code, ''), pi.hsn_code) AS hsn_code, pi.unit_name, gi.batch_no
      FROM proc_return_items ri JOIN proc_po_items pi ON pi.po_item_id = ri.po_item_id
      LEFT JOIN proc_grn_items gi ON gi.grn_item_id = ri.grn_item_id
      WHERE ri.return_id = ? ORDER BY pi.line_no, ri.return_item_id", 'i', [$retId]) : [];
@@ -16,7 +16,7 @@ $history = $r ? proc_rows($krfconn,
 $vendor = $r ? proc_row($mconn, "SELECT supplieraddress FROM supplier_authorizedperson WHERE paytoid = ? LIMIT 1", 'i', [(int) $r['vendor_paytoid']]) : null;
 $locs = proc_locations($hrmconn);
 $proj = proc_row($mconn, "SELECT projectname, project_inchargepersonaddress FROM tbl_project_master WHERE projectid = ? LIMIT 1", 'i', [(int) $projectid]);
-$inter = ($po['tax_type'] ?? '') === 'INTER';
+$inter = (($g['tax_type'] ?? '') ?: ($po['tax_type'] ?? '')) === 'INTER';
 $k = urlencode($key);
 ?>
 <link rel="stylesheet" href="<?php echo proc_asset('css/procurement.css'); ?>">
@@ -50,6 +50,7 @@ $k = urlencode($key);
                 <div class="d-flex justify-content-between align-items-start flex-wrap mb-3" style="gap:1rem">
                     <div>
                         <div class="co-name"><?php echo proc_h($proj['projectname'] ?? $companyname); ?></div>
+                        <?php $cg = proc_company_gst($krfconn); if ($cg['gstin']): ?><div class="small">GSTIN: <b><?php echo proc_h($cg['gstin']); ?></b> &middot; <?php echo proc_h($cg['state']); ?></div><?php endif; ?>
                         <div class="small text-muted" style="max-width:380px"><?php echo proc_h($proj['project_inchargepersonaddress'] ?? ''); ?></div>
                     </div>
                     <div class="text-right">
@@ -66,6 +67,7 @@ $k = urlencode($key);
                         <div class="box">
                             <div class="ttl">Returned to</div>
                             <div class="font-weight-bold"><?php echo proc_h($po['vendor_name']); ?></div>
+                            <?php if ($po['vendor_gstno']): ?><div class="small">GSTIN: <b><?php echo proc_h($po['vendor_gstno']); ?></b></div><?php endif; ?>
                             <div class="small"><?php echo nl2br(proc_h($vendor['supplieraddress'] ?? '')); ?></div>
                         </div>
                     </div>
@@ -86,27 +88,36 @@ $k = urlencode($key);
                 <div class="table-responsive">
                     <table class="table table-sm lines mb-2">
                         <thead>
-                            <tr><th>#</th><th>Item</th><th>Batch</th><th class="num">Quantity</th><th>Unit</th><th class="num">Price</th>
-                                <th class="num">Amount</th></tr>
+                            <tr><th>#</th><th>Item</th><th>HSN</th><th>Batch</th><th class="num">Quantity</th><th>Unit</th><th class="num">Price</th>
+                                <th class="num">GST %</th><th class="num">Amount</th></tr>
                         </thead>
                         <tbody>
                         <?php foreach ($items as $i => $it): ?>
                             <tr>
                                 <td><?php echo $i + 1; ?></td>
                                 <td><?php echo proc_h($it['item_name']); ?><?php if ($it['reason']): ?><div class="small text-muted"><?php echo proc_h($it['reason']); ?></div><?php endif; ?></td>
+                                <td class="small"><?php echo proc_h($it['hsn_code'] ?: '—'); ?></td>
                                 <td><?php echo proc_h($it['batch_no']); ?></td>
                                 <td class="num"><?php echo proc_qty($it['qty']); ?></td>
                                 <td><?php echo proc_h($it['unit_name']); ?></td>
                                 <td class="num"><?php echo number_format((float) $it['rate'], 2); ?></td>
-                                <td class="num font-weight-bold"><?php echo number_format((float) $it['line_total'], 2); ?></td>
+                                <td class="num"><?php echo proc_qty($it['gst_pct']); ?></td>
+                                <td class="num font-weight-bold"><?php echo number_format((float) $it['taxable_amount'], 2); ?></td>
                             </tr>
                         <?php endforeach; ?>
                         </tbody>
                     </table>
                 </div>
+                <?php if ((float) $r['gst_amount'] > 0) {
+                    echo proc_hsn_summary_html(array_map(function ($it) {
+                        return ['hsn' => (string) $it['hsn_code'], 'rate' => (float) $it['gst_pct'], 'taxable' => (float) $it['taxable_amount'],
+                            'cgst' => (float) $it['cgst_amount'], 'sgst' => (float) $it['sgst_amount'], 'igst' => (float) $it['igst_amount']];
+                    }, $items), $inter);
+                } ?>
 
                 <div class="row">
                     <div class="col-md-7 small">
+                        <div class="mb-2"><b>Amount in words:</b> <?php echo proc_h(proc_amount_words((float) $r['total_amount'])); ?></div>
                         <?php if (trim((string) $r['remarks']) !== ''): ?><b>Remarks</b><br><?php echo nl2br(proc_h($r['remarks'])); ?><?php endif; ?>
                         <?php if ($r['status'] === 'Cancelled'): ?>
                             <div class="text-danger mt-2"><b>Cancelled</b> by <?php echo proc_h($r['cancelled_by']); ?> on <?php echo date('d-m-Y H:i', strtotime($r['cancelled_at'])); ?>: <?php echo proc_h($r['cancel_reason']); ?></div>
@@ -114,6 +125,12 @@ $k = urlencode($key);
                     </div>
                     <div class="col-md-5">
                         <table class="table table-sm tot mb-0">
+                            <?php if ((float) $r['gst_amount'] > 0): ?>
+                                <tr><td>Taxable value</td><td class="num"><?php echo number_format((float) $r['taxable_amount'], 2); ?></td></tr>
+                                <?php if ($inter): ?><tr><td>IGST</td><td class="num"><?php echo number_format((float) $r['igst_amount'], 2); ?></td></tr>
+                                <?php else: ?><tr><td>CGST</td><td class="num"><?php echo number_format((float) $r['cgst_amount'], 2); ?></td></tr>
+                                <tr><td>SGST</td><td class="num"><?php echo number_format((float) $r['sgst_amount'], 2); ?></td></tr><?php endif; ?>
+                            <?php endif; ?>
                             <tr class="grand"><td>Amount to be debited (&#8377;)</td><td class="num"><?php echo number_format((float) $r['total_amount'], 2); ?></td></tr>
                         </table>
                     </div>

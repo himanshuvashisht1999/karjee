@@ -18,6 +18,17 @@ $editId = (int) ($_GET['id'] ?? 0);   // change a saved receipt
     #grnTable .g-rate.changed { border-color: #d97706; background: #fffbeb; }
     .price-note { color: #b45309; font-size: 11px; font-weight: 600; white-space: nowrap; }
     .extra-note { color: #b45309; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+    #grnTable .g-amt { width: 105px; }
+    #grnTable .g-amt.typed { border-color: #1b5e20; background: #f0fdf4; }
+    #grnTable .g-remark { min-width: 150px; }
+    #grnTable .g-gst { width: 78px; padding-left: 4px !important; padding-right: 4px !important; }
+    #grnTable .hsn-line { font-size: 11.5px; color: #374151; }
+    #gstNote { font-weight: 600; color: #1b5e20; }
+    #grnTable tfoot td { font-weight: 600; }
+    #grnTable tfoot .disc-box { display: inline-flex; align-items: center; gap: 6px; }
+    #grnTable tfoot #fDiscType { width: 62px; }
+    #grnTable tfoot #fDiscValue { width: 100px; }
+    #grnTable tfoot tr.grand td { font-size: 15px; border-top: 2px solid #1b5e20; }
 </style>
 
 <div class="proc-page" id="grnFormPage" data-po-id="<?php echo $poId; ?>" data-edit-id="<?php echo $editId; ?>" data-projectid="<?php echo proc_h($projectid); ?>">
@@ -54,11 +65,11 @@ $editId = (int) ($_GET['id'] ?? 0);   // change a saved receipt
                         <select class="form-control" id="fLoc" name="location_id" required></select>
                     </div>
                     <div class="form-group col-md-2">
-                        <label for="fInv">Vendor bill / challan no.</label>
+                        <label for="fInv">Vendor bill / challan no. <span class="req gst-req" style="display:none">*</span></label>
                         <input type="text" class="form-control" id="fInv" name="vendor_invoice_no" maxlength="60">
                     </div>
                     <div class="form-group col-md-2">
-                        <label for="fInvDate">Bill date</label>
+                        <label for="fInvDate">Bill date <span class="req gst-req" style="display:none">*</span></label>
                         <input type="date" class="form-control" id="fInvDate" name="vendor_invoice_date">
                     </div>
                     <div class="form-group col-md-1">
@@ -87,13 +98,30 @@ $editId = (int) ($_GET['id'] ?? 0);   // change a saved receipt
                         <tr>
                             <th>Item</th><th>Unit</th><th class="num">Ordered</th><th class="num">Received before</th><th class="num">Pending</th>
                             <th class="num">Received now</th><th class="num">Accepted</th><th class="num">Rejected</th>
-                            <th class="t">Why rejected</th><th class="t">Batch no.</th><th>Expiry date</th><th class="num" title="Price on the vendor bill for one unit. Starts with the order price; changing it changes only this receipt, not the order.">Price (&#8377;)</th><th class="num">Value (&#8377;)</th>
+                            <th class="t">Why rejected</th><th class="t">Batch no.</th><th>Expiry date</th><th class="num" title="Price on the vendor bill for one unit. Starts with the order price; changing it changes only this receipt, not the order.">Price (&#8377;)</th><th class="num" title="Amount for the accepted quantity, before GST. Type the price, or type the amount from the bill and the price per unit is worked out.">Amount (&#8377;)</th><th class="num" title="GST rate on the bill. Starts with the order's rate (or the item's HSN rate).">GST %</th><th class="t">Remark</th>
                         </tr>
                     </thead>
                     <tbody id="grnBody"></tbody>
                     <tfoot>
-                        <tr><td colspan="12" class="text-right">Value of good goods</td>
-                            <td class="num" id="sTotal">0.00</td></tr>
+                        <tr><td colspan="12" class="text-right">Subtotal (accepted goods, before GST)</td>
+                            <td class="num" id="sSub">0.00</td><td colspan="2"></td></tr>
+                        <tr><td colspan="12" class="text-right">
+                                <span class="disc-box">
+                                    <label for="fDiscValue" class="mb-0">Discount on whole receipt</label>
+                                    <select class="form-control" id="fDiscType" name="disc_type" title="Percent of the subtotal, or an amount in rupees">
+                                        <option value="PCT">%</option><option value="AMT">&#8377;</option>
+                                    </select>
+                                    <input type="number" class="form-control text-right" id="fDiscValue" name="disc_value" min="0" step="0.01" placeholder="0">
+                                </span></td>
+                            <td class="num text-danger" id="sDisc">0.00</td><td colspan="2"></td></tr>
+                        <tr><td colspan="12" class="text-right">Taxable value</td><td class="num" id="sTaxable">0.00</td><td colspan="2"></td></tr>
+                        <tr class="r-intra"><td colspan="12" class="text-right">CGST</td><td class="num" id="sCgst">0.00</td><td colspan="2"></td></tr>
+                        <tr class="r-intra"><td colspan="12" class="text-right">SGST</td><td class="num" id="sSgst">0.00</td><td colspan="2"></td></tr>
+                        <tr class="r-inter" style="display:none"><td colspan="12" class="text-right">IGST</td><td class="num" id="sIgst">0.00</td><td colspan="2"></td></tr>
+                        <tr><td colspan="12" class="text-right"><label for="fRound" class="mb-0" title="Worked out to the nearest rupee. Change it to match the vendor bill.">Round off</label></td>
+                            <td class="num"><input type="number" class="form-control text-right" id="fRound" name="round_off" step="0.01" min="-5" max="5" style="width:90px;margin-left:auto"></td><td colspan="2"></td></tr>
+                        <tr class="grand"><td colspan="12" class="text-right font-weight-bold">Bill total</td>
+                            <td class="num font-weight-bold" id="sTotal">0.00</td><td colspan="2"></td></tr>
                     </tfoot>
                 </table>
             </div>

@@ -87,8 +87,7 @@ if (!function_exists('resolveRsoParentBatch')) {
             $chkPpd = $krfconn->query("
                 SELECT COUNT(*) as total_trays,
                        SUM(CASE 
-                           WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock', 'loaded')
-                             OR LOWER(TRIM(IFNULL(ppd.workingstatus, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'loaded')
+                           WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock')
                            THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED))
                            ELSE 0 
                        END) as avail_plants
@@ -291,30 +290,61 @@ if (!function_exists('syncInvoiceItemsOnReallocation')) {
         $batchStr = implode(', ', array_unique(array_filter(array_map('trim', (array)$newBatches))));
         $escBatch = mysqli_real_escape_string($krfconn, $batchStr);
 
+        // invoice lines of this order line, also when the line already carries a batch product (linked by original_soi_id)
+        $soiLink = "";
+        if (!empty($productId)) {
+            $escPidL = mysqli_real_escape_string($krfconn, $productId);
+            $soiLink = " OR original_soi_id IN (SELECT s_i.id FROM krf_sales_order_items s_i WHERE s_i.psono = '{$escPso}' AND s_i.product_id = '{$escPidL}' AND IFNULL(s_i.tedit, '') = '')";
+        }
         $prodCond = "";
         if (!empty($productId) && !empty($productName)) {
             $escPid = mysqli_real_escape_string($krfconn, $productId);
             $escPnm = mysqli_real_escape_string($krfconn, $productName);
-            $prodCond = " AND (productid = '{$escPid}' OR productname = '{$escPnm}')";
+            $prodCond = " AND (productid = '{$escPid}' OR productname = '{$escPnm}'{$soiLink})";
         } elseif (!empty($productId)) {
             $escPid = mysqli_real_escape_string($krfconn, $productId);
-            $prodCond = " AND productid = '{$escPid}'";
+            $prodCond = " AND (productid = '{$escPid}'{$soiLink})";
         } elseif (!empty($productName)) {
             $escPnm = mysqli_real_escape_string($krfconn, $productName);
             $prodCond = " AND productname = '{$escPnm}'";
         }
 
-        // Only update non-dispatched invoice items for this psono
+        // Invoice product = the allocated batch's product (same rule as a new invoice: allocated_product_id).
+        // Taken from this order's open allocation rows of the new batch(es); set only when they are all one product.
+        $prodSet = "";
+        $batchList = array_values(array_unique(array_filter(array_map('trim', (array)$newBatches))));
+        if (!empty($batchList)) {
+            $inB = implode(',', array_map(function ($b) use ($krfconn) { return "'" . mysqli_real_escape_string($krfconn, $b) . "'"; }, $batchList));
+            $qBp = $krfconn->query("SELECT DISTINCT TRIM(productid) AS pid, TRIM(productname) AS pname FROM krf_readystock_allocation
+                WHERE psono = '{$escPso}' AND COALESCE(NULLIF(TRIM(allocate_stockorder_no), ''), TRIM(stockorder_no)) IN ({$inB})
+                  AND (tedit IS NULL OR tedit = '') AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'cancelled')
+                  AND NULLIF(TRIM(IFNULL(productid, '')), '') IS NOT NULL");
+            $bp = [];
+            while ($qBp && $r = $qBp->fetch_assoc()) $bp[$r['pid']] = $r['pname'];
+            if (count($bp) === 1) {
+                $bPid = mysqli_real_escape_string($krfconn, (string)key($bp));
+                $bPnm = mysqli_real_escape_string($krfconn, (string)current($bp));
+                $prodSet = ", productid = '{$bPid}'" . ($bPnm !== '' ? ", productname = '{$bPnm}'" : "");
+            }
+        }
+
+        // Every invoice line of this order + product that is NOT dispatched / cancelled gets the new batch(es)
+        // and the batch's product. (Quantity and amounts are not changed here — they are the billed figures.)
         $sql = "
             UPDATE sales_invoice_items
-            SET 
-                stockorder_no = '{$escBatch}',
+            SET
+                stockorder_no = '{$escBatch}'{$prodSet},
                 updated_at = NOW()
-            WHERE psono = '{$escPso}'
-              AND LOWER(TRIM(status)) IN ('readytoload', 'readytodispatch', 'active')
+            WHERE (psono = '{$escPso}' OR (NULLIF(TRIM(IFNULL(sono, '')), '') IS NOT NULL AND sono = '{$escPso}'))
+              AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('dispatched', 'cancelled', 'cancel', 'final dispatch', 'finaldispatch')
+              AND (tedit IS NULL OR tedit = '')
               {$prodCond}
         ";
-        @$krfconn->query($sql);
+        try {
+            if (!$krfconn->query($sql)) error_log("syncInvoiceItemsOnReallocation failed for {$psono}: " . $krfconn->error);
+        } catch (Throwable $e) {
+            error_log("syncInvoiceItemsOnReallocation failed for {$psono}: " . $e->getMessage());
+        }
     }
 }
 
@@ -623,9 +653,100 @@ function saveOrUpdateVehicleTripAndHistory($krfconn, $params) {
 }
 }
 
+// Helper: pick trays to auto-load bed by bed, exactly as saved in krf_readystock_allocation
+// (batch + polyhouse + bed + tray_count of each open allocation row of this order / product).
+// Returns null when the order has no bed-wise allocation (caller then uses the old batch-wide pick).
+// Returns [] when every allocated bed already has its trays loaded.
+if (!function_exists('autoLoadPickTraysByAllocatedBeds')) {
+function autoLoadPickTraysByAllocatedBeds($krfconn, $psono, $productId = '', $productName = '') {
+    $escPso = mysqli_real_escape_string($krfconn, $psono);
+    $prodFilter = '';
+    $escPid = mysqli_real_escape_string($krfconn, trim((string)$productId));
+    $escPnm = mysqli_real_escape_string($krfconn, trim((string)$productName));
+    if ($escPid !== '' && $escPnm !== '') {
+        $prodFilter = " AND (productid = '{$escPid}' OR productname = '{$escPnm}')";
+    } elseif ($escPid !== '') {
+        $prodFilter = " AND productid = '{$escPid}'";
+    } elseif ($escPnm !== '') {
+        $prodFilter = " AND productname = '{$escPnm}'";
+    }
+
+    $qRsa = $krfconn->query("
+        SELECT id, allocate_stockorder_no, stockorder_no, allocatedbed
+        FROM krf_readystock_allocation
+        WHERE psono = '{$escPso}'
+          AND (tedit IS NULL OR tedit = '' OR tedit = '0')
+          AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'cancelled')
+          {$prodFilter}
+        ORDER BY id ASC
+    ");
+    if (!$qRsa || $qRsa->num_rows === 0) return null;
+
+    // Collect wanted trays per batch + polyhouse + bed
+    $plan = [];
+    while ($r = $qRsa->fetch_assoc()) {
+        $batch = trim($r['allocate_stockorder_no'] ?: $r['stockorder_no'] ?: '');
+        $beds = json_decode($r['allocatedbed'] ?? '', true);
+        if ($batch === '' || !is_array($beds)) continue;
+        foreach ($beds as $b) {
+            $bed = trim($b['bed_no'] ?? $b['bed_name'] ?? '');
+            $ph = (int)($b['polyhouse_id'] ?? 0);
+            $tc = (int)($b['tray_count'] ?? 0);
+            if ($bed === '' || $ph <= 0 || $tc <= 0) continue;
+            if (preg_match('/^(RSO|KFP|KF-PS|PSO|KF-|SO-|PO-|BATCH-)/i', $bed)) continue;
+            $key = $batch . '|' . $ph . '|' . $bed;
+            if (!isset($plan[$key])) $plan[$key] = ['batch' => $batch, 'ph' => $ph, 'bed' => $bed, 'trays' => 0];
+            $plan[$key]['trays'] += $tc;
+        }
+    }
+    if (empty($plan)) return null;
+
+    $picked = [];
+    foreach ($plan as $p) {
+        $batchList = [$p['batch']];
+        if (function_exists('resolveRsoParentBatch')) {
+            $pInfo = resolveRsoParentBatch($krfconn, $p['batch']);
+            if ($pInfo && !empty($pInfo['parent_batch'])) $batchList[] = $pInfo['parent_batch'];
+        }
+        $escB = "'" . implode("','", array_map(function($b) use ($krfconn) { return mysqli_real_escape_string($krfconn, $b); }, array_unique($batchList))) . "'";
+        $escBed = mysqli_real_escape_string($krfconn, $p['bed']);
+        $bedCond = "polyhouseid = {$p['ph']} AND TRIM(bed_no) = '{$escBed}' AND (stockorder_no IN ({$escB}) OR dispd_agst_stockorderno IN ({$escB}))";
+
+        // Trays of this bed already loaded / dispatched for this order
+        $qDone = $krfconn->query("
+            SELECT COUNT(*) AS cnt FROM krf_polyhouse_plant_details
+            WHERE {$bedCond}
+              AND dispd_agst_psono = '{$escPso}'
+              AND LOWER(TRIM(status)) IN ('loaded', 'readytodispatch', 'final dispatch', 'dispatched', 'fulldispatch')
+        ");
+        $done = $qDone ? (int)($qDone->fetch_assoc()['cnt'] ?? 0) : 0;
+        $need = $p['trays'] - $done;
+        if ($need <= 0) continue;
+
+        $res = $krfconn->query("
+            SELECT polyhouseplantid, barcode, polyhouseid, bed_no, productname, productid, stockorder_no, qtypertray, status, failurecount
+            FROM krf_polyhouse_plant_details
+            WHERE {$bedCond}
+              AND LOWER(TRIM(status)) IN ('readytosale', 'openstock', 'polyhouse', 'allocated', 'readytoallocated', 'clip stick removal')
+              AND (dispd_agst_psono IS NULL OR dispd_agst_psono = '' OR dispd_agst_psono = '{$escPso}')
+              AND (tedit IS NULL OR tedit = '')
+            ORDER BY CASE WHEN LOWER(TRIM(status)) = 'readytosale' THEN 1 ELSE 2 END, polyhouseplantid ASC
+            LIMIT {$need}
+        ");
+        if ($res) {
+            while ($t = $res->fetch_assoc()) {
+                $t['_alloc_batch'] = $p['batch'];
+                $picked[] = $t;
+            }
+        }
+    }
+    return $picked;
+}
+}
+
 // Helper: Auto-mark active ready stock trays as Loaded for RSO/SO orders
 if (!function_exists('autoMarkRsoTraysAsLoaded')) {
-function autoMarkRsoTraysAsLoaded($krfconn, $psono, $stkNo, $qty, $clientId, $loginname = 'admin', $invoiceno = '') {
+function autoMarkRsoTraysAsLoaded($krfconn, $psono, $stkNo, $qty, $clientId, $loginname = 'admin', $invoiceno = '', $productId = '', $productName = '') {
     $cleanStk = trim($stkNo);
     if (!preg_match('/^(RSO|SO)-/i', $cleanStk)) {
         return ['status' => 'skipped', 'message' => 'Not an RSO or SO order'];
@@ -635,7 +756,17 @@ function autoMarkRsoTraysAsLoaded($krfconn, $psono, $stkNo, $qty, $clientId, $lo
     if (empty($batches)) return ['status' => 'error', 'message' => 'No batches found'];
 
     $escPso = mysqli_real_escape_string($krfconn, $psono);
-    
+
+    // Bed-wise pick (2026-12-02): take trays from the beds the allocation names, not
+    // from whichever batch has the lowest tray ids (KF-PS-01581 lost 23 extra trays from Bed-20).
+    $bedPick = autoLoadPickTraysByAllocatedBeds($krfconn, $psono, $productId, $productName);
+    if ($bedPick !== null) {
+        if (empty($bedPick)) {
+            return ['status' => 'already_loaded_or_no_trays', 'mode' => 'bed_wise'];
+        }
+        $selectedTrays = $bedPick;
+    } else {
+
     // Check how many trays are already marked as Loaded for this order
     $qAlready = $krfconn->query("
         SELECT COUNT(*) as cnt 
@@ -691,6 +822,7 @@ function autoMarkRsoTraysAsLoaded($krfconn, $psono, $stkNo, $qty, $clientId, $lo
     if (empty($selectedTrays)) {
         return ['status' => 'no_active_trays_found', 'batches' => $batches];
     }
+    } // end old batch-wide pick (no bed-wise allocation)
 
     $txNo = 'LOAD-AUTO-' . date('YmdHis') . '-' . rand(100, 999);
     $remarkText = 'Auto-loaded for Ready Stock Order ' . $psono . (!empty($invoiceno) ? (' | Inv: ' . $invoiceno) : '');
@@ -1206,7 +1338,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 SUM(CASE WHEN LOWER(IFNULL(ppd.health_status, '')) IN ('healthy','unhealthy') AND (LOWER(IFNULL(ppd.status, '')) IN ('readytosale', 'openstock') OR LOWER(IFNULL(ppd.workingstatus, '')) IN ('readytosale', 'openstock')) THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)) ELSE 0 END) AS ready_plant_qty,
                 SUM(CASE WHEN (LOWER(IFNULL(ppd.status, '')) IN ('final dispatch', 'dispatched', 'readytodispatch') OR LOWER(IFNULL(ppd.workingstatus, '')) IN ('final dispatch', 'dispatched', 'readytodispatch')) THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)) ELSE 0 END) AS dispatched_plant_qty,
                 GROUP_CONCAT(DISTINCT ph.polyhousename SEPARATOR ', ') AS polyhouse_names,
-                GROUP_CONCAT(DISTINCT NULLIF(TRIM(ppd.bedrackname), '') SEPARATOR ', ') AS bed_numbers
+                GROUP_CONCAT(DISTINCT NULLIF(TRIM(ppd.bed_no), '') SEPARATOR ', ') AS bed_numbers
             FROM krf_polyhouse_plant_details ppd
             LEFT JOIN krf_polyhouse_master ph ON ppd.polyhouseid = ph.polyhouseid
             WHERE ppd.stockorder_no IN ($inPlaceholders)
@@ -2272,7 +2404,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 ppd.health_status,
                 ppd.polyhouseid,
                 ph.polyhousename,
-                ppd.bedrackname,
+                TRIM(ppd.bed_no) AS bedrackname,
                 ppd.sowingdate_internal,
                 ppd.dispatchdate_internal,
                 ppd.status,
@@ -2288,7 +2420,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             LEFT JOIN {$config['db_hrm']}.hrm_AttendanceLocationMaster phloc 
                 ON COALESCE(NULLIF(NULLIF(ppd.locationid, '0'), ''), ph.locationid) = phloc.LocationId
             WHERE ppd.projectid = ? AND ppd.stockorder_no = ?
-            ORDER BY ph.polyhousename ASC, ppd.bedrackname ASC, ppd.polyhouseplantid ASC
+            ORDER BY ph.polyhousename ASC, ppd.bed_no ASC, ppd.polyhouseplantid ASC
         ";
         $tStmt = $krfconn->prepare($traySql);
         $tStmt->bind_param("is", $projectid, $stockOrderNo);
@@ -2959,35 +3091,29 @@ if ($action == "GetActiveFinalDispatchDates") {
             }
         }
 
-        // 2. Fetch comprehensive Polyhouse Plant Details (Total in PH, Consumed/Removed, Available)
-        // Consumed/Removed: status in ('Internal Dispatch', 'Clip Stick Removal', 'Removed', 'UseForCorrection', 'Move for Grafting', 'Empty After Grafting', 'Empty After Shifting', 'Remove After Over Age', 'Tray Dead', 'Move for Opensale')
+        // 2. Polyhouse Plant Details per batch (only status decides; workingstatus is NOT used; tedit NULL/empty only)
+        //    Available in PH  = status Polyhouse / Readytosale / Partial Dispatched / PartialDispatched / Openstock  -> qtypertray - failurecount
+        //    Consumed/Removed = every other status (full qtypertray) + failurecount of the available trays
+        //    Consumed for Avail Bal = same, but WITHOUT Loaded / Ready To Dispatch / Final Dispatch / Dispatched trays
+        //      (those belong to orders and are already in Assigned, so they must not be subtracted twice)
+        //    PH total = Available + Consumed/Removed
+        $phAvailStatusSql = "LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock')";
+        $phOrderStatusSql = "LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('loaded', 'readytodispatch', 'ready to dispatch', 'final dispatch', 'finaldispatch', 'dispatched', 'fulldispatch', 'full dispatch')";
         $ppdTotalsSql = "
             SELECT 
                 ppd.stockorder_no,
                 COUNT(ppd.polyhouseplantid) AS total_trays,
                 SUM(CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED)) AS ph_total_plants,
-                SUM(CASE 
-                    WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock','loaded')
-                      OR LOWER(TRIM(IFNULL(ppd.workingstatus, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched','loaded')
+                SUM(CASE WHEN {$phAvailStatusSql}
                     THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED))
-                    ELSE 0 
-                END) AS ph_avail_plants,
-                SUM(CASE 
-                    WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN (
-                        'internal dispatch', 
-                        'clip stick removal', 
-                        'removed', 
-                        'useforcorrection', 
-                        'move for grafting', 
-                        'empty after grafting', 
-                        'empty after shifting', 
-                        'remove after over age', 
-                        'tray dead', 
-                        'move for opensale'
-                    )
-                    THEN CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED)
-                    ELSE 0 
-                END) AS ph_consumed_plants
+                    ELSE 0 END) AS ph_avail_plants,
+                SUM(CASE WHEN {$phAvailStatusSql}
+                    THEN LEAST(CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED), GREATEST(0, CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)))
+                    ELSE CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) END) AS ph_consumed_plants,
+                SUM(CASE WHEN {$phAvailStatusSql}
+                    THEN LEAST(CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED), GREATEST(0, CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)))
+                    WHEN {$phOrderStatusSql} THEN 0
+                    ELSE CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) END) AS ph_consumed_for_balance
             FROM krf_polyhouse_plant_details ppd
             WHERE ppd.stockorder_no IN ($inClause)
               AND (ppd.tedit IS NULL OR ppd.tedit = '')
@@ -3001,6 +3127,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                     $stockOrders[$stkNo]['ph_total_plants'] = (int)$totRow['ph_total_plants'];
                     $stockOrders[$stkNo]['ph_avail_plants'] = (int)$totRow['ph_avail_plants'];
                     $stockOrders[$stkNo]['ph_consumed_plants'] = (int)$totRow['ph_consumed_plants'];
+                    $stockOrders[$stkNo]['ph_consumed_for_balance'] = (int)$totRow['ph_consumed_for_balance'];
                     $stockOrders[$stkNo]['consumed_removed_qty'] = (int)$totRow['ph_consumed_plants'];
                     $stockOrders[$stkNo]['polyhouse_ready_qty'] = (int)$totRow['ph_avail_plants'];
                     $stockOrders[$stkNo]['is_in_polyhouse'] = ((int)$totRow['ph_total_plants'] > 0) ? 1 : 0;
@@ -3047,13 +3174,11 @@ if ($action == "GetActiveFinalDispatchDates") {
                    ppd.polyhouseid,
                    MAX(phm.locationid) AS location_id,
                    COALESCE(phm.polyhousename, CONCAT('PH-', ppd.polyhouseid)) AS polyhouse_name,
-                   COALESCE(NULLIF(TRIM(ppd.bedrackname), ''), ppd.bed_no, 'Bed') AS bed_name,
+                   COALESCE(NULLIF(TRIM(ppd.bed_no), ''), 'Bed') AS bed_name,
                    MAX(ppd.tray_id) AS tray_id,
                    COALESCE(NULLIF(MAX(tm.cavity_count), 0), NULLIF(MAX(CAST(ppd.qtypertray AS SIGNED)), 0), 126) AS cavity_count,
                    COUNT(DISTINCT COALESCE(NULLIF(ppd.barcode, ''), NULLIF(ppd.tray_code, ''), ppd.polyhouseplantid)) AS tray_count,
-                   SUM(CASE 
-                       WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock','loaded')
-                         OR LOWER(TRIM(IFNULL(ppd.workingstatus, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched','loaded')
+                   SUM(CASE WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock')
                        THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED))
                        ELSE 0
                    END) AS healthy_plants,
@@ -3065,10 +3190,9 @@ if ($action == "GetActiveFinalDispatchDates") {
             LEFT JOIN krf_polyhouse_master phm ON ppd.polyhouseid = phm.polyhouseid
             LEFT JOIN krf_tray_master tm ON (ppd.tray_id = tm.tray_id AND (tm.tedit IS NULL OR tm.tedit = '') AND LOWER(tm.status) = 'active')
             WHERE ppd.stockorder_no IN ($inClause)
-              AND (LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock','loaded')
-                   OR LOWER(TRIM(IFNULL(ppd.workingstatus, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched','loaded'))
+              AND LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock')
               AND (ppd.tedit IS NULL OR ppd.tedit = '')
-            GROUP BY ppd.stockorder_no, ppd.polyhouseid, COALESCE(NULLIF(TRIM(ppd.bedrackname), ''), ppd.bed_no)
+            GROUP BY ppd.stockorder_no, ppd.polyhouseid, COALESCE(NULLIF(TRIM(ppd.bed_no), ''), 'Bed')
             HAVING healthy_plants > 0
             ORDER BY ppd.stockorder_no ASC, phm.polyhousename ASC, bed_name ASC
         ";
@@ -3156,8 +3280,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                                 COUNT(ppd.polyhouseplantid) AS total_trays,
                                 SUM(CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED)) AS ph_total_plants,
                                 SUM(CASE 
-                                    WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock','loaded')
-                                      OR LOWER(TRIM(IFNULL(ppd.workingstatus, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched','loaded')
+                                    WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock')
                                     THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED))
                                     ELSE 0 
                                 END) AS ph_avail_plants
@@ -3178,13 +3301,12 @@ if ($action == "GetActiveFinalDispatchDates") {
                                 $pBedQry = "
                                     SELECT ppd.polyhouseid,
                                            COALESCE(phm.polyhousename, CONCAT('PH-', ppd.polyhouseid)) AS polyhouse_name,
-                                           COALESCE(NULLIF(TRIM(ppd.bedrackname), ''), ppd.bed_no, 'Bed') AS bed_name,
+                                           COALESCE(NULLIF(TRIM(ppd.bed_no), ''), 'Bed') AS bed_name,
                                            MAX(ppd.tray_id) AS tray_id,
                                            COALESCE(NULLIF(MAX(tm.cavity_count), 0), NULLIF(MAX(CAST(ppd.qtypertray AS SIGNED)), 0), 126) AS cavity_count,
                                            COUNT(DISTINCT COALESCE(NULLIF(ppd.barcode, ''), NULLIF(ppd.tray_code, ''), ppd.polyhouseplantid)) AS tray_count,
                                            SUM(CASE 
-                                               WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock','loaded')
-                                                 OR LOWER(TRIM(IFNULL(ppd.workingstatus, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched','loaded')
+                                               WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock')
                                                THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED))
                                                ELSE 0 
                                            END) AS healthy_plants
@@ -3192,10 +3314,9 @@ if ($action == "GetActiveFinalDispatchDates") {
                                     LEFT JOIN krf_polyhouse_master phm ON ppd.polyhouseid = phm.polyhouseid
                                     LEFT JOIN krf_tray_master tm ON (ppd.tray_id = tm.tray_id AND (tm.tedit IS NULL OR tm.tedit = '') AND LOWER(tm.status) = 'active')
                                     WHERE ppd.stockorder_no = '{$escParent}'
-                                      AND (LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock','loaded')
-                                           OR LOWER(TRIM(IFNULL(ppd.workingstatus, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched','loaded'))
+                                      AND LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock')
                                       AND (ppd.tedit IS NULL OR ppd.tedit = '')
-                                    GROUP BY ppd.polyhouseid, COALESCE(NULLIF(TRIM(ppd.bedrackname), ''), ppd.bed_no)
+                                    GROUP BY ppd.polyhouseid, COALESCE(NULLIF(TRIM(ppd.bed_no), ''), 'Bed')
                                     HAVING healthy_plants > 0
                                 ";
                                 $pBedRes = $krfconn->query($pBedQry);
@@ -3405,6 +3526,8 @@ if ($action == "GetActiveFinalDispatchDates") {
         $phTotal = (int)($row['ph_total_plants'] ?? 0);
         $phAvail = (int)($row['ph_avail_plants'] ?? 0);
         $phConsumed = (int)($row['ph_consumed_plants'] ?? 0);
+        // Avail Bal subtracts only removed / dead / empty plants; Loaded / Dispatched trays are already in Assigned
+        $phConsumedForBal = (int)($row['ph_consumed_for_balance'] ?? $phConsumed);
         $assignedQty = (int)($row['assigned_qty'] ?? 0);
 
         // Avail Bal (Ready to Allocate):
@@ -3419,7 +3542,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             }
 
             // Available balance can NEVER exceed actual physical available healthy plants in polyhouse!
-            $availBal = min($phAvail, max(0, $baseQty - ($assignedQty + $phConsumed)));
+            $availBal = min($phAvail, max(0, $baseQty - ($assignedQty + $phConsumedForBal)));
         }
 
         $row['assigned_qty'] = $assignedQty;
@@ -3562,6 +3685,17 @@ if ($action == "GetActiveFinalDispatchDates") {
     $clientId = trim($_POST['client_id'] ?? '');
     $productId = trim($_POST['product_id'] ?? '');
     $productName = trim($_POST['product_name'] ?? '');
+
+    // One save at a time per order line: a second click / second user waits here until the first save finishes,
+    // so the old rows are always closed before new ones are added (no duplicate 'allocated' rows).
+    // MySQL releases the lock by itself when this request ends.
+    $allocLockName = 'krf_alloc_' . md5(($psono !== '' ? $psono : $sono) . '|' . ($soiId > 0 ? $soiId : ($productId !== '' ? $productId : $productName)));
+    $lockRes = $krfconn->query("SELECT GET_LOCK('" . $krfconn->real_escape_string($allocLockName) . "', 20) AS l");
+    $lockOk = $lockRes ? (int)($lockRes->fetch_assoc()['l'] ?? 0) : 0;
+    if ($lockOk !== 1) {
+        echo json_encode(["status" => "error", "message" => "This order is being saved right now (another click or another user). Please wait a moment and try again."]);
+        exit;
+    }
     $stockOrderNo = trim($_POST['stockorder_no'] ?? '');
     $allocateStockOrderNo = trim($_POST['allocate_stockorder_no'] ?? $stockOrderNo);
     if (empty($allocateStockOrderNo)) {
@@ -3873,8 +4007,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 SELECT 
                     COUNT(*) as total_trays,
                     SUM(CASE 
-                        WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock', 'loaded')
-                          OR LOWER(TRIM(IFNULL(ppd.workingstatus, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'loaded')
+                        WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock')
                         THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED))
                         ELSE 0 
                     END) as avail_plants
@@ -3896,8 +4029,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                         SELECT 
                             COUNT(*) as total_trays,
                             SUM(CASE 
-                                WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock', 'loaded')
-                                  OR LOWER(TRIM(IFNULL(ppd.workingstatus, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'loaded')
+                                WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock')
                                 THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED))
                                 ELSE 0 
                             END) as avail_plants
@@ -3959,36 +4091,11 @@ if ($action == "GetActiveFinalDispatchDates") {
                 exit;
             }
 
-            $balStmt = $krfconn->prepare("
-                SELECT pso.quantity AS total_qty,
-                       (SELECT IFNULL(SUM(CASE WHEN LOWER(IFNULL(ppd.health_status, '')) = 'healthy' AND LOWER(IFNULL(ppd.status, '')) IN ('openstock', 'polyhouse', 'readytosale') THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(failurecount, 0) AS SIGNED)) ELSE 0 END), 0)
-                        FROM krf_polyhouse_plant_details ppd
-                        WHERE ppd.stockorder_no = pso.stockorder_no
-                       ) AS polyhouse_ready_qty,
-                       (SELECT IFNULL(SUM(poc.consumed_qty), 0)
-                        FROM krf_productionorder_consumed poc
-                        LEFT JOIN krf_provisional_sales_order prov ON (poc.psono = prov.psono)
-                        WHERE (poc.allocated_stockorderno = pso.stockorder_no OR (IFNULL(poc.allocated_stockorderno, '') = '' AND poc.stockorderno = pso.stockorder_no))
-                          AND (poc.psono != ? OR poc.psono IS NULL OR ? = '')
-                          AND LOWER(IFNULL(poc.confirmstatus, '')) IN ('confirmed', 'pending')
-                          AND LOWER(IFNULL(poc.status, '')) != 'dispatched'
-                          AND (prov.status IS NULL OR LOWER(prov.status) != 'draft')
-                          AND IFNULL(poc.tedit, '') = ''
-                       ) AS other_allocated_qty
-                FROM krf_production_stockorder pso
-                WHERE pso.stockorder_no = ? LIMIT 1
-            ");
-            if ($balStmt) {
-                $balStmt->bind_param("sss", $psono, $psono, $bStock);
-                $balStmt->execute();
-                $bRes = $balStmt->get_result()->fetch_assoc();
-                $balStmt->close();
+            // Same formula as the Avail Bal column on the Allocate screen (shared function)
+            $bRes = as_batch_avail_bal($krfconn, $bStock, $psono);
+            {
                 if ($bRes) {
-                    $psoTotal = intval($bRes['total_qty'] ?? 0);
-                    $polyReady = intval($bRes['polyhouse_ready_qty'] ?? 0);
-                    $effectiveCapacity = ($polyReady > 0) ? max($psoTotal, $polyReady) : $psoTotal;
-                    $psoOtherAlloc = intval($bRes['other_allocated_qty'] ?? 0);
-                    $availBal = max(0, $effectiveCapacity - $psoOtherAlloc) + intval($swapCredit[$bStock] ?? 0);
+                    $availBal = (int)$bRes['avail_bal'] + intval($swapCredit[$bStock] ?? 0);
 
                     if ((!$allowOverride || !empty($swapCredit[$bStock]) || !empty($swapDemand[$bStock])) && $totalBatchRequestedWithSwap > $availBal) {
                         echo json_encode([
@@ -4050,6 +4157,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 SELECT id, stockorderno, allocated_stockorderno, consumed_qty, remark, psono, sono
                 FROM krf_productionorder_consumed
                 WHERE psono = ? AND product_id = ? AND LOWER(IFNULL(status, '')) != 'dispatched' AND IFNULL(tedit, '') = ''
+                " . as_poc_line_cond($krfconn, $soiId, $psono, $productId) . "
             ");
             if ($exPocStmt) {
                 $exPocStmt->bind_param("ss", $psono, $productId);
@@ -4164,7 +4272,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                     ((psono = ? AND ? != '') AND (productid = ? OR productname = ?))
                     OR ((clientid = ? AND ? != '') AND (productid = ? OR productname = ?) AND (psono IS NULL OR psono = '' OR psono = ?))
                 )
-                AND LOWER(IFNULL(status, '')) != 'cancel'
+                AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'dispatched')   -- dispatched rows are history, never cancelled on re-allocation
                 AND (tedit IS NULL OR tedit = '')
             ");
             if ($exRsaStmt) {
@@ -4178,6 +4286,31 @@ if ($action == "GetActiveFinalDispatchDates") {
                     $existingRsaRecords[] = $exRsa;
                 }
                 $exRsaStmt->close();
+            }
+            // A batch of another variety saves its rows under the BATCH's product, so the search above (order's product)
+            // misses them and every save left the old row open (duplicates). Also close this order's open rows of the
+            // line's old + new batches saved under such a product.
+            if (!empty($psono)) {
+                $lineBatches = $newAllocatedStockNos;
+                foreach ($existingPocRecords as $exR) {
+                    $lineBatches[] = trim(!empty($exR['allocated_stockorderno']) ? $exR['allocated_stockorderno'] : ($exR['stockorderno'] ?? ''));
+                }
+                $lineBatches = array_values(array_unique(array_filter($lineBatches)));
+                $extraPids = array_values(array_diff(as_line_rsa_products($krfconn, $psono, $productId, $lineBatches), [(string)$productId]));
+                if (!empty($extraPids) && !empty($lineBatches)) {
+                    $seenRsa = array_map(function ($x) { return (int)$x['id']; }, $existingRsaRecords);
+                    $exRes2 = $krfconn->query("
+                        SELECT id, stockorder_no, allocate_stockorder_no, allocate_ordqty, polyhouse, psono, clientid, productid, productname
+                        FROM krf_readystock_allocation
+                        WHERE psono = '" . $krfconn->real_escape_string($psono) . "'
+                          AND productid IN (" . as_sql_in_list($krfconn, $extraPids) . ")
+                          AND COALESCE(NULLIF(TRIM(allocate_stockorder_no), ''), TRIM(stockorder_no)) IN (" . as_sql_in_list($krfconn, $lineBatches) . ")
+                          AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'dispatched')
+                          AND (tedit IS NULL OR tedit = '')");
+                    while ($exRes2 && $exRsa = $exRes2->fetch_assoc()) {
+                        if (!in_array((int)$exRsa['id'], $seenRsa, true)) $existingRsaRecords[] = $exRsa;
+                    }
+                }
             }
 
             $updArchiveRsa = $krfconn->prepare("
@@ -4408,6 +4541,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                         $exPocId
                     );
                     $updActivePocStmt->execute();
+                    as_set_poc_soi($krfconn, $exPocId, $soiId);
                 } else if ($insPocStmt) {
                     $insPocStmt->bind_param(
                         "sssssssdissiiidis",
@@ -4430,6 +4564,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                         $loginid
                     );
                     $insPocStmt->execute();
+                    as_set_poc_soi($krfconn, $krfconn->insert_id, $soiId);
                 }
 
                 if ($rsaStmt) {
@@ -4705,36 +4840,11 @@ if ($action == "GetActiveFinalDispatchDates") {
 
     // Validation 3: Check Available Balance of Stock Order
     if (!empty($allocateStockOrderNo) && $allocateStockOrderNo !== 'Not Allocated' && $intAllocQty > 0) {
-        $balStmt = $krfconn->prepare("
-            SELECT pso.quantity AS total_qty,
-                   (SELECT IFNULL(SUM(CASE WHEN LOWER(IFNULL(ppd.health_status, '')) = 'healthy' AND LOWER(IFNULL(ppd.status, '')) IN ('openstock', 'polyhouse', 'readytosale') THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)) ELSE 0 END), 0)
-                    FROM krf_polyhouse_plant_details ppd
-                    WHERE ppd.stockorder_no = pso.stockorder_no
-                   ) AS polyhouse_ready_qty,
-                   (SELECT IFNULL(SUM(poc.consumed_qty), 0)
-                    FROM krf_productionorder_consumed poc
-                    LEFT JOIN krf_provisional_sales_order prov ON (poc.psono = prov.psono)
-                    WHERE (poc.allocated_stockorderno = pso.stockorder_no OR (IFNULL(poc.allocated_stockorderno, '') = '' AND poc.stockorderno = pso.stockorder_no))
-                      AND (poc.psono != ? OR poc.psono IS NULL OR ? = '')
-                      AND LOWER(IFNULL(poc.confirmstatus, '')) IN ('confirmed', 'pending')
-                      AND LOWER(IFNULL(poc.status, '')) != 'dispatched'
-                      AND (prov.status IS NULL OR LOWER(prov.status) != 'draft')
-                      AND IFNULL(poc.tedit, '') = ''
-                   ) AS other_allocated_qty
-            FROM krf_production_stockorder pso
-            WHERE pso.stockorder_no = ? LIMIT 1
-        ");
-        if ($balStmt) {
-            $balStmt->bind_param("sss", $psono, $psono, $allocateStockOrderNo);
-            $balStmt->execute();
-            $bRes = $balStmt->get_result()->fetch_assoc();
-            $balStmt->close();
+        // Same formula as the Avail Bal column on the Allocate screen (shared function)
+        $bRes = as_batch_avail_bal($krfconn, $allocateStockOrderNo, $psono);
+        {
             if ($bRes) {
-                $psoTotal = intval($bRes['total_qty'] ?? 0);
-                $polyReady = intval($bRes['polyhouse_ready_qty'] ?? 0);
-                $effectiveCapacity = ($polyReady > 0) ? max($psoTotal, $polyReady) : $psoTotal;
-                $psoOtherAlloc = intval($bRes['other_allocated_qty'] ?? 0);
-                $availBal = max(0, $effectiveCapacity - $psoOtherAlloc);
+                $availBal = (int)$bRes['avail_bal'];
 
                 // Alert if requested quantity exceeds genuinely available balance
                 if (!$allowOverride && $intAllocQty > $availBal) {
@@ -4749,8 +4859,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 $chkSinglePpd = $krfconn->query("
                     SELECT COUNT(*) as total_trays,
                            SUM(CASE 
-                               WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock', 'loaded')
-                                 OR LOWER(TRIM(IFNULL(ppd.workingstatus, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'loaded')
+                               WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock')
                                THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(failurecount, 0) AS SIGNED))
                                ELSE 0 
                            END) as avail_plants
@@ -4770,8 +4879,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                         $chkParentSql = "
                             SELECT COUNT(*) as total_trays,
                                    SUM(CASE 
-                                       WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock', 'loaded')
-                                         OR LOWER(TRIM(IFNULL(ppd.workingstatus, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'loaded')
+                                       WHEN LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock')
                                        THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(failurecount, 0) AS SIGNED))
                                        ELSE 0 
                                    END) as avail_plants
@@ -4843,7 +4951,7 @@ if ($action == "GetActiveFinalDispatchDates") {
         // ----------------------------------------------------
         // 1. ORDER A: Update or Insert krf_productionorder_consumed
         // ----------------------------------------------------
-        $chkSql = "SELECT id, stockorderno, allocated_stockorderno, psono, original_stockorder_no, original_orderqty FROM krf_productionorder_consumed WHERE psono = ? AND product_id = ? AND IFNULL(tedit, '') = '' LIMIT 1";
+        $chkSql = "SELECT id, stockorderno, allocated_stockorderno, psono, original_stockorder_no, original_orderqty FROM krf_productionorder_consumed WHERE psono = ? AND product_id = ? AND IFNULL(tedit, '') = ''" . as_poc_line_cond($krfconn, $soiId, $psono, $productId) . " LIMIT 1";
         $chkStmt = $krfconn->prepare($chkSql);
         $chkStmt->bind_param("ss", $psono, $productId);
         $chkStmt->execute();
@@ -4911,6 +5019,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             );
             $uStmt->execute();
             $uStmt->close();
+            as_set_poc_soi($krfconn, $pocId, $soiId);
         } else {
             $sownStock = (!empty($originalStockOrderNo) && $originalStockOrderNo !== 'Not Allocated') ? $originalStockOrderNo : $allocateStockOrderNo;
             $existingStockOrderNo = $sownStock;
@@ -4941,6 +5050,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 $loginid
             );
             $iStmt->execute();
+            as_set_poc_soi($krfconn, $krfconn->insert_id, $soiId);
             $iStmt->close();
         }
         $chkStmt->close();
@@ -5092,7 +5202,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 ((psono = ? AND ? != '') AND (productid = ? OR productname = ?))
                 OR ((clientid = ? AND ? != '') AND (productid = ? OR productname = ?) AND (psono IS NULL OR psono = '' OR psono = ?))
             )
-            AND LOWER(IFNULL(status, '')) != 'cancel'
+            AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'dispatched')   -- dispatched rows are history, never cancelled on re-allocation
             AND (tedit IS NULL OR tedit = '')
         ");
         if ($exRsaAStmt) {
@@ -5214,7 +5324,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             $allocPsonoForB = $psono;
 
             // 4.1 Update or Insert krf_productionorder_consumed for Order B
-            $chkBStmt = $krfconn->prepare("SELECT id, sono, remark FROM krf_productionorder_consumed WHERE psono = ? AND product_id = ? AND IFNULL(tedit, '') = '' LIMIT 1");
+            $chkBStmt = $krfconn->prepare("SELECT id, sono, remark FROM krf_productionorder_consumed WHERE psono = ? AND product_id = ? AND IFNULL(tedit, '') = ''" . as_poc_line_cond($krfconn, $orderB_soiId, $orderB_psono, $orderB_prodId) . " LIMIT 1");
             $chkBStmt->bind_param("ss", $orderB_psono, $orderB_prodId);
             $chkBStmt->execute();
             $chkBRes = $chkBStmt->get_result();
@@ -5266,6 +5376,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                 );
                 $ubStmt->execute();
                 $ubStmt->close();
+                as_set_poc_soi($krfconn, $bPocId, $orderB_soiId);
             } else {
                 $insBPoc = "
                     INSERT INTO krf_productionorder_consumed 
@@ -5291,6 +5402,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                     $loginid
                 );
                 $ibStmt->execute();
+                as_set_poc_soi($krfconn, $krfconn->insert_id, $orderB_soiId);
                 $ibStmt->close();
             }
             $chkBStmt->close();
@@ -5371,7 +5483,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                     ((psono = ? AND ? != '') AND (productid = ? OR productname = ?))
                     OR ((clientid = ? AND ? != '') AND (productid = ? OR productname = ?) AND (psono IS NULL OR psono = '' OR psono = ?))
                 )
-                AND LOWER(IFNULL(status, '')) != 'cancel'
+                AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'dispatched')   -- dispatched rows are history, never cancelled on re-allocation
                 AND (tedit IS NULL OR tedit = '')
             ");
             if ($exRsaBStmt) {
@@ -5773,11 +5885,26 @@ if ($action == "GetActiveFinalDispatchDates") {
         $companyId = intval($soiData['companyid'] ?? 1);
         $subCompanyId = intval($soiData['subcompanyid'] ?? 1);
 
-        // Step 1: Update krf_sales_order_items
+        // Partial dispatch (less than the line still needs): split the order line.
+        // The OLD line keeps the pending qty, its allocation and the remaining delivery date; a NEW line is the dispatched part.
+        // From here on $soiId = the dispatched line (status, invoice line, trays); $origSoiId = the pending line.
+        $origSoiId = $soiId;
+        $isPartialSplit = false;
+        $remainingDeliveryDate = trim($_POST['remaining_delivery_date'] ?? '');
+        $linePendingQty = $itemQty - intval($soiData['dispatchedqty'] ?? 0);
+        if ($dispatchQty > 0 && $effDispatchQty < $linePendingQty && intval($soiData['dispatchedqty'] ?? 0) <= 0) {
+            $soiId = as_split_order_line($krfconn, $origSoiId, $effDispatchQty, $remainingDeliveryDate, $loginid);
+            $isPartialSplit = true;
+            // amounts / quantities of the DISPATCHED line from now on (invoice line is built from these)
+            $qNewLine = $krfconn->query("SELECT * FROM krf_sales_order_items WHERE id = " . (int)$soiId . " LIMIT 1");
+            if ($qNewLine && $newLineRow = $qNewLine->fetch_assoc()) $soiData = array_merge($soiData, $newLineRow);
+        }
+
+        // Step 1: Update krf_sales_order_items (dispatched line; dispatched qty is ADDED, never overwritten)
         $updSoi = "
             UPDATE krf_sales_order_items 
             SET status = 'Dispatched',
-                dispatchedqty = ?,
+                dispatchedqty = IFNULL(dispatchedqty, 0) + ?,
                 ammendedby = ?,
                 updateamended = NOW()
             WHERE id = ?
@@ -5790,7 +5917,15 @@ if ($action == "GetActiveFinalDispatchDates") {
         $sStmt->execute();
         $sStmt->close();
 
-        // Step 2: Update krf_productionorder_consumed
+        // Step 2: krf_productionorder_consumed — user rule (shared function, this order line only):
+        //   full qty = status only; less qty = old row keeps pending (stays allocated) + new FullDispatch row for the dispatched qty
+        $pocSplit = as_apply_dispatch_to_consumed($krfconn, [
+            'soi_id' => $origSoiId, 'new_row_soi_id' => ($isPartialSplit ? $soiId : 0), 'psono' => $psono, 'booked_product_id' => $productId,
+            'disp_product_id' => $productId, 'disp_product_name' => $productName, 'disp_batch' => $effStockOrder,
+            'qty' => $effDispatchQty, 'loginid' => $loginid
+        ]);
+        // Fallback (old behaviour) only when the line has no open rows linked to it (old unlinked data)
+        if ((int)$pocSplit['rows'] === 0) {
         $updPoc = "
             UPDATE krf_productionorder_consumed 
             SET status = 'dispatched',
@@ -5809,6 +5944,7 @@ if ($action == "GetActiveFinalDispatchDates") {
         $pocStmt->bind_param("isssss", $effDispatchQty, $loginid, $psono, $productId, $sono, $effStockOrder);
         $pocStmt->execute();
         $pocStmt->close();
+        }
 
         // Step 3: Update krf_readystock_allocation
         $updRsa = "
@@ -5816,17 +5952,25 @@ if ($action == "GetActiveFinalDispatchDates") {
             SET status = 'dispatched',
                 updated_by = ?,
                 updated_at = NOW()
-            WHERE (stockorder_no = ? OR allocate_stockorder_no = ?) 
-              AND productid = ? 
+            WHERE (stockorder_no = ? OR allocate_stockorder_no = ?)
+              AND (productid = ? OR productid IN (" . as_sql_in_list($krfconn, as_line_rsa_products($krfconn, $psono, $productId, array_map('trim', explode(',', (string)$effStockOrder)))) . "))
               AND (projectid = ? OR ? = 0)
+              AND (psono = ? OR IFNULL(psono, '') = '')   -- only this order (a pool batch is shared by several orders)
+              AND (tedit IS NULL OR tedit = '')
         ";
         $rsaDisStmt = $krfconn->prepare($updRsa);
         if (!$rsaDisStmt) {
             throw new Exception("Failed to prepare updRsa query: " . $krfconn->error);
         }
-        $rsaDisStmt->bind_param("ssssii", $loginid, $effStockOrder, $effStockOrder, $productId, $effProjectId, $effProjectId);
-        $rsaDisStmt->execute();
-        $rsaDisStmt->close();
+        if ($isPartialSplit) {
+            // dispatched plants -> a 'dispatched' row with the beds taken; the rest stays allocated for the next dispatch
+            $rsaDisStmt->close();
+            as_split_rsa_for_dispatch($krfconn, $psono, $productId, $effStockOrder, $effDispatchQty, $loginid);
+        } else {
+            $rsaDisStmt->bind_param("ssssiis", $loginid, $effStockOrder, $effStockOrder, $productId, $effProjectId, $effProjectId, $psono);
+            $rsaDisStmt->execute();
+            $rsaDisStmt->close();
+        }
 
         // Step 4 & 5: Determine Batch Type: Own Sown vs OpenStock / Trader
         $isOwnSown = false;
@@ -6045,6 +6189,9 @@ if ($action == "GetActiveFinalDispatchDates") {
         if ($invRow && !empty($invRow['id'])) {
             $invId = intval($invRow['id']);
             $existingInvNo = $invRow['invoiceno'];
+            // line totals BEFORE this dispatch changes the invoice lines (header is adjusted by the difference below)
+            $qLinesBefore = $krfconn->query("SELECT IFNULL(SUM(taxableamount),0) tx, IFNULL(SUM(cgst_amount),0) c, IFNULL(SUM(sgst_amount),0) s, IFNULL(SUM(igst_amount),0) i, IFNULL(SUM(tax_amount),0) t, IFNULL(SUM(amount),0) a FROM sales_invoice_items WHERE invoice_id = " . (int)$invId . " AND (tedit IS NULL OR tedit = '')");
+            $linesBefore = $qLinesBefore ? $qLinesBefore->fetch_assoc() : null;
 
             // Update sales_invoice header status to 'dispatched'
             $updInv = $krfconn->prepare("
@@ -6060,6 +6207,26 @@ if ($action == "GetActiveFinalDispatchDates") {
             $updInv->bind_param("si", $loginid, $invId);
             $updInv->execute();
             $updInv->close();
+
+            // Partial dispatch: an invoice line prepared earlier for the whole line now belongs to the dispatched part
+            // (its quantity and amounts become the dispatched part's; the pending part is invoiced on its next dispatch)
+            if ($isPartialSplit) {
+                $qOldSii = $krfconn->query("SELECT id FROM sales_invoice_items WHERE invoice_id = {$invId} AND original_soi_id = " . (int)$origSoiId . "
+                    AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('dispatched', 'cancelled') AND (tedit IS NULL OR tedit = '') LIMIT 1");
+                if ($qOldSii && $oldSii = $qOldSii->fetch_assoc()) {
+                    $mv = $krfconn->prepare("UPDATE sales_invoice_items SET original_soi_id = ?, quantity = ?, healthyqty = ?,
+                            taxableamount = ?, discount_amount = ?, cgst_amount = ?, sgst_amount = ?, igst_amount = ?, tax_amount = ?, amount = ?, updated_at = NOW()
+                        WHERE id = ?");
+                    if ($mv) {
+                        $mvTax = floatval($soiData['taxableamount'] ?? 0); $mvDisc = floatval($soiData['discount_amount'] ?? 0);
+                        $mvC = floatval($soiData['cgst_amount'] ?? 0); $mvS = floatval($soiData['sgst_amount'] ?? 0); $mvI = floatval($soiData['igst_amount'] ?? 0);
+                        $mvT = floatval($soiData['tax_amount'] ?? 0); $mvA = floatval($soiData['amount'] ?? 0); $mvId = (int)$oldSii['id'];
+                        $mv->bind_param("iiidddddddi", $soiId, $effDispatchQty, $effDispatchQty, $mvTax, $mvDisc, $mvC, $mvS, $mvI, $mvT, $mvA, $mvId);
+                        $mv->execute();
+                        $mv->close();
+                    }
+                }
+            }
 
             // Check if this item already has a line item in sales_invoice_items
             $chkSii = $krfconn->prepare("SELECT id FROM sales_invoice_items WHERE invoice_id = ? AND original_soi_id = ? LIMIT 1");
@@ -6129,6 +6296,30 @@ if ($action == "GetActiveFinalDispatchDates") {
                 );
                 $insItem->execute();
                 $insItem->close();
+            }
+
+            // Invoice header: add the CHANGE of the line totals (freight, other discount, round-off stay as they are)
+            $qLinesAfter = $krfconn->query("SELECT IFNULL(SUM(taxableamount),0) tx, IFNULL(SUM(cgst_amount),0) c, IFNULL(SUM(sgst_amount),0) s, IFNULL(SUM(igst_amount),0) i, IFNULL(SUM(tax_amount),0) t, IFNULL(SUM(amount),0) a FROM sales_invoice_items WHERE invoice_id = " . (int)$invId . " AND (tedit IS NULL OR tedit = '')");
+            $linesAfter = $qLinesAfter ? $qLinesAfter->fetch_assoc() : null;
+            if ($linesBefore && $linesAfter) {
+                $dTx = round($linesAfter['tx'] - $linesBefore['tx'], 2); $dC = round($linesAfter['c'] - $linesBefore['c'], 2);
+                $dS = round($linesAfter['s'] - $linesBefore['s'], 2); $dI = round($linesAfter['i'] - $linesBefore['i'], 2);
+                $dT = round($linesAfter['t'] - $linesBefore['t'], 2); $dA = round($linesAfter['a'] - $linesBefore['a'], 2);
+                if ($dTx != 0 || $dT != 0 || $dA != 0) {
+                    $hdr = $krfconn->prepare("UPDATE sales_invoice SET
+                            taxableamount = GREATEST(0, IFNULL(taxableamount, 0) + ?), cgst_amount = GREATEST(0, IFNULL(cgst_amount, 0) + ?),
+                            sgst_amount = GREATEST(0, IFNULL(sgst_amount, 0) + ?), igst_amount = GREATEST(0, IFNULL(igst_amount, 0) + ?),
+                            tax_amount = GREATEST(0, IFNULL(tax_amount, 0) + ?),
+                            invoiceamount = GREATEST(0, IFNULL(invoiceamount, 0) + ?), payableamount = GREATEST(0, IFNULL(payableamount, 0) + ?),
+                            balanceamount = GREATEST(0, IFNULL(payableamount, 0) - IFNULL(paidamount, 0)),   -- payableamount is already the new value here (SET runs left to right)
+                            updated_by = ?, updated_at = NOW()
+                        WHERE id = ?");
+                    if ($hdr) {
+                        $hdr->bind_param("dddddddsi", $dTx, $dC, $dS, $dI, $dT, $dA, $dA, $loginid, $invId);
+                        $hdr->execute();
+                        $hdr->close();
+                    }
+                }
             }
         } else {
             // Generate new dispatch invoice number
@@ -7077,7 +7268,7 @@ if ($action == "GetActiveFinalDispatchDates") {
                         SUM(CASE WHEN LOWER(IFNULL(ppd.health_status, '')) IN ('healthy','unhealthy') AND LOWER(IFNULL(ppd.status, '')) IN ('openstock', 'polyhouse', 'readytosale') THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)) ELSE 0 END) AS polyhouse_plant_qty,
                         SUM(CASE WHEN LOWER(IFNULL(ppd.health_status, '')) IN ('healthy','unhealthy') AND (LOWER(IFNULL(ppd.status, '')) IN ('readytosale', 'openstock') OR LOWER(IFNULL(ppd.workingstatus, '')) IN ('readytosale', 'openstock')) THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)) ELSE 0 END) AS ready_plant_qty,
                         GROUP_CONCAT(DISTINCT ph.polyhousename SEPARATOR ', ') AS polyhouse_names,
-                        GROUP_CONCAT(DISTINCT NULLIF(TRIM(ppd.bedrackname), '') SEPARATOR ', ') AS bed_numbers
+                        GROUP_CONCAT(DISTINCT NULLIF(TRIM(ppd.bed_no), '') SEPARATOR ', ') AS bed_numbers
                     FROM krf_polyhouse_plant_details ppd
                     LEFT JOIN krf_polyhouse_master ph ON ppd.polyhouseid = ph.polyhouseid
                     WHERE ppd.stockorder_no IN ({$phInList})
@@ -8039,8 +8230,11 @@ if ($action == "GetActiveFinalDispatchDates") {
                     percentextrashifting = ?,
                     extraqtyforshifting = ?,
                     updated_at = NOW()
-                WHERE ((sono = ? AND stockorderno = ?) OR (psono = ? AND stockorderno = ?))
-                   OR (allocated_stockorderno = ? AND (sono = ? OR psono = ?))
+                WHERE (
+                        ((sono = ? AND stockorderno = ?) OR (psono = ? AND stockorderno = ?))
+                        OR (allocated_stockorderno = ? AND (sono = ? OR psono = ?))
+                      )
+                  AND IFNULL(tedit, '') = ''   -- only open rows; closed (edited / deallocated) rows are history
             ");
             if ($updPoc) {
                 $updPoc->bind_param(
@@ -9571,7 +9765,7 @@ if ($action == "GetActiveFinalDispatchDates") {
 
             // AUTO-MARK RSO / SO ORDERS: Automatically mark active trays as Loaded
             if (!$isBoxPacking && !empty($stkNo) && preg_match('/^(RSO|SO)-/i', trim($stkNo))) {
-                autoMarkRsoTraysAsLoaded($krfconn, $psono, $stkNo, $totPlts, $effClientId, $loginid, $dinvoiceno);
+                autoMarkRsoTraysAsLoaded($krfconn, $psono, $stkNo, $totPlts, $effClientId, $loginid, $dinvoiceno, $pId, $prodName);
             }
         }
 
@@ -10972,6 +11166,8 @@ if ($action == "GetActiveFinalDispatchDates") {
                     $pocRemRemark = "Remaining unallocated balance of " . number_format($pendingQty) . " plants scheduled for {$formattedNewDate}";
                     $insPoc->bind_param("sssssdiss", $pPsono, $pSono, $pStkNo, $pProdId, $pProdName, $pendingQty, $pProjId, $loginid, $pocRemRemark);
                     $insPoc->execute();
+                    // the new pending line gets its own consumed row: link it to the new order line
+                    if (!empty($newSoiId)) $krfconn->query("UPDATE krf_productionorder_consumed SET soi_id = " . (int)$newSoiId . " WHERE id = " . (int)$krfconn->insert_id);
                     $insPoc->close();
                 }
 

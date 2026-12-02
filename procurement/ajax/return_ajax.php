@@ -57,7 +57,7 @@ function ret_grn(mysqli $krf, mysqli $hrm, int $grnId): array
 {
     $g = proc_row($krf,
         "SELECT g.grn_id, g.grn_no, g.grn_date, g.location_id, g.vendor_invoice_no, g.status, g.po_id,
-                p.po_no, p.vendor_name, p.vendor_gstno, p.tax_type
+                p.po_no, p.vendor_name, p.vendor_gstno, COALESCE(g.tax_type, p.tax_type) AS tax_type
          FROM proc_grn g JOIN proc_po p ON p.po_id = g.po_id WHERE g.grn_id = ?", 'i', [$grnId]);
     if (!$g) {
         throw new Exception('Receipt not found.');
@@ -68,7 +68,7 @@ function ret_grn(mysqli $krf, mysqli $hrm, int $grnId): array
     $lines = [];
     foreach (proc_rows($krf,
         "SELECT gi.grn_item_id, gi.item_id, gi.accepted_qty, gi.returned_qty, gi.conversion_factor, gi.batch_no,
-                pi.item_name, pi.unit_name, gi.rate, pi.discount_pct, pi.gst_pct, m.base_uom
+                pi.item_name, pi.unit_name, gi.rate, pi.discount_pct, gi.gst_pct, m.base_uom, gi.taxable_amount, gi.discount_amount
          FROM proc_grn_items gi JOIN proc_po_items pi ON pi.po_item_id = gi.po_item_id
          LEFT JOIN inventory_purchase_item_master m ON m.item_id = gi.item_id
          WHERE gi.grn_id = ? AND gi.accepted_qty > 0 ORDER BY pi.line_no, gi.grn_item_id", 'i', [$grnId]) as $l) {
@@ -88,6 +88,7 @@ function ret_grn(mysqli $krf, mysqli $hrm, int $grnId): array
             'rate'        => (float) $l['rate'],
             'disc_pct'    => (float) $l['discount_pct'],
             'gst_pct'     => (float) $l['gst_pct'],
+            'disc_ratio'  => (float) $l['taxable_amount'] > 0 ? round((float) $l['discount_amount'] / (float) $l['taxable_amount'], 6) : 0,   // receipt discount share
         ];
     }
     $locs = proc_locations($hrm);
@@ -136,11 +137,11 @@ function ret_save(mysqli $krf, mysqli $hrm): array
             throw new Exception('Return date cannot be before the date it was received (' . date('d-m-Y', strtotime($g['grn_date'])) . ').');
         }
         $po = proc_row($krf, "SELECT po_id, po_no, tax_type FROM proc_po WHERE po_id = ?", 'i', [(int) $g['po_id']]);
-        $inter = $po['tax_type'] === 'INTER';
+        $inter = ($g['tax_type'] ?: $po['tax_type']) === 'INTER';   // as on the receipt
 
         $grnLines = [];
         foreach (proc_rows($krf,
-            "SELECT gi.*, pi.item_name, pi.unit_name, gi.rate AS po_rate, pi.discount_pct, pi.gst_pct AS po_gst
+            "SELECT gi.*, pi.item_name, pi.unit_name, gi.rate AS po_rate, pi.discount_pct, gi.gst_pct AS po_gst
              FROM proc_grn_items gi JOIN proc_po_items pi ON pi.po_item_id = gi.po_item_id
              WHERE gi.grn_id = ? FOR UPDATE", 'i', [$grnId]) as $l) {
             $grnLines[(int) $l['grn_item_id']] = $l;
@@ -171,10 +172,16 @@ function ret_save(mysqli $krf, mysqli $hrm): array
                 throw new Exception("{$name}: only " . proc_qty($left) . " {$l['unit_name']} can be returned from this delivery.");
             }
             $calc = proc_calc_line($qty, (float) $l['po_rate'], (float) $l['discount_pct'], (float) $l['po_gst'], $inter);
+            // The receipt had a discount on the whole bill: take this line's share off the returned value too
+            if ((float) $l['discount_amount'] > 0 && (float) $l['taxable_amount'] > 0) {
+                $net = round($calc['taxable'] * (1 - (float) $l['discount_amount'] / (float) $l['taxable_amount']), 2);
+                $calc = ret_line_from_taxable($net, (float) $l['po_gst'], $inter) + $calc;
+            }
             $lines[] = [
                 'grn_item_id' => $gid, 'po_item_id' => (int) $l['po_item_id'], 'item_id' => (int) $l['item_id'], 'seed_id' => $l['seed_id'],
                 'item_name' => $name, 'conv' => (float) $l['conversion_factor'], 'qty' => $qty,
                 'base' => round($qty * (float) $l['conversion_factor'], 3), 'rate' => (float) $l['po_rate'], 'gst_pct' => (float) $l['po_gst'],
+                'hsn' => (string) ($l['hsn_code'] ?? ''),
                 'reason' => mb_substr(trim((string) ($_POST['r_reason'][$k] ?? '')), 0, 300),
             ] + $calc;
         }
@@ -182,32 +189,35 @@ function ret_save(mysqli $krf, mysqli $hrm): array
             throw new Exception('Please enter the quantity to return for at least one item.');
         }
 
-        $taxable = $gst = 0.0;
+        $taxable = $gst = $cgst = $sgst = $igst = 0.0;
         foreach ($lines as $l) {
             $taxable = round($taxable + $l['taxable'], 2);
-            $gst = round($gst + $l['gst'], 2);
+            $cgst = round($cgst + $l['cgst'], 2);
+            $sgst = round($sgst + $l['sgst'], 2);
+            $igst = round($igst + $l['igst'], 2);
         }
+        $gst = round($cgst + $sgst + $igst, 2);
         $total = round($taxable + $gst, 2);
 
         $no = proc_next_doc_no($krf, 'PRN', $date);
         $stmt = proc_exec($krf,
             "INSERT INTO proc_return (return_no, projectid, grn_id, po_id, vendor_paytoid, location_id, return_date, reason, debit_note_no,
-                    status, taxable_amount, gst_amount, total_amount, remarks, created_by, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Posted', ?, ?, ?, ?, ?, NOW())",
-            'siiiiisss' . 'ddd' . 'ss',
+                    status, taxable_amount, gst_amount, cgst_amount, sgst_amount, igst_amount, total_amount, remarks, created_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Posted', ?, ?, ?, ?, ?, ?, ?, ?, NOW())",
+            'siiiiisss' . 'dddddd' . 'ss',
             [$no, $projectid, $grnId, (int) $g['po_id'], (int) $g['vendor_paytoid'], (int) $g['location_id'], $date, $reason, $debitNote,
-             $taxable, $gst, $total, $remarks, $user]);
+             $taxable, $gst, $cgst, $sgst, $igst, $total, $remarks, $user]);
         $retId = (int) $stmt->insert_id;
         $stmt->close();
 
         foreach ($lines as $l) {
             proc_exec($krf,
                 "INSERT INTO proc_return_items (return_id, grn_item_id, po_item_id, item_id, seed_id, unit_id, conversion_factor, qty, base_qty,
-                        rate, taxable_amount, gst_pct, gst_amount, line_total, reason)
-                 VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                'iiiis' . 'dddddddd' . 's',
+                        rate, taxable_amount, gst_pct, cgst_amount, sgst_amount, igst_amount, gst_amount, line_total, reason, hsn_code)
+                 VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                'iiiis' . 'ddddddddddd' . 'ss',
                 [$retId, $l['grn_item_id'], $l['po_item_id'], $l['item_id'], $l['seed_id'], $l['conv'], $l['qty'], $l['base'],
-                 $l['rate'], $l['taxable'], $l['gst_pct'], $l['gst'], $l['total'], $l['reason']]);
+                 $l['rate'], $l['taxable'], $l['gst_pct'], $l['cgst'], $l['sgst'], $l['igst'], $l['gst'], $l['total'], $l['reason'], $l['hsn']]);
             proc_exec($krf, "UPDATE proc_grn_items SET returned_qty = returned_qty + ? WHERE grn_item_id = ?", 'di', [$l['qty'], $l['grn_item_id']]);
             proc_exec($krf, "UPDATE proc_po_items SET returned_qty = returned_qty + ? WHERE po_item_id = ?", 'di', [$l['qty'], $l['po_item_id']]);
             proc_stock_move($krf, $l['item_id'], (int) $g['location_id'], -$l['base'], 'PROC_RETURN', $retId,
@@ -289,4 +299,19 @@ function ret_cancel(mysqli $krf, int $retId, string $reason): string
         throw $e;
     }
     return $r['return_no'];
+}
+
+/** Line figures from a value before GST, same keys as proc_calc_line. */
+function ret_line_from_taxable(float $taxable, float $gstPct, bool $inter): array
+{
+    if ($inter) {
+        $igst = round($taxable * $gstPct / 100, 2);
+        $cgst = $sgst = 0.0;
+    } else {
+        $cgst = round($taxable * $gstPct / 200, 2);
+        $sgst = $cgst;
+        $igst = 0.0;
+    }
+    $gst = round($cgst + $sgst + $igst, 2);
+    return ['taxable' => $taxable, 'cgst' => $cgst, 'sgst' => $sgst, 'igst' => $igst, 'gst' => $gst, 'total' => round($taxable + $gst, 2)];
 }

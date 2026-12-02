@@ -54,8 +54,7 @@ if (!function_exists('as_batch_ph_avail')) {
         $sqlFor = function ($s) use ($krfconn) {
             $e = $krfconn->real_escape_string($s);
             return "SELECT IFNULL(SUM(CASE
-                        WHEN LOWER(TRIM(IFNULL(status, ''))) IN ('polyhouse','readytosale','partial dispatched','partialdispatched','openstock','loaded')
-                          OR LOWER(TRIM(IFNULL(workingstatus, ''))) IN ('polyhouse','readytosale','partial dispatched','partialdispatched','loaded')
+                        WHEN LOWER(TRIM(IFNULL(status, ''))) IN ('polyhouse','readytosale','partial dispatched','partialdispatched','openstock')
                         THEN GREATEST(0, CAST(IFNULL(qtypertray,0) AS SIGNED) - CAST(IFNULL(failurecount,0) AS SIGNED)) ELSE 0 END), 0) AS p
                     FROM krf_polyhouse_plant_details
                     WHERE stockorder_no = '{$e}' AND (tedit IS NULL OR tedit = '')";
@@ -73,36 +72,67 @@ if (!function_exists('as_batch_ph_avail')) {
     }
 }
 
-if (!function_exists('as_batch_free_balance')) {
-    // Same formula as UpdateAllocation's save-time check:
-    // max(order qty, healthy ready plants) - plants promised to other orders (not $excludePsono).
-    function as_batch_free_balance($krfconn, $stk, $excludePsono) {
+if (!function_exists('as_batch_avail_bal')) {
+    // Avail Bal of a batch for an order — SAME formula as the Avail Bal column on the Allocate screen:
+    //   available  = status Polyhouse/Readytosale/Partial Dispatched/PartialDispatched/Openstock (qty − failurecount), tedit empty
+    //   ph total   = all trays (tedit empty)
+    //   consumed   = other statuses (full qty) + failurecount of available trays,
+    //                WITHOUT Loaded / Ready To Dispatch / Final Dispatch / Dispatched (those are in Assigned already)
+    //   assigned   = plants allocated to OTHER orders (not $excludePsono)
+    //   Avail Bal  = 0 if nothing in PH, else MIN(available, MAX(ord, ph total) − assigned − consumed)
+    // RSO batch with no trays of its own: parent batch plants (same as the screen). Returns null if the batch is unknown.
+    function as_batch_avail_bal($krfconn, $stk, $excludePsono) {
+        $av = "LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('polyhouse', 'readytosale', 'partial dispatched', 'partialdispatched', 'openstock')";
+        $od = "LOWER(TRIM(IFNULL(ppd.status, ''))) IN ('loaded', 'readytodispatch', 'ready to dispatch', 'final dispatch', 'finaldispatch', 'dispatched', 'fulldispatch', 'full dispatch')";
         $st = $krfconn->prepare("
             SELECT pso.quantity AS total_qty,
-                   (SELECT IFNULL(SUM(CASE WHEN LOWER(IFNULL(ppd.health_status, '')) = 'healthy' AND LOWER(IFNULL(ppd.status, '')) IN ('openstock', 'polyhouse', 'readytosale') THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)) ELSE 0 END), 0)
-                    FROM krf_polyhouse_plant_details ppd WHERE ppd.stockorder_no = pso.stockorder_no) AS polyhouse_ready_qty,
+                   (SELECT IFNULL(SUM(CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED)), 0)
+                    FROM krf_polyhouse_plant_details ppd WHERE ppd.stockorder_no = pso.stockorder_no AND (ppd.tedit IS NULL OR ppd.tedit = '')) AS ph_total,
+                   (SELECT IFNULL(SUM(CASE WHEN {$av} THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)) ELSE 0 END), 0)
+                    FROM krf_polyhouse_plant_details ppd WHERE ppd.stockorder_no = pso.stockorder_no AND (ppd.tedit IS NULL OR ppd.tedit = '')) AS ph_avail,
+                   (SELECT IFNULL(SUM(CASE WHEN {$av} THEN LEAST(CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED), GREATEST(0, CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)))
+                                           WHEN {$od} THEN 0 ELSE CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) END), 0)
+                    FROM krf_polyhouse_plant_details ppd WHERE ppd.stockorder_no = pso.stockorder_no AND (ppd.tedit IS NULL OR ppd.tedit = '')) AS consumed_for_bal,
                    (SELECT IFNULL(SUM(poc.consumed_qty), 0)
                     FROM krf_productionorder_consumed poc
                     LEFT JOIN krf_provisional_sales_order prov ON (poc.psono = prov.psono)
                     WHERE (poc.allocated_stockorderno = pso.stockorder_no OR (IFNULL(poc.allocated_stockorderno, '') = '' AND poc.stockorderno = pso.stockorder_no))
                       AND (poc.psono != ? OR poc.psono IS NULL OR ? = '')
-                      AND LOWER(IFNULL(poc.confirmstatus, '')) IN ('confirmed', 'pending')
-                      AND LOWER(IFNULL(poc.status, '')) != 'dispatched'
+                      -- same as the Assigned column: confirmed rows of other orders, dispatched ones included
+                      AND LOWER(TRIM(IFNULL(poc.confirmstatus, ''))) = 'confirmed'
                       AND (prov.status IS NULL OR LOWER(prov.status) != 'draft')
                       AND IFNULL(poc.tedit, '') = '') AS other_allocated_qty
             FROM krf_production_stockorder pso
             WHERE pso.stockorder_no = ? LIMIT 1
         ");
-        if (!$st) return 0;
+        if (!$st) return null;
         $st->bind_param("sss", $excludePsono, $excludePsono, $stk);
         $st->execute();
         $r = $st->get_result()->fetch_assoc();
         $st->close();
-        if (!$r) return 0;
-        $total = intval($r['total_qty'] ?? 0);
-        $ready = intval($r['polyhouse_ready_qty'] ?? 0);
-        $cap = ($ready > 0) ? max($total, $ready) : $total;
-        return max(0, $cap - intval($r['other_allocated_qty'] ?? 0));
+        if (!$r) return null;
+        $ord = intval($r['total_qty'] ?? 0);
+        $phTotal = intval($r['ph_total'] ?? 0);
+        $phAvail = intval($r['ph_avail'] ?? 0);
+        $consumed = intval($r['consumed_for_bal'] ?? 0);
+        $other = intval($r['other_allocated_qty'] ?? 0);
+        if ($phTotal <= 0) {
+            // RSO batch without its own trays: use the parent batch's plants in PH (as the screen does)
+            $pa = as_batch_ph_avail($krfconn, $stk);
+            $phTotal = ($ord > 0) ? min($ord, $pa) : $pa;
+            $phAvail = $phTotal;
+            $consumed = 0;
+        }
+        $bal = ($phTotal <= 0 || $phAvail <= 0) ? 0 : min($phAvail, max(0, max($ord, $phTotal) - ($other + $consumed)));
+        return ['avail_bal' => $bal, 'ord' => $ord, 'ph_total' => $phTotal, 'ph_avail' => $phAvail, 'consumed' => $consumed, 'other' => $other];
+    }
+}
+
+if (!function_exists('as_batch_free_balance')) {
+    // Free plants of a batch for an order = Avail Bal (same formula as the Allocate screen).
+    function as_batch_free_balance($krfconn, $stk, $excludePsono) {
+        $b = as_batch_avail_bal($krfconn, $stk, $excludePsono);
+        return $b ? (int)$b['avail_bal'] : 0;
     }
 }
 
@@ -357,11 +387,11 @@ if (!function_exists('as_apply_swaps')) {
         // Copy of B's row with new qty / batch. Columns not listed get table defaults.
         $insCopy = $krfconn->prepare("
             INSERT INTO krf_productionorder_consumed
-                (psono, sono, stockorderno, product_id, product_name, consumed_qty, wastage_qty, projectid, created_by, created_at, updated_at,
+                (soi_id, psono, sono, stockorderno, product_id, product_name, consumed_qty, wastage_qty, projectid, created_by, created_at, updated_at,
                  confirmstatus, remark, original_stockorder_no, original_orderqty, allocated_stockorderno, allocated_psono,
                  allocate_healthyplant, allocate_unhealthyplant, isshifted, percentextrashifting, extraqtyforshifting,
                  dispatchedqty, allocatedby, allocatedat, status, tedit, teditremark)
-            SELECT psono, sono, stockorderno, product_id, product_name, ?, wastage_qty, projectid, ?, NOW(), NOW(),
+            SELECT soi_id, psono, sono, stockorderno, product_id, product_name, ?, wastage_qty, projectid, ?, NOW(), NOW(),
                    'Confirmed', CONCAT(IFNULL(remark,''), ?), original_stockorder_no, original_orderqty, ?, ?,
                    IF(IFNULL(allocate_healthyplant,0) > 0, ?, allocate_healthyplant), ?, isshifted, percentextrashifting, ?,
                    dispatchedqty, ?, NOW(), status, NULL, NULL
@@ -499,5 +529,342 @@ if (!function_exists('as_swap_bed_rows')) {
         }
         $close->close();
         $ins->close();
+    }
+}
+
+if (!function_exists('as_poc_line_cond')) {
+    // SQL condition: only the consumed rows of ONE order line (krf_sales_order_items.id).
+    // Rows not yet linked (soi_id NULL) count only when the order has just one line of this product
+    // (same product on 2+ lines with different delivery dates must never mix). '' when the line is unknown.
+    function as_poc_line_cond($krfconn, $soiId, $psono, $productId, $alias = '') {
+        $soiId = (int)$soiId;
+        if ($soiId <= 0) return '';
+        $a = $alias !== '' ? $alias . '.' : '';
+        $ep = $krfconn->real_escape_string((string)$psono);
+        $ed = $krfconn->real_escape_string((string)$productId);
+        return " AND ({$a}soi_id = {$soiId} OR ({$a}soi_id IS NULL AND (SELECT COUNT(*) FROM krf_sales_order_items s_l
+                    WHERE s_l.psono = '{$ep}' AND s_l.product_id = '{$ed}' AND IFNULL(s_l.tedit, '') = '') <= 1))";
+    }
+}
+
+if (!function_exists('as_line_rsa_products')) {
+    // Product ids under which an order line's krf_readystock_allocation rows are saved.
+    // A batch of another variety can be given to a line (VNR 446 line gets an UNNATI batch): the allocation row then
+    // carries the BATCH's product, while the order line / consumed row / invoice keep the order's product.
+    // So: the line's own product + the product saved on this order's allocation rows of the line's batches
+    // (batches = $batches, else the line's open consumed rows), except a product that another open line of the same
+    // order books itself (that line's rows must never be touched).
+    function as_line_rsa_products($krfconn, $psono, $orderPid, array $batches = []) {
+        $orderPid = trim((string)$orderPid);
+        $out = $orderPid !== '' ? [$orderPid] : [];
+        $psono = trim((string)$psono);
+        if ($psono === '' || $orderPid === '') return $out;
+        $ep = $krfconn->real_escape_string($psono);
+        $ed = $krfconn->real_escape_string($orderPid);
+        $batches = array_values(array_unique(array_filter(array_map('trim', $batches))));
+        if (empty($batches)) {
+            $res = $krfconn->query("SELECT DISTINCT COALESCE(NULLIF(TRIM(allocated_stockorderno), ''), TRIM(stockorderno)) AS b
+                FROM krf_productionorder_consumed
+                WHERE psono = '{$ep}' AND product_id = '{$ed}' AND IFNULL(tedit, '') = ''
+                  AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'cancelled')");
+            while ($res && $r = $res->fetch_assoc()) if ($r['b'] !== '' && $r['b'] !== null) $batches[] = $r['b'];
+        }
+        if (empty($batches)) return $out;
+        $in = implode(',', array_map(function ($b) use ($krfconn) { return "'" . $krfconn->real_escape_string($b) . "'"; }, $batches));
+        $res = $krfconn->query("SELECT DISTINCT TRIM(productid) AS pid FROM krf_readystock_allocation
+            WHERE psono = '{$ep}' AND COALESCE(NULLIF(TRIM(allocate_stockorder_no), ''), TRIM(stockorder_no)) IN ({$in})
+              AND NULLIF(TRIM(IFNULL(productid, '')), '') IS NOT NULL AND TRIM(productid) <> '{$ed}'");
+        $extra = [];
+        while ($res && $r = $res->fetch_assoc()) $extra[] = (string)$r['pid'];
+        if (empty($extra)) return $out;
+        $other = [];
+        $res = $krfconn->query("SELECT DISTINCT TRIM(product_id) AS pid FROM krf_sales_order_items
+            WHERE psono = '{$ep}' AND IFNULL(tedit, '') = '' AND TRIM(product_id) <> '{$ed}'");
+        while ($res && $r = $res->fetch_assoc()) $other[] = (string)$r['pid'];
+        foreach ($extra as $p) if (!in_array($p, $other, true)) $out[] = $p;
+        return array_values(array_unique($out));
+    }
+}
+
+if (!function_exists('as_sql_in_list')) {
+    // 'a','b' list for SQL IN (...), escaped.
+    function as_sql_in_list($krfconn, array $vals) {
+        $vals = array_values(array_unique(array_map('strval', $vals)));
+        if (empty($vals)) return "''";
+        return implode(',', array_map(function ($v) use ($krfconn) { return "'" . $krfconn->real_escape_string($v) . "'"; }, $vals));
+    }
+}
+
+if (!function_exists('as_set_poc_soi')) {
+    // Link a consumed row to its order line (only if not linked yet).
+    function as_set_poc_soi($krfconn, $pocId, $soiId) {
+        $pocId = (int)$pocId; $soiId = (int)$soiId;
+        if ($pocId <= 0 || $soiId <= 0) return;
+        $krfconn->query("UPDATE krf_productionorder_consumed SET soi_id = {$soiId} WHERE id = {$pocId} AND soi_id IS NULL");
+    }
+}
+
+if (!function_exists('as_copy_row')) {
+    // Copy one row of $table (all columns except id) with some columns changed. Returns the new id.
+    function as_copy_row($krfconn, $table, $id, array $set) {
+        static $cols = [];
+        if (!isset($cols[$table])) {
+            $cols[$table] = [];
+            $rc = $krfconn->query("SHOW COLUMNS FROM `{$table}`");
+            while ($rc && $c = $rc->fetch_assoc()) if ($c['Field'] !== 'id') $cols[$table][] = $c['Field'];
+        }
+        $sel = []; $types = ''; $vals = [];
+        foreach ($cols[$table] as $c) {
+            if (array_key_exists($c, $set)) {
+                if ($set[$c] === null) { $sel[] = 'NULL'; }
+                else { $sel[] = '?'; $types .= 's'; $vals[] = (string)$set[$c]; }
+            } else $sel[] = "`{$c}`";
+        }
+        $st = $krfconn->prepare("INSERT INTO `{$table}` (`" . implode('`,`', $cols[$table]) . "`) SELECT " . implode(',', $sel) . " FROM `{$table}` WHERE id = ?");
+        if (!$st) throw new Exception("Copy in {$table} failed: " . $krfconn->error);
+        $types .= 'i'; $vals[] = (int)$id;
+        $st->bind_param($types, ...$vals);
+        if (!$st->execute()) throw new Exception("Copy in {$table} failed: " . $st->error);
+        $newId = (int)$krfconn->insert_id;
+        $st->close();
+        return $newId;
+    }
+}
+
+if (!function_exists('as_apply_dispatch_to_consumed')) {
+    /**
+     * Dispatch of one ORDER LINE -> krf_productionorder_consumed (user's rule, 2026-12-02):
+     *  - same product, dispatched qty = allocated qty    -> only status (FullDispatch) on the line's rows
+     *  - dispatched qty < allocated qty                  -> old row keeps the PENDING qty (stays allocated, same batch)
+     *                                                       + ONE new row for the dispatched qty with status FullDispatch
+     *  - product changed (dispatched as another product) -> same split; the new row carries the dispatched product
+     *                                                       (and batch); an old row left with 0 pending is closed
+     * Rows are those of this line only (soi_id; see as_poc_line_cond), open and not yet dispatched.
+     * $o: soi_id, psono, booked_product_id, disp_product_id, disp_product_name, disp_batch (optional), qty, loginid
+     * Returns ['rows' => rows found, 'full' => n, 'split' => n, 'closed' => n, 'left' => qty not matched].
+     */
+    function as_apply_dispatch_to_consumed($krfconn, array $o) {
+        $soiId = (int)($o['soi_id'] ?? 0);
+        $psono = trim((string)($o['psono'] ?? ''));
+        $booked = trim((string)($o['booked_product_id'] ?? ''));
+        $dispPid = trim((string)($o['disp_product_id'] ?? ''));
+        $dispPname = trim((string)($o['disp_product_name'] ?? ''));
+        $dispBatch = trim((string)($o['disp_batch'] ?? ''));
+        $qty = (int)round((float)($o['qty'] ?? 0));
+        $login = (string)($o['loginid'] ?? 'system');
+        // order line split on partial dispatch: dispatched rows belong to the NEW (dispatched) line
+        $newSoi = (int)($o['new_row_soi_id'] ?? 0);
+        $out = ['rows' => 0, 'full' => 0, 'split' => 0, 'closed' => 0, 'left' => $qty];
+        if ($psono === '' || $booked === '' || $qty <= 0) return $out;
+        $changed = ($dispPid !== '' && $dispPid !== $booked);
+
+        $ep = $krfconn->real_escape_string($psono);
+        $eb = $krfconn->real_escape_string($booked);
+        $res = $krfconn->query("SELECT id, consumed_qty, allocate_healthyplant, stockorderno, allocated_stockorderno
+            FROM krf_productionorder_consumed
+            WHERE psono = '{$ep}' AND product_id = '{$eb}' AND IFNULL(tedit, '') = ''
+              AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('dispatched', 'fulldispatch', 'cancelled', 'cancel')
+              " . as_poc_line_cond($krfconn, $soiId, $psono, $booked) . "
+            ORDER BY id ASC");
+        $rows = [];
+        while ($res && $r = $res->fetch_assoc()) $rows[] = $r;
+        $out['rows'] = count($rows);
+        if (!$rows) return $out;
+
+        $now = date('d-M-Y H:i');
+        $stamp = date('Y-m-d H:i:s');
+        $full = $krfconn->prepare("UPDATE krf_productionorder_consumed
+            SET status = 'FullDispatch', dispatchedqty = CAST(consumed_qty AS SIGNED), dispatchedby = ?, dispatchedat = NOW(), updated_at = NOW(),
+                soi_id = IF(? > 0, ?, soi_id)
+            WHERE id = ? AND IFNULL(tedit, '') = ''");
+        $fullSoi = $newSoi > 0 ? $newSoi : 0;
+        if (!$full) throw new Exception("Consumed update failed: " . $krfconn->error);
+        $left = $qty;
+        foreach ($rows as $r) {
+            if ($left <= 0) break;
+            $rid = (int)$r['id'];
+            $rq = (int)round((float)$r['consumed_qty']);
+            if ($rq <= 0) continue;
+            $take = min($rq, $left);
+            if (!$changed && $take === $rq) {
+                // whole row dispatched with the same product: status only
+                $full->bind_param("siii", $login, $fullSoi, $fullSoi, $rid);
+                $full->execute();
+                $out['full']++;
+            } else {
+                // ONE new row for the dispatched part (status FullDispatch)
+                $hp = (int)($r['allocate_healthyplant'] ?? 0);
+                $set = [
+                    'consumed_qty' => $take,
+                    'allocate_healthyplant' => $hp > 0 ? $take : $hp,
+                    'status' => 'FullDispatch',
+                    'dispatchedqty' => $take,
+                    'dispatchedby' => $login,
+                    'dispatchedat' => $stamp,
+                    'created_at' => $stamp,
+                    'updated_at' => $stamp,
+                    'tedit' => null,
+                    'teditremark' => null,
+                    'remark' => "Dispatched {$take} of row #{$rid}" . ($changed ? " as product {$dispPid}" : "") . " on {$now} by {$login}",
+                ];
+                if ($newSoi > 0) $set['soi_id'] = $newSoi; elseif ($soiId > 0) $set['soi_id'] = $soiId;
+                if ($changed) {
+                    $set['product_id'] = $dispPid;
+                    if ($dispPname !== '') $set['product_name'] = $dispPname;
+                    if ($dispBatch !== '') { $set['stockorderno'] = $dispBatch; $set['allocated_stockorderno'] = $dispBatch; }
+                }
+                $newId = as_copy_row($krfconn, 'krf_productionorder_consumed', $rid, $set);
+
+                // old row keeps the pending qty (still allocated), or is closed when nothing is left
+                $pending = $rq - $take;
+                if ($pending > 0) {
+                    $u = $krfconn->prepare("UPDATE krf_productionorder_consumed
+                        SET consumed_qty = ?,
+                            allocate_healthyplant = IF(IFNULL(allocate_healthyplant, 0) > 0, GREATEST(0, allocate_healthyplant - ?), allocate_healthyplant),
+                            remark = CONCAT(IFNULL(remark, ''), ?), updated_at = NOW(),
+                            soi_id = IF(soi_id IS NULL AND ? > 0, ?, soi_id)
+                        WHERE id = ? AND IFNULL(tedit, '') = ''");
+                    $note = " | {$take} dispatched (row #{$newId}), {$pending} pending";
+                    $u->bind_param("iisiii", $pending, $take, $note, $soiId, $soiId, $rid);
+                    $u->execute();
+                    $u->close();
+                    $out['split']++;
+                } else {
+                    $u = $krfconn->prepare("UPDATE krf_productionorder_consumed
+                        SET tedit = '1', confirmstatus = 'product_changed', teditremark = ?, updated_at = NOW()
+                        WHERE id = ? AND IFNULL(tedit, '') = ''");
+                    $note = "All {$take} dispatched as product {$dispPid} (row #{$newId}) on {$now} by {$login}";
+                    $u->bind_param("si", $note, $rid);
+                    $u->execute();
+                    $u->close();
+                    $out['closed']++;
+                }
+            }
+            $left -= $take;
+        }
+        $full->close();
+        $out['left'] = max(0, $left);
+        return $out;
+    }
+}
+
+if (!function_exists('as_split_bed_json')) {
+    // Split an allocatedbed JSON into the dispatched part ($take plants, taken bed by bed in order) and the rest.
+    // Tray counts follow the plants of each bed. Returns [dispatchedJson, pendingJson] (null when no beds).
+    function as_split_bed_json($json, $take) {
+        $beds = json_decode((string)$json, true);
+        if (!is_array($beds) || empty($beds)) return [null, null];
+        $d = []; $p = []; $left = (int)$take;
+        foreach ($beds as $b) {
+            $pl = (int)($b['plants'] ?? 0);
+            $tr = (int)($b['tray_count'] ?? 0);
+            $t = min($pl, max(0, $left));
+            if ($t > 0) {
+                $dt = ($pl > 0 && $tr > 0) ? (int)ceil($tr * $t / $pl) : $tr;
+                $x = $b; $x['plants'] = $t; $x['total_plants'] = $t; $x['tray_count'] = $dt; $x['extra_plants'] = 0;
+                $d[] = $x;
+                if ($pl - $t > 0) { $y = $b; $y['plants'] = $pl - $t; $y['total_plants'] = $pl - $t; $y['tray_count'] = max(1, $tr - $dt); $p[] = $y; }
+                $left -= $t;
+            } else {
+                $p[] = $b;
+            }
+        }
+        return [json_encode(array_values($d)), json_encode(array_values($p))];
+    }
+}
+
+if (!function_exists('as_split_order_line')) {
+    /**
+     * Partial dispatch of an order line (krf_sales_order_items): same idea as the consumed rule.
+     * The OLD line keeps the PENDING quantity (keeps its id, allocation and gets the remaining delivery date);
+     * a NEW line is made for the dispatched quantity (money fields split by quantity). Returns the new line id.
+     */
+    function as_split_order_line($krfconn, $soiId, $dispQty, $remainingDate, $login) {
+        $soiId = (int)$soiId; $dispQty = (int)$dispQty;
+        $r = $krfconn->query("SELECT * FROM krf_sales_order_items WHERE id = {$soiId} LIMIT 1");
+        $row = $r ? $r->fetch_assoc() : null;
+        if (!$row) throw new Exception("Order line #{$soiId} not found.");
+        $qty = (int)$row['quantity'];
+        if ($dispQty <= 0 || $dispQty >= $qty) throw new Exception("Not a partial dispatch for line #{$soiId}.");
+        $pend = $qty - $dispQty;
+        $f = $dispQty / max(1, $qty);
+        $money = ['taxableamount', 'cgst_amount', 'sgst_amount', 'igst_amount', 'discount_amount', 'freight_charges', 'tax_amount', 'amount', 'roundoffamount'];
+        $now = date('d-M-Y H:i');
+        $set = [
+            'quantity' => $dispQty,
+            'allocate_ordqty' => min((int)$row['allocate_ordqty'], $dispQty),
+            'reservedqty' => min((int)$row['reservedqty'], $dispQty),
+            'balancereservedqty' => 0,
+            'healthyplant' => min((int)$row['healthyplant'], $dispQty),
+            'shiftingqty' => (int)round((int)$row['shiftingqty'] * $f),
+            'dispatchedqty' => 0,
+            'remark' => trim(($row['remark'] ?? '') . " | Dispatched part ({$dispQty}) of line #{$soiId} on {$now} by {$login}", ' |'),
+            'tedit' => null, 'teditremark' => null,
+        ];
+        foreach ($money as $m) if (isset($row[$m]) && $row[$m] !== null && $row[$m] !== '') $set[$m] = round((float)$row[$m] * $f, 2);
+        $newId = as_copy_row($krfconn, 'krf_sales_order_items', $soiId, $set);
+
+        // old line = pending part
+        $sets = ["quantity = {$pend}",
+                 "allocate_ordqty = GREATEST(0, IFNULL(allocate_ordqty, 0) - {$dispQty})",
+                 "reservedqty = GREATEST(0, IFNULL(reservedqty, 0) - {$dispQty})",
+                 "healthyplant = GREATEST(0, IFNULL(healthyplant, 0) - {$dispQty})",
+                 "shiftingqty = GREATEST(0, IFNULL(shiftingqty, 0) - " . (int)round((int)$row['shiftingqty'] * $f) . ")",
+                 "balancereservedqty = GREATEST(0, {$pend} - GREATEST(0, IFNULL(allocate_ordqty, 0) - {$dispQty}))"];
+        foreach ($money as $m) if (isset($row[$m]) && $row[$m] !== null && $row[$m] !== '') $sets[] = "{$m} = " . round((float)$row[$m] - round((float)$row[$m] * $f, 2), 2);
+        if (!empty($remainingDate)) {
+            $d = date('Y-m-d', strtotime($remainingDate));
+            $sets[] = "deliverydate = '{$d}'";
+            $sets[] = "confirmdeliverydate = '{$d}'";
+        }
+        $note = $krfconn->real_escape_string(" | {$dispQty} dispatched as line #{$newId}, {$pend} pending" . (!empty($remainingDate) ? " (next delivery {$remainingDate})" : "") . " on {$now} by {$login}");
+        $sets[] = "remark = CONCAT(IFNULL(remark, ''), '{$note}')";
+        $sets[] = "ammendedby = '" . $krfconn->real_escape_string($login) . "'";
+        $sets[] = "updateamended = NOW()";
+        if (!$krfconn->query("UPDATE krf_sales_order_items SET " . implode(', ', $sets) . " WHERE id = {$soiId}")) {
+            throw new Exception("Could not update order line #{$soiId}: " . $krfconn->error);
+        }
+        return $newId;
+    }
+}
+
+if (!function_exists('as_split_rsa_for_dispatch')) {
+    /**
+     * Partial dispatch -> krf_readystock_allocation of THIS order + product + batch:
+     * the dispatched plants go to a row with status 'dispatched' (beds = the part taken), the rest stays 'allocated'
+     * on the old row with the remaining beds. A row dispatched in full just gets status 'dispatched'.
+     */
+    function as_split_rsa_for_dispatch($krfconn, $psono, $productId, $batch, $dispQty, $login) {
+        $ep = $krfconn->real_escape_string($psono);
+        $eb = $krfconn->real_escape_string($batch);
+        // order's product + the batch's own product when a batch of another variety was given to this line
+        $prodIn = as_sql_in_list($krfconn, as_line_rsa_products($krfconn, $psono, $productId, $batch !== '' ? array_map('trim', explode(',', $batch)) : []));
+        $res = $krfconn->query("SELECT id, allocate_ordqty, allocatedbed FROM krf_readystock_allocation
+            WHERE psono = '{$ep}' AND productid IN ({$prodIn}) AND (tedit IS NULL OR tedit = '')
+              AND (allocate_stockorder_no = '{$eb}' OR stockorder_no = '{$eb}' OR '{$eb}' = '')
+              AND LOWER(IFNULL(status, '')) NOT IN ('dispatched', 'cancel')
+            ORDER BY id ASC");
+        $left = (int)$dispQty; $n = 0;
+        $el = $krfconn->real_escape_string($login);
+        while ($res && ($row = $res->fetch_assoc()) && $left > 0) {
+            $rid = (int)$row['id']; $q = (int)$row['allocate_ordqty'];
+            if ($q <= 0) continue;
+            $take = min($q, $left);
+            if ($take === $q) {
+                $krfconn->query("UPDATE krf_readystock_allocation SET status = 'dispatched', dispatchqty = {$take}, updated_by = '{$el}', updated_at = NOW() WHERE id = {$rid}");
+            } else {
+                [$dJson, $pJson] = as_split_bed_json($row['allocatedbed'], $take);
+                $set = ['allocate_ordqty' => $take, 'healthyplant' => $take, 'dispatchqty' => $take, 'status' => 'dispatched',
+                        'updated_by' => $login, 'updated_at' => date('Y-m-d H:i:s'), 'tedit' => null, 'teditremark' => null];
+                if ($dJson !== null) $set['allocatedbed'] = $dJson;
+                as_copy_row($krfconn, 'krf_readystock_allocation', $rid, $set);
+                $pend = $q - $take;
+                $bedSql = ($pJson !== null) ? ", allocatedbed = '" . $krfconn->real_escape_string($pJson) . "'" : "";
+                $krfconn->query("UPDATE krf_readystock_allocation SET allocate_ordqty = {$pend}, healthyplant = GREATEST(0, healthyplant - {$take}){$bedSql},
+                    updated_by = '{$el}', updated_at = NOW() WHERE id = {$rid}");
+            }
+            $left -= $take; $n++;
+        }
+        return $n;
     }
 }

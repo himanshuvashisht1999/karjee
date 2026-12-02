@@ -23,6 +23,7 @@
         return P.post(AJAX, { action: 'lookups' }).then(function (res) {
             lk = res.data;
             $('#btnSeedLink').toggle(!lk.sync_on);
+            fillHsn(0);
             var catOpts = '<option value="">Select</option>' + lk.categories.map(function (c) {
                 return '<option value="' + P.esc(c.id) + '">' + P.esc(c.name) + '</option>';
             }).join('');
@@ -85,7 +86,8 @@
                 '<td>' + photo + '</td>' +
                 '<td class="name"><div class="it-name">' + P.esc(i.name) + '</div>' +
                 '<div class="it-cat">' + (P.esc(i.category_name) || 'No category') + (i.subcategory_name ? ' &rsaquo; ' + P.esc(i.subcategory_name) : '') +
-                (i.sku ? '<span class="sku">' + P.esc(i.sku) + '</span>' : '') + '</div>' +
+                (i.sku ? '<span class="sku">' + P.esc(i.sku) + '</span>' : '') +
+                (i.hsn_id ? '<span class="sku" title="HSN · GST">HSN ' + P.esc(i.hsn) + ' · ' + P.qty(i.gst) + ' %</span>' : '') + '</div>' +
                 '</td>' +
                 '<td class="unit-cell"><div class="u-chips">' + chips + '</div>' + (i.pack_text ? '<div class="pack-text">' + P.esc(i.pack_text) + '</div>' : '<div class="pack-text muted">No pack sizes</div>') + '</td>' +
                 '<td class="num">' + (i.purchase_price ? P.money(i.purchase_price) : P.dash) + '</td>' +
@@ -167,6 +169,7 @@
             $('#iName').val(it.name);
             $('#iSku').val(it.sku);
             $('#iHsn').val(it.hsn);
+            fillHsn(it.hsn_id || 0);
             $('#iCat').val(it.category_id);
             fillSubs(it.category_id, it.subcategory_id);
             var gstOpt = function () { return $('#iGst option').filter(function () { return Number(this.value) === it.gst; }); };
@@ -182,6 +185,7 @@
             it.units.forEach(packRow);
         } else {
             fillSubs('', 0);
+            fillHsn(0);
         }
         convHint();
         $('#itemModalTitle').text(it ? 'Edit Purchase Item (#' + it.item_id + ')' : 'Add New Purchase Item');
@@ -192,6 +196,22 @@
         $('#iSeedNote').toggle(locked);
         $('#itemModal').modal('show');
     }
+
+    /** HSN dropdown from the HSN Master (an HSN not in use shows only when the item already has it). */
+    function fillHsn(selId) {
+        var list = (lk.hsn || []).filter(function (h) { return h.active || h.id === selId; });
+        $('#iHsnId').html('<option value="0">No HSN</option>' + list.map(function (h) {
+            return '<option value="' + h.id + '">' + P.esc(h.code + ' · ' + h.desc + ' · GST ' + P.qty(h.rate) + ' %' + (h.active ? '' : ' (not in use)')) + '</option>';
+        }).join('')).val(String(selId || 0));
+        showGst();
+    }
+    function showGst() {
+        var id = Number($('#iHsnId').val()) || 0;
+        var h = (lk.hsn || []).filter(function (x) { return x.id === id; })[0];
+        $('#iGstShow').val(h ? P.qty(h.rate) + ' %' : '\u2014');
+    }
+    $('#iHsnId').on('change', showGst);
+    $('#lnkHsn').on('click', function (e) { e.preventDefault(); window.open('hsn_master.php?k=' + encodeURIComponent(P.key()), '_blank'); });
 
     $('#btnAdd').on('click', function () { openForm(null); });
 
@@ -204,6 +224,11 @@
         var c = lk.categories.filter(function (x) { return x.id === $('#iCat').val(); })[0];
         fillSubs($(this).val(), 0);
         if (c && c.hsn && !$('#iHsn').val()) { $('#iHsn').val(c.hsn); }
+        // New item: start with the category's HSN when it is in the HSN Master
+        if (c && c.hsn && Number($('#iHsnId').val()) === 0) {
+            var h = (lk.hsn || []).filter(function (x) { return x.active && x.code === c.hsn; })[0];
+            if (h) { $('#iHsnId').val(String(h.id)); showGst(); }
+        }
     });
     $('#iBase, #iPurchase').on('change', convHint);
     $('#iConv').on('input', convHint);

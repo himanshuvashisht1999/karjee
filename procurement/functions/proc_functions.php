@@ -274,10 +274,226 @@ if (!function_exists('proc_json')) {
         return proc_h($relPath . '?v=' . $v);
     }
 
+    /** GST rates an HSN can have (old and new GST slabs). */
+    function proc_gst_rates(): array
+    {
+        return [0.0, 0.1, 0.25, 1.0, 1.5, 3.0, 5.0, 6.0, 7.5, 12.0, 18.0, 28.0, 40.0];
+    }
+
+    /** GST state codes and names (first two digits of a GSTIN). */
+    function proc_gst_states(): array
+    {
+        return ['01' => 'Jammu and Kashmir', '02' => 'Himachal Pradesh', '03' => 'Punjab', '04' => 'Chandigarh', '05' => 'Uttarakhand',
+            '06' => 'Haryana', '07' => 'Delhi', '08' => 'Rajasthan', '09' => 'Uttar Pradesh', '10' => 'Bihar', '11' => 'Sikkim',
+            '12' => 'Arunachal Pradesh', '13' => 'Nagaland', '14' => 'Manipur', '15' => 'Mizoram', '16' => 'Tripura', '17' => 'Meghalaya',
+            '18' => 'Assam', '19' => 'West Bengal', '20' => 'Jharkhand', '21' => 'Odisha', '22' => 'Chhattisgarh', '23' => 'Madhya Pradesh',
+            '24' => 'Gujarat', '26' => 'Dadra and Nagar Haveli and Daman and Diu', '27' => 'Maharashtra', '29' => 'Karnataka', '30' => 'Goa',
+            '31' => 'Lakshadweep', '32' => 'Kerala', '33' => 'Tamil Nadu', '34' => 'Puducherry', '35' => 'Andaman and Nicobar Islands',
+            '36' => 'Telangana', '37' => 'Andhra Pradesh', '38' => 'Ladakh'];
+    }
+
+    /** Our own GST details (saved on the HSN Master page): gstin, state_code, state. State defaults to PROC_COMPANY_STATE_CODE. */
+    function proc_company_gst(mysqli $krf): array
+    {
+        $v = [];
+        foreach (proc_rows($krf, "SELECT name, value FROM proc_settings WHERE name IN ('company_gstin', 'company_state_code')") as $r) {
+            $v[$r['name']] = (string) $r['value'];
+        }
+        $code = ($v['company_state_code'] ?? '') !== '' ? $v['company_state_code'] : PROC_COMPANY_STATE_CODE;
+        $states = proc_gst_states();
+        return ['gstin' => $v['company_gstin'] ?? '', 'state_code' => $code, 'state' => $states[$code] ?? ''];
+    }
+
+    /**
+     * Put items (and seeds: their stock items) in an HSN, or take them out ($hsn = null).
+     * Also fills the old item columns hsn_code / tax_percent / igst / cgst / sgst that older modules read.
+     * $hsn: a proc_hsn row (hsn_id, hsn_code, gst_rate). Returns how many items changed.
+     */
+    function proc_hsn_apply(mysqli $krf, array $itemIds, ?array $hsn): int
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $itemIds), function ($i) { return $i > 0; })));
+        if (!$ids) {
+            return 0;
+        }
+        $hid = $hsn ? (int) $hsn['hsn_id'] : null;
+        $code = $hsn ? (string) $hsn['hsn_code'] : '';
+        $rate = $hsn ? (float) $hsn['gst_rate'] : 0.0;
+        $half = round($rate / 2, 2);
+        $n = 0;
+        foreach (array_chunk($ids, 200) as $chunk) {
+            $in = implode(',', array_fill(0, count($chunk), '?'));
+            $stmt = proc_exec($krf,
+                "UPDATE inventory_purchase_item_master SET hsn_id = ?, hsn_code = ?, tax_percent = ?, igst = ?, cgst = ?, sgst = ?
+                 WHERE item_id IN ({$in})",
+                'isdddd' . str_repeat('i', count($chunk)), array_merge([$hid, $code, $rate, $rate, $half, $half], $chunk));
+            $n += $stmt->affected_rows;
+            $stmt->close();
+        }
+        return $n;
+    }
+
+    /** Amount in words, Indian system (lakh, crore). */
+    function proc_words(float $amount): string
+    {
+        $n = (int) round($amount);
+        if ($n === 0) {
+            return 'Zero';
+        }
+        $ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen',
+            'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+        $tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+        $two = function ($x) use ($ones, $tens) {
+            return $x < 20 ? $ones[$x] : trim($tens[intdiv($x, 10)] . ' ' . $ones[$x % 10]);
+        };
+        $three = function ($x) use ($ones, $two) {
+            $h = intdiv($x, 100);
+            $r = $x % 100;
+            return trim(($h ? $ones[$h] . ' Hundred ' : '') . ($r ? $two($r) : ''));
+        };
+        $parts = [];
+        foreach ([[10000000, 'Crore'], [100000, 'Lakh'], [1000, 'Thousand']] as [$div, $label]) {
+            if ($n >= $div) {
+                $parts[] = ($div === 10000000 ? proc_words((float) intdiv($n, $div)) : $two(intdiv($n, $div))) . ' ' . $label;
+                $n %= $div;
+            }
+        }
+        if ($n) {
+            $parts[] = $three($n);
+        }
+        return trim(implode(' ', $parts));
+    }
+
+    /** Amount in words with paise: "One Thousand One Hundred Eighty Rupees and Fifty Paise". */
+    function proc_amount_words(float $amount): string
+    {
+        $r = (int) floor(round($amount, 2));
+        $p = (int) round((round($amount, 2) - $r) * 100);
+        return 'Rupees ' . proc_words((float) $r) . ($p ? ' and ' . proc_words((float) $p) . ' Paise' : '') . ' only';
+    }
+
+    /**
+     * HSN-wise tax summary (like the table at the bottom of a Tally GST invoice).
+     * $rows: [['hsn' => .., 'rate' => GST %, 'taxable' => value after discount, 'cgst' => .., 'sgst' => .., 'igst' => ..], ...]
+     */
+    function proc_hsn_summary_html(array $rows, bool $inter): string
+    {
+        $g = [];
+        foreach ($rows as $r) {
+            $key = ($r['hsn'] !== '' ? $r['hsn'] : '-') . '|' . (float) $r['rate'];
+            if (!isset($g[$key])) {
+                $g[$key] = ['hsn' => $r['hsn'] !== '' ? $r['hsn'] : '—', 'rate' => (float) $r['rate'], 'taxable' => 0.0, 'cgst' => 0.0, 'sgst' => 0.0, 'igst' => 0.0];
+            }
+            foreach (['taxable', 'cgst', 'sgst', 'igst'] as $f) {
+                $g[$key][$f] = round($g[$key][$f] + (float) $r[$f], 2);
+            }
+        }
+        if (!$g) {
+            return '';
+        }
+        ksort($g);
+        $tot = ['taxable' => 0.0, 'cgst' => 0.0, 'sgst' => 0.0, 'igst' => 0.0];
+        $h = '<table class="table table-sm lines hsn-sum mb-2"><thead><tr><th>HSN</th><th class="num">Taxable value</th>';
+        $h .= $inter ? '<th class="num">IGST %</th><th class="num">IGST</th>'
+                     : '<th class="num">CGST %</th><th class="num">CGST</th><th class="num">SGST %</th><th class="num">SGST</th>';
+        $h .= '<th class="num">Total tax</th></tr></thead><tbody>';
+        foreach ($g as $r) {
+            $tax = round($r['cgst'] + $r['sgst'] + $r['igst'], 2);
+            $h .= '<tr><td>' . proc_h($r['hsn']) . '</td><td class="num">' . number_format($r['taxable'], 2) . '</td>';
+            $h .= $inter ? '<td class="num">' . proc_qty($r['rate']) . '</td><td class="num">' . number_format($r['igst'], 2) . '</td>'
+                         : '<td class="num">' . proc_qty($r['rate'] / 2) . '</td><td class="num">' . number_format($r['cgst'], 2) . '</td>'
+                           . '<td class="num">' . proc_qty($r['rate'] / 2) . '</td><td class="num">' . number_format($r['sgst'], 2) . '</td>';
+            $h .= '<td class="num">' . number_format($tax, 2) . '</td></tr>';
+            foreach ($tot as $f => $v) {
+                $tot[$f] = round($v + $r[$f], 2);
+            }
+        }
+        $h .= '<tr class="font-weight-bold"><td>Total</td><td class="num">' . number_format($tot['taxable'], 2) . '</td>';
+        $h .= $inter ? '<td></td><td class="num">' . number_format($tot['igst'], 2) . '</td>'
+                     : '<td></td><td class="num">' . number_format($tot['cgst'], 2) . '</td><td></td><td class="num">' . number_format($tot['sgst'], 2) . '</td>';
+        $h .= '<td class="num">' . number_format($tot['cgst'] + $tot['sgst'] + $tot['igst'], 2) . '</td></tr></tbody></table>';
+        return $h;
+    }
+
+    /** CGST / SGST / IGST of a value at a GST rate (same rounding as proc_calc_line). */
+    function proc_split_tax(float $taxable, float $rate, bool $inter): array
+    {
+        if ($inter) {
+            return ['cgst' => 0.0, 'sgst' => 0.0, 'igst' => round($taxable * $rate / 100, 2)];
+        }
+        $half = round($taxable * $rate / 200, 2);
+        return ['cgst' => $half, 'sgst' => $half, 'igst' => 0.0];
+    }
+
     /** GST state code from a GSTIN (first two digits), or ''. */
     function proc_gst_state_code(string $gstin): string
     {
         $gstin = strtoupper(trim($gstin));
         return preg_match('/^(\d{2})[A-Z0-9]{13}$/', $gstin, $m) ? $m[1] : '';
+    }
+
+    /**
+     * Latest price of every item, per its stock unit (rate / conversion), so the order form can fill the price.
+     * Looks at goods receipts and purchase orders of this module AND of the old Purchase Order module
+     * (inventory_purchase_*), and keeps the most recent one by date. On the same date a receipt wins over an
+     * order (what was really paid). Cancelled orders and zero prices are skipped.
+     * Returns [item_id => ['base_rate' => .., 'src' => 'received'|'ordered', 'doc' => .., 'date' => ..]]
+     */
+    function po_last_prices(mysqli $krf): array
+    {
+        $out = [];
+        $take = function ($id, $baseRate, $src, $doc, $date) use (&$out) {
+            $id = (int) $id;
+            if ($id <= 0 || !($baseRate > 0)) { return; }
+            $key = (string) $date . '|' . ($src === 'received' ? '1' : '0');
+            if (!isset($out[$id]) || strcmp($key, $out[$id]['_key']) > 0) {
+                $out[$id] = ['base_rate' => round($baseRate, 4), 'src' => $src, 'doc' => (string) $doc, 'date' => (string) $date, '_key' => $key];
+            }
+        };
+        $conv = function ($c) { return (float) $c > 0 ? (float) $c : 1.0; };
+
+        // This module: receipts, then orders (rows come newest first; $take keeps the newest per item)
+        foreach (proc_rows($krf,
+            "SELECT gi.item_id, gi.rate, gi.conversion_factor, g.grn_no, g.grn_date
+             FROM proc_grn_items gi JOIN proc_grn g ON g.grn_id = gi.grn_id
+             WHERE g.status = 'Posted' AND gi.accepted_qty > 0 AND gi.rate > 0
+             ORDER BY g.grn_date DESC, g.grn_id DESC, gi.grn_item_id DESC") as $r) {
+            $take($r['item_id'], (float) $r['rate'] / $conv($r['conversion_factor']), 'received', $r['grn_no'], $r['grn_date']);
+        }
+        foreach (proc_rows($krf,
+            "SELECT pi.item_id, pi.rate, pi.conversion_factor, p.po_no, p.po_date
+             FROM proc_po_items pi JOIN proc_po p ON p.po_id = pi.po_id
+             WHERE p.status <> 'Cancelled' AND pi.rate > 0
+             ORDER BY p.po_date DESC, p.po_id DESC, pi.po_item_id DESC") as $r) {
+            $take($r['item_id'], (float) $r['rate'] / $conv($r['conversion_factor']), 'ordered', $r['po_no'], $r['po_date']);
+        }
+
+        // Old Purchase Order module (seed_id there = item_id). Its prices are per stock unit (uom_mode BASE),
+        // else per purchase unit (divide by the conversion). Skipped quietly if those tables are not there.
+        try {
+            foreach (proc_rows($krf,
+                "SELECT ri.item_id, ri.unit_price, oi.uom_mode, oi.conversion_factor, r.invoice_no, o.po_number, r.received_date
+                 FROM inventory_purchase_receipt_items ri
+                 JOIN inventory_purchase_receipts r ON r.receipt_id = ri.receipt_id
+                 LEFT JOIN inventory_purchase_orders o ON o.po_id = r.po_id
+                 LEFT JOIN inventory_purchase_order_items oi ON oi.po_id = r.po_id AND oi.seed_id = ri.item_id
+                 WHERE ri.unit_price > 0 AND ri.quantity > 0") as $r) {
+                $c = ($r['uom_mode'] ?? 'BASE') === 'BASE' ? 1.0 : $conv($r['conversion_factor']);
+                $doc = trim((string) ($r['po_number'] ?: $r['invoice_no']));
+                $take($r['item_id'], (float) $r['unit_price'] / $c, 'received', $doc, substr((string) $r['received_date'], 0, 10));
+            }
+            foreach (proc_rows($krf,
+                "SELECT oi.seed_id AS item_id, oi.unit_price, oi.uom_mode, oi.conversion_factor, o.po_number, o.po_date
+                 FROM inventory_purchase_order_items oi JOIN inventory_purchase_orders o ON o.po_id = oi.po_id
+                 WHERE o.status <> 'Cancelled' AND oi.unit_price > 0") as $r) {
+                $c = ($r['uom_mode'] ?? 'BASE') === 'BASE' ? 1.0 : $conv($r['conversion_factor']);
+                $take($r['item_id'], (float) $r['unit_price'] / $c, 'ordered', $r['po_number'], substr((string) $r['po_date'], 0, 10));
+            }
+        } catch (Throwable $e) {
+            // old module tables missing on this server: use this module's prices only
+        }
+
+        foreach ($out as &$v) { unset($v['_key']); }
+        unset($v);
+        return $out;
     }
 }

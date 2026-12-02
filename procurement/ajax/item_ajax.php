@@ -60,7 +60,9 @@ function item_lookups(mysqli $krf): array
     foreach (proc_rows($krf, "SELECT seed_id, category_id FROM inventory_purchase_item_master") as $r) {
         $seedItems += sl_is_seed_item($krf, $r['seed_id'], $r['category_id']) ? 1 : 0;
     }
-    return ['categories' => $cats, 'uoms' => $uoms, 'seed_items' => $seedItems, 'sync_on' => sl_is_on($krf)];
+    $hsn = array_map(function ($h) { return ['id' => (int) $h['hsn_id'], 'code' => $h['hsn_code'], 'desc' => $h['description'], 'rate' => (float) $h['gst_rate'], 'active' => $h['status'] === 'Active']; },
+        proc_rows($krf, "SELECT hsn_id, hsn_code, description, gst_rate, status FROM proc_hsn ORDER BY hsn_code"));
+    return ['categories' => $cats, 'uoms' => $uoms, 'seed_items' => $seedItems, 'sync_on' => sl_is_on($krf), 'hsn' => $hsn];
 }
 
 /** GST % of an item row: tax_percent, else IGST, else CGST + SGST. */
@@ -91,7 +93,7 @@ function item_list(mysqli $krf): array
     }
     $rows = proc_rows($krf,
         "SELECT i.item_id, i.seed_id, i.item_name, i.sku, i.category_id, i.subcategory_id, i.base_uom, i.purchase_uom,
-                i.conversion_factor, i.hsn_code, i.cgst, i.sgst, i.igst, i.tax_percent, i.purchase_price, i.mrp,
+                i.conversion_factor, i.hsn_code, i.hsn_id, i.cgst, i.sgst, i.igst, i.tax_percent, i.purchase_price, i.mrp,
                 i.min_stock, i.status, i.sale_uom, i.photo_path, i.batch_required, i.expiry_required, i.serial_required,
                 c.CategoryName AS category_name, s.SubCategoryName AS subcategory_name
          FROM inventory_purchase_item_master i
@@ -117,6 +119,7 @@ function item_list(mysqli $krf): array
             'purchase_uom'     => $r['purchase_uom'] ?? '',
             'conversion'       => (float) $r['conversion_factor'],
             'hsn'              => $r['hsn_code'] ?? '',
+            'hsn_id'           => (int) ($r['hsn_id'] ?? 0),
             'gst'              => item_gst($r),
             'purchase_price'   => (float) $r['purchase_price'],
             'min_stock'        => (float) $r['min_stock'],
@@ -199,6 +202,7 @@ function item_get(mysqli $krf, int $id)
         'photo'          => item_photo_url($r['photo_path'] ?? ''),
         'conversion'     => (float) $r['conversion_factor'],
         'hsn'            => $r['hsn_code'] ?? '',
+        'hsn_id'         => (int) ($r['hsn_id'] ?? 0),
         'gst'            => item_gst($r),
         'purchase_price' => (float) $r['purchase_price'],
         'mrp'            => (float) $r['mrp'],
@@ -265,6 +269,19 @@ function item_save(mysqli $krf): int
     $conv = item_num(proc_post('conversion', 1), 'Conversion', 1000000);
     $hsn = preg_replace('/\D/', '', proc_post('hsn'));
     $gst = item_num(proc_post('gst', 0), 'GST %', 100);
+    // HSN Master: the chosen HSN gives the code and the GST rate. No HSN chosen: an old typed code is kept as it was.
+    $hsnId = (int) proc_post('hsn_id', 0);
+    if ($hsnId > 0) {
+        $hrow = proc_row($krf, "SELECT hsn_code, gst_rate, status FROM proc_hsn WHERE hsn_id = ?", 'i', [$hsnId]);
+        if (!$hrow) {
+            throw new Exception('The chosen HSN is not in the HSN Master.');
+        }
+        $hsn = $hrow['hsn_code'];
+        $gst = (float) $hrow['gst_rate'];
+    } elseif ($hsn !== '' && proc_row($krf, "SELECT 1 FROM proc_hsn WHERE hsn_code = ?", 's', [$hsn])) {
+        $hsn = '';   // the item was taken out of its HSN
+        $gst = 0.0;
+    }
     $price = item_num(proc_post('purchase_price', 0), 'Purchase price');
     $mrp = item_num(proc_post('mrp', 0), 'MRP');
     $minStock = item_num(proc_post('min_stock', 0), 'Minimum stock');
@@ -312,7 +329,7 @@ function item_save(mysqli $krf): int
     if ($hsn !== '' && !preg_match('/^\d{4,8}$/', $hsn)) {
         throw new Exception('HSN code must be 4 to 8 digits.');
     }
-    if (!in_array($gst, [0.0, 0.1, 0.25, 1.0, 1.5, 3.0, 5.0, 6.0, 7.5, 12.0, 18.0, 28.0], true)) {
+    if (!in_array($gst, proc_gst_rates(), true)) {
         throw new Exception('GST % must be a valid GST rate (0, 0.25, 3, 5, 12, 18 or 28 ...).');
     }
 
@@ -418,6 +435,8 @@ function item_save(mysqli $krf): int
         if ($photoPath !== '' || $removePhoto) {
             proc_exec($krf, "UPDATE inventory_purchase_item_master SET photo_path = ? WHERE item_id = ?", 'si', [$photoPath !== '' ? $photoPath : null, $id]);
         }
+        // Link to the HSN Master (or no HSN)
+        proc_exec($krf, "UPDATE inventory_purchase_item_master SET hsn_id = ? WHERE item_id = ?", 'ii', [$hsnId > 0 ? $hsnId : null, $id]);
         proc_history($krf, 'ITEM', $id, $name, $hist, 'SKU ' . $sku);
         $krf->commit();
     } catch (Throwable $e) {

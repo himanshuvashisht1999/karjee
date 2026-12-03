@@ -1739,7 +1739,21 @@ $(document).on("click", ".removeQrRow", function () {
 });
 
 // Also recalc when trays required changes
+// Req. Trays is editable: Sowing Qty follows it (trays x tray cavity) and
+// Buffer % is worked back from it: (sowing qty - order qty) / order qty x 100.
+// Buffer is set with .val() only (no "input" trigger), so it does not recalc the trays again.
 $("#TraysRequired").on("input", function () {
+    const trays = Math.max(0, parseInt($(this).val(), 10) || 0);
+    const cavity = parseInt($("#sowingtraytype option:selected").data("cavitycount"), 10) || 0;
+    const orderQty = parseFloat($(".productOrderQty").first().text()) || 0;
+    if (cavity > 0) {
+        const sowingQty = trays * cavity;
+        $("#SowingQuantity").val(sowingQty);
+        if (orderQty > 0 && trays > 0) {
+            const buffer = Math.max(0, ((sowingQty - orderQty) / orderQty) * 100);
+            $("#GerminationFailure").val(Math.round(buffer * 100) / 100);
+        }
+    }
     calculateRemainingQRCode();
 });
 

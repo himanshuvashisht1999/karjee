@@ -2024,7 +2024,7 @@ if (count($dddr) > 0) {
                                 <label for="TraysRequired" class="form-label sowing-field-label">Req. Trays</label>
                                 <div class="input-group sowing-input-group">
                                     <span class="input-group-text"><i class="fa fa-calculator text-muted"></i></span>
-                                    <input type="number" class="form-control border-start-0 ps-0 bg-readonly" id="TraysRequired" readonly placeholder="Auto-calc">
+                                    <input type="number" min="1" step="1" class="form-control border-start-0 ps-0" id="TraysRequired" placeholder="Auto-calc" title="Auto-calculated from order qty + buffer. You can change it.">
                                 </div>
                             </div>
                             <div class="col-4 col-sm-6 col-md-3">

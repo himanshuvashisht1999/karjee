@@ -47,7 +47,11 @@ function qrDetailRows(mysqli $db, string $project, array $id): array
       $sql = "
         SELECT
             d.lotno,
-            sd.seedname,
+            -- Seed actually sown in this tray. Grafted products have a Root seed (SeedId)
+            -- and a Scion seed (ScionSeedId); taking SeedId alone printed the Root seed on Scion stickers.
+            COALESCE(swsd.seedname,
+                     CASE WHEN d.roottype = 'Scion' THEN scsd.seedname END,
+                     sd.seedname) AS seedname,
             d.barcode,
             d.productname,
             d.roottype,
@@ -83,6 +87,14 @@ function qrDetailRows(mysqli $db, string $project, array $id): array
         LEFT JOIN seed_master sd
             ON sd.seedid = pr.seedid
            AND sd.projectid = pr.projectid
+        LEFT JOIN seed_master scsd
+            ON scsd.seedid = pr.ScionSeedId
+           AND scsd.projectid = pr.projectid
+        LEFT JOIN krf_polyhouse_sowingplant_details sw
+            ON sw.sowingplantid = d.sowingplantid
+        LEFT JOIN seed_master swsd
+            ON swsd.seedid = sw.seedid
+           AND swsd.projectid = sw.projectid
         WHERE d.projectid = ?
           AND d.locationid = ?
           AND d.stockorder_no = ?

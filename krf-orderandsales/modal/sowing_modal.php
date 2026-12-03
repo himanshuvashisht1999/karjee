@@ -917,7 +917,9 @@ if ($action == "sowingProductLIst") {
             }
         }
     }
-    echo json_encode($response, JSON_UNESCAPED_UNICODE | JSON_NUMERIC_CHECK);
+    // No JSON_NUMERIC_CHECK here: it turned lot numbers like "0021465134" into 21465134,
+    // so stickers printed from this page lost the leading zeros. Counts above are already ints.
+    echo json_encode($response, JSON_UNESCAPED_UNICODE);
     exit;
 } else if($action=="sowingtrysofgerminationbox"){
     $projectid = $_POST['projectid'] ?? null;

@@ -1049,6 +1049,13 @@ if ($action == "GetActiveFinalDispatchDates") {
         }
     }
 
+    // Box Packing Charges lines (added by Open Sale booking) are a billing charge, not plants:
+    // they can never be allocated/dispatched, so they are not listed here. The dispatch invoice
+    // still reads them from krf_sales_order_items and bills them.
+    $boxPackingFilter = "AND IFNULL(soi.product_id, '') <> 'BOX_PACKING'
+          AND IFNULL(soi.stockorder_no, '') <> 'BOX_PACKING'
+          AND IFNULL(soi.product_name, '') NOT LIKE '%Box Packing%'";
+
     // 1. Calculate Old Pending Summary (Prior to dateFrom or current week)
     $oldPendingCount = 0;
     $oldPendingQty = 0;
@@ -1069,6 +1076,7 @@ if ($action == "GetActiveFinalDispatchDates") {
               AND LOWER(IFNULL(so.status, '')) NOT IN ('delivered', 'completed', 'dispatched', 'fulldispatch', 'cancelled')
               AND LOWER(IFNULL(soi.status, '')) NOT IN ('allocated', 'partial allocated', 'partialallocated', 'delivered', 'completed', 'dispatched', 'cancelled')
               AND IFNULL(soi.allocate_ordqty, 0) <= 0
+              {$boxPackingFilter}
         ";
         $opStmt = $krfconn->prepare($oldPendingSql);
         if ($opStmt) {
@@ -1281,6 +1289,7 @@ if ($action == "GetActiveFinalDispatchDates") {
           AND soi.deliverydate != '0000-00-00'
           AND (soi.tedit IS NULL OR soi.tedit = '' OR soi.tedit = '0')
           AND (so.tedit IS NULL OR so.tedit = '' OR so.tedit = '0')
+          {$boxPackingFilter}
           {$dateFilter}
         ORDER BY soi.deliverydate ASC, so.id DESC
     ";

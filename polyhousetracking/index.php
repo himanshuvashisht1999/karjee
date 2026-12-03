@@ -619,6 +619,19 @@ include('../header.php');
     color: #0f172a;
 }
 
+/* Unknown Bed = trays saved in the polyhouse without a bed */
+.ph-bed-card.ph-bed-unknown {
+    border-left-color: #f97316;
+    background: #fffaf5;
+}
+.ph-bed-card.ph-bed-unknown .ph-bed-head {
+    background: linear-gradient(90deg, #ffedd5 0%, #fff7ed 100%);
+    border-bottom-color: #fed7aa;
+}
+.ph-bed-card.ph-bed-unknown .ph-bed-name {
+    color: #c2410c;
+}
+
 .ph-bed-meta {
     display: flex;
     flex-wrap: wrap;
@@ -2571,7 +2584,8 @@ $(function(){
     $('#phProduct').html(ph).prop('disabled',false).trigger('change.select2');
   }
 
-  function naturalBed(v){const m=String(v||'').match(/\d+/); return m?parseInt(m[0],10):999999;}
+  // "Unknown Bed" (trays with no bed) always sorts first
+  function naturalBed(v){if(String(v)==='Unknown Bed') return -1; const m=String(v||'').match(/\d+/); return m?parseInt(m[0],10):999999;}
 
   function filteredBeds(){
     if(!reportData) return [];
@@ -2678,7 +2692,8 @@ $(function(){
           shftTrays += Math.min(occTrays, Number(o.shifted_trays) || 0);
           nonShftTrays += Math.min(occTrays, Number(o.nonshifted_trays) || 0);
         });
-        if (bedHasOccupied && b.bed_no) occBedSet.add((b.polyhouseid || '') + '|' + b.bed_no);
+        // "Unknown Bed" = trays saved without a bed; it is not a physical bed
+        if (bedHasOccupied && b.bed_no && b.bed_no !== 'Unknown Bed') occBedSet.add((b.polyhouseid || '') + '|' + b.bed_no);
       });
 
       const totalBedsCount = selectedBed ? 1 : (beds.length || Number(reportData.summary?.total_beds) || 0);
@@ -2739,7 +2754,7 @@ $(function(){
         ? `<span class="ph-pso" style="font-weight:700;color:#3730a3;background:#e0e7ff;padding:2px 8px;border-radius:6px;border:1px solid #c7d2fe;" title="Polyhouse: ${esc(b.polyhousename)}"><i class="fa fa-warehouse mr-1" style="font-size:0.8rem;"></i>${esc(b.polyhousename)}</span>`
         : `<span class="ph-pso">${esc(reportData.polyhouse.polyhousename||'')}</span>`;
 
-      html+=`<div class="ph-bed-card" data-bed="${esc(b.bed_no)}" data-polyhouse="${esc(b.polyhouseid||'')}">
+      html+=`<div class="ph-bed-card${b.bed_no === 'Unknown Bed' ? ' ph-bed-unknown' : ''}" data-bed="${esc(b.bed_no)}" data-polyhouse="${esc(b.polyhouseid||'')}">
         <div class="ph-bed-head">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span class="ph-bed-name">${esc(b.bed_no)}</span> 
@@ -2828,6 +2843,7 @@ $(function(){
               <div class="ph-metrics">
                 <span>Occupied: <strong class="text-primary">${occTrays}</strong></span>
                 <span>Total: <strong>${+o.total_trays||0}</strong></span>
+                <span title="Total trays sown for production order ${esc(o.stockorder_no)} (all beds)${+o.sowing_scion_trays > 0 ? ' - Root ' + (+o.sowing_root_trays||0) + ' / Scion ' + (+o.sowing_scion_trays) : ''}${+o.sowing_plants ? ' - ' + (+o.sowing_plants).toLocaleString('en-IN') + ' plants' : ''}" style="color:#7c3aed;">Total Tray Sowing: <strong>${+o.sowing_trays||0}</strong></span>
                 ${isReady ? `<span style="color:#059669;">Ready: <strong>${rtsTrays}</strong></span>` : ''}
                 <span>Healthy: <strong class="text-success">${healthyTrays}</strong></span>
                 ${unhealthyTrays > 0 ? `<span>Unhealthy: <strong class="text-danger">${unhealthyTrays}</strong></span>` : ''}
@@ -3020,6 +3036,7 @@ $(function(){
           <th>Expected Delivery Date</th>
           <th>Occupied Trays</th>
           <th>Total Trays</th>
+          <th>Total Tray Sowing (Order)</th>
           <th>Ready to Sale</th>
           <th>Healthy Trays</th>
           <th>Unhealthy Trays</th>
@@ -3058,6 +3075,7 @@ $(function(){
           o.expected_delivery_date,
           occTrays,
           o.total_trays,
+          +o.sowing_trays || 0,
           rtsTrays,
           healthyTrays,
           occTrays > 0 ? (+o.unhealthy_trays || 0) : 0,

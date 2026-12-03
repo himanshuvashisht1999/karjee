@@ -45,6 +45,28 @@ function ptUniqueBarcode(mysqli $db, string $prefix, string $seq): string {
     throw new Exception("Unable to generate a unique barcode. Please try again.");
 }
 
+/**
+ * Trays saved in a polyhouse without a bed (bed_no NULL/empty) are shown in the
+ * bed-wise report under this label so their stock is not hidden.
+ */
+const PH_UNKNOWN_BED = 'Unknown Bed';
+
+/**
+ * SQL condition that matches one bed. "Unknown Bed" matches trays with no bed;
+ * any other bed matches "Bed-5", "5" and the exact name (old behaviour).
+ */
+function phBedSql(string $col, string $bedNo): string {
+    global $krfconn;
+    if ($bedNo === PH_UNKNOWN_BED) {
+        return "({$col} IS NULL OR TRIM({$col}) = '')";
+    }
+    $clean = preg_replace('/^Bed[-\s]*/i', '', $bedNo);
+    $bedEsc = $krfconn->real_escape_string($bedNo);
+    $cleanEsc = $krfconn->real_escape_string($clean);
+    $prefEsc = $krfconn->real_escape_string('Bed-' . $clean);
+    return "({$col} = '{$bedEsc}' OR {$col} = '{$cleanEsc}' OR {$col} = '{$prefEsc}')";
+}
+
 if ($action === 'getlocation') {
     $projectid = (int)($_POST['projectid'] ?? $_GET['projectid'] ?? 0);
     if ($projectid <= 0) $projectid = 17;
@@ -188,7 +210,7 @@ if ($action === 'bedwisereport') {
     $wherePh = $isAllPolyhouses ? "" : " AND (p.polyhouseid=? OR p.polyhouseid=?) ";
     $sql = "SELECT
                 p.polyhouseid,
-                p.bed_no,
+                COALESCE(NULLIF(TRIM(p.bed_no),''),'Unknown Bed') AS bed_no,
                 p.tray_id,
                 p.stockorder_no,
                 p.psono,
@@ -213,13 +235,14 @@ if ($action === 'bedwisereport') {
                 SUM(CASE 
                     WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')
-                     AND NULLIF(TRIM(p.bed_verify),'') IS NOT NULL
+                     AND NULLIF(TRIM(p.bed_no),'') IS NOT NULL
+                     AND NULLIF(TRIM(p.bed_verifyby),'') IS NOT NULL
                     THEN 1 ELSE 0 END
                 ) AS verified_trays,
                 SUM(CASE 
                     WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')
-                     AND NULLIF(TRIM(p.bed_verify),'') IS NULL
+                     AND (NULLIF(TRIM(p.bed_no),'') IS NULL OR NULLIF(TRIM(p.bed_verifyby),'') IS NULL)
                     THEN 1 ELSE 0 END
                 ) AS unverified_trays,
                 MAX(p.bed_verifyat) AS verification_date,
@@ -291,14 +314,12 @@ if ($action === 'bedwisereport') {
               AND p.locationid=?
               {$wherePh}
               AND (p.tedit IS NULL OR p.tedit = '')
-              AND p.bed_no IS NOT NULL
-              AND TRIM(p.bed_no)<>''
               AND p.status != 'Removed'
               AND p.workingstatus != 'Removed'
               AND (p.status IN ('Polyhouse','Grafted','Grafting','Move for Grafting','Healing','Hardening','Clip Stick Removal','Readytosale','Ready to sale','ReadyToSale','OpenStock','Open Stock','Internal Dispatch','Final Dispatch','Loaded','Loading','ReadyToDispatch','Empty After Shifting','Empty After Grafting','Move for Opensale') OR p.workingstatus = 'Polyhouse')
-            GROUP BY p.polyhouseid, p.bed_no, p.tray_id, p.stockorder_no, p.psono, p.productid
+            GROUP BY p.polyhouseid, COALESCE(NULLIF(TRIM(p.bed_no),''),'Unknown Bed'), p.tray_id, p.stockorder_no, p.psono, p.productid
             HAVING occupied_trays > 0
-            ORDER BY " . ($isAllPolyhouses ? "p.polyhouseid, " : "") . "CAST(REPLACE(REPLACE(p.bed_no,'Bed-',''),'Bed ','') AS UNSIGNED), p.stockorder_no, productname";
+            ORDER BY " . ($isAllPolyhouses ? "p.polyhouseid, " : "") . "(MAX(NULLIF(TRIM(p.bed_no),'')) IS NULL), CAST(REPLACE(REPLACE(MAX(p.bed_no),'Bed-',''),'Bed ','') AS UNSIGNED), p.stockorder_no, productname";
     $stmt = $krfconn->prepare($sql);
     if (!$stmt) outJson(['status'=>'error','message'=>'Report query failed: '.$krfconn->error]);
     if ($isAllPolyhouses) {
@@ -385,6 +406,35 @@ if ($action === 'bedwisereport') {
         }
     }
 
+    // Total sowing per production order (all trays sown for the order, any bed/polyhouse).
+    // Removed and unconfirmed sowing are not counted. Grafted orders have Root + Scion trays.
+    $sowMap = [];
+    $soNos = [];
+    foreach ($rawRows as $r) {
+        $so = trim((string)($r['stockorder_no'] ?? ''));
+        if ($so !== '') $soNos[$so] = true;
+    }
+    if (!empty($soNos)) {
+        $soIn = "'" . implode("','", array_map([$krfconn, 'real_escape_string'], array_keys($soNos))) . "'";
+        $resSow = $krfconn->query("SELECT stockorder_no, roottype, COUNT(*) AS trays, COALESCE(SUM(traycavity),0) AS plants
+                                   FROM krf_polyhouse_sowingplant_details
+                                   WHERE projectid = " . (int)$projectid . "
+                                     AND stockorder_no IN ($soIn)
+                                     AND (tedit IS NULL OR tedit = '')
+                                     AND COALESCE(status,'') NOT IN ('Removed','UnConfirmSowing','Dead')
+                                   GROUP BY stockorder_no, roottype");
+        if ($resSow) {
+            while ($sw = $resSow->fetch_assoc()) {
+                $so = $sw['stockorder_no'];
+                if (!isset($sowMap[$so])) $sowMap[$so] = ['trays' => 0, 'plants' => 0, 'root_trays' => 0, 'scion_trays' => 0];
+                $sowMap[$so]['trays'] += (int)$sw['trays'];
+                $sowMap[$so]['plants'] += (int)$sw['plants'];
+                if (strcasecmp((string)$sw['roottype'], 'Scion') === 0) $sowMap[$so]['scion_trays'] += (int)$sw['trays'];
+                else $sowMap[$so]['root_trays'] += (int)$sw['trays'];
+            }
+        }
+    }
+
     foreach($rawRows as $r){
         $phId = (string)$r['polyhouseid'];
         $bedNo = trim($r['bed_no']);
@@ -403,7 +453,8 @@ if ($action === 'bedwisereport') {
         // Summary values are calculated from the complete selected Polyhouse snapshot.
         // A physical bed is counted as occupied only if it physically contains active occupied trays.
         $occBedKey = $phId . '|' . $bedNo;
-        if ($bedNo !== '' && $occTrays > 0) $occupiedBedNos[$occBedKey] = true;
+        // "Unknown Bed" is not a physical bed, so it is not counted as an occupied bed.
+        if ($bedNo !== '' && $bedNo !== PH_UNKNOWN_BED && $occTrays > 0) $occupiedBedNos[$occBedKey] = true;
         $productIdKey = trim((string)($r['productid'] ?? ''));
         if ($productIdKey !== '' && $occTrays > 0) $productIds[$productIdKey] = true;
         $totalTrays += (int)$r['total_trays'];
@@ -450,6 +501,10 @@ if ($action === 'bedwisereport') {
             'sowingdate'=>$r['sowingdate'],
             'expected_delivery_date'=>$r['expected_delivery_date'],
             'total_trays'=>(int)$r['total_trays'],
+            'sowing_trays'=>(int)($sowMap[$r['stockorder_no']]['trays'] ?? 0),
+            'sowing_plants'=>(int)($sowMap[$r['stockorder_no']]['plants'] ?? 0),
+            'sowing_root_trays'=>(int)($sowMap[$r['stockorder_no']]['root_trays'] ?? 0),
+            'sowing_scion_trays'=>(int)($sowMap[$r['stockorder_no']]['scion_trays'] ?? 0),
             'occupied_trays'=>$occTrays,
             'ready_to_sale_trays'=>$rtsTrays,
             'verified_trays'=>$verTrays,
@@ -1631,7 +1686,7 @@ if ($action === 'getorderqrcodes') {
             $bedEsc = $krfconn->real_escape_string($bed_no);
             $cleanBed = preg_replace('/^Bed[-\s]*/i', '', $bed_no);
             $cleanBedEsc = $krfconn->real_escape_string($cleanBed);
-            $whereConditions[] = "(p.bed_no = '{$bedEsc}' OR p.bed_no = '{$cleanBedEsc}' OR p.bed_no = 'Bed-{$cleanBedEsc}')";
+            $whereConditions[] = phBedSql('p.bed_no', $bed_no);
         }
         if (!empty($stockorder_no)) {
             $soEsc = $krfconn->real_escape_string($stockorder_no);
@@ -1895,7 +1950,7 @@ if ($action === 'getoccupiedtrays') {
     $where = [
         "p.projectid = '{$projectid}'",
         "CAST(p.polyhouseid AS UNSIGNED) = {$polyhouseid}",
-        "(p.bed_no = '{$bedEsc}' OR p.bed_no = '{$cleanBedEsc}' OR p.bed_no = '{$bedPrefEsc}')",
+        phBedSql('p.bed_no', $bed_no),
         "(p.stockorder_no = '{$soEsc}' OR p.stockorder_no = '{$cleanSoEsc}' OR p.stockorder_no = 'RSO-{$cleanSoEsc}' OR p.stockorder_no = 'OS-{$cleanSoEsc}' OR p.psono = '{$soEsc}' OR p.psono = '{$cleanSoEsc}' OR p.psono = '{$psoEsc}' OR p.lotno = '{$cleanSoEsc}' OR p.batchno = '{$cleanSoEsc}' OR p.bedqrcode = '{$soEsc}')",
         "(p.tedit IS NULL OR p.tedit = '')",
         "p.status != 'Removed'",
@@ -2004,7 +2059,7 @@ if ($action === 'removeselectedtrays') {
                  WHERE polyhouseplantid IN ({$idListStr})
                    AND projectid = '{$projectid}'
                    AND CAST(polyhouseid AS UNSIGNED) = {$polyhouseid}
-                   AND (bed_no = '{$bedEsc}' OR bed_no = '{$cleanBedEsc}' OR bed_no = '{$bedPrefEsc}')
+                   AND " . phBedSql('bed_no', $bed_no) . "
                    AND (tedit IS NULL OR tedit = '')
                    AND status != 'Removed'
                    AND workingstatus != 'Removed'
@@ -2083,7 +2138,7 @@ if ($action === 'removeselectedtrays') {
                  FROM krf_polyhouse_plant_details 
                  WHERE projectid = '{$projectid}'
                    AND CAST(polyhouseid AS UNSIGNED) = {$polyhouseid}
-                   AND (bed_no = '{$bedEsc}' OR bed_no = '{$cleanBedEsc}' OR bed_no = '{$bedPrefEsc}')
+                   AND " . phBedSql('bed_no', $bed_no) . "
                    AND (stockorder_no = '{$soEsc}' OR stockorder_no = '{$cleanSoEsc}' OR stockorder_no = 'RSO-{$cleanSoEsc}' OR stockorder_no = 'OS-{$cleanSoEsc}' OR psono = '{$soEsc}' OR psono = '{$cleanSoEsc}' OR psono = '{$psoEsc}' OR lotno = '{$cleanSoEsc}' OR batchno = '{$cleanSoEsc}' OR bedqrcode = '{$soEsc}')
                    AND (tedit IS NULL OR tedit = '')
                    AND status != 'Removed'
@@ -2215,7 +2270,7 @@ if ($action === 'addtrays') {
         $where = [
             "projectid = '{$projectid}'",
             "CAST(polyhouseid AS UNSIGNED) = {$polyhouseid}",
-            "(bed_no = '{$bedEsc}' OR bed_no = '{$cleanBedEsc}' OR bed_no = '{$bedPrefEsc}')",
+            phBedSql('bed_no', $bed_no),
             "(stockorder_no = '{$soEsc}' OR stockorder_no = '{$cleanSoEsc}' OR stockorder_no = 'RSO-{$cleanSoEsc}' OR stockorder_no = 'OS-{$cleanSoEsc}' OR psono = '{$soEsc}' OR psono = '{$cleanSoEsc}' OR psono = '{$psoEsc}' OR lotno = '{$cleanSoEsc}' OR batchno = '{$cleanSoEsc}' OR bedqrcode = '{$soEsc}')",
             "status != 'Removed'",
             "workingstatus != 'Removed'"
@@ -2242,6 +2297,7 @@ if ($action === 'addtrays') {
 
         $pId = (int)($template['polyhouseid'] ?? $polyhouseid);
         $bNo = $bed_no;
+        if ($bNo === PH_UNKNOWN_BED) $bNo = null; // tray has no bed: keep bed_no empty
         $soNo = $template['stockorder_no'] ?? ($soData['stockorder_no'] ?? $stockorder_no);
         $psoNo = $template['psono'] ?? ($soData['psono'] ?? ($psono ?: $soNo));
         $prodId = (int)($template['productid'] ?? ($soData['productid'] ?? $productid));
@@ -2450,7 +2506,7 @@ if ($action === 'addtrays') {
                  FROM krf_polyhouse_plant_details 
                  WHERE projectid = '{$projectid}'
                    AND CAST(polyhouseid AS UNSIGNED) = {$polyhouseid}
-                   AND (bed_no = '{$bedEsc}' OR bed_no = '{$cleanBedEsc}' OR bed_no = '{$bedPrefEsc}')
+                   AND " . phBedSql('bed_no', $bed_no) . "
                    AND (stockorder_no = '{$soEsc}' OR stockorder_no = '{$cleanSoEsc}' OR stockorder_no = 'RSO-{$cleanSoEsc}' OR stockorder_no = 'OS-{$cleanSoEsc}' OR psono = '{$soEsc}' OR psono = '{$cleanSoEsc}' OR psono = '{$psoEsc}' OR lotno = '{$cleanSoEsc}' OR batchno = '{$cleanSoEsc}' OR bedqrcode = '{$soEsc}')
                    AND (tedit IS NULL OR tedit = '')
                    AND status != 'Removed'
@@ -2518,7 +2574,7 @@ if ($action === 'editorderqty') {
         $where = [
             "projectid = '{$projectid}'",
             "CAST(polyhouseid AS UNSIGNED) = {$polyhouseid}",
-            "(bed_no = '{$bedEsc}' OR bed_no = '{$cleanBedEsc}' OR bed_no = '{$bedPrefEsc}')",
+            phBedSql('bed_no', $bed_no),
             "(stockorder_no = '{$soEsc}' OR stockorder_no = '{$cleanSoEsc}' OR stockorder_no = 'RSO-{$cleanSoEsc}' OR stockorder_no = 'OS-{$cleanSoEsc}' OR psono = '{$soEsc}' OR psono = '{$cleanSoEsc}' OR psono = '{$psoEsc}' OR lotno = '{$cleanSoEsc}' OR batchno = '{$cleanSoEsc}' OR bedqrcode = '{$soEsc}')",
             "(tedit IS NULL OR tedit = '')",
             "status != 'Removed'",
@@ -2553,6 +2609,7 @@ if ($action === 'editorderqty') {
 
             $pId = $polyhouseid;
             $bNo = $bed_no;
+            if ($bNo === PH_UNKNOWN_BED) $bNo = null; // tray has no bed: keep bed_no empty
             $soNo = $soData['stockorder_no'] ?: $stockorder_no;
             $psoNo = $soData['psono'] ?: ($psono ?: $soNo);
             $prodId = (int)($soData['productid'] ?: $productid);
@@ -2725,6 +2782,7 @@ if ($action === 'editorderqty') {
         $locId = $template['locationid'] ?: $locationid;
         $pId = (int)($template['polyhouseid'] ?: $polyhouseid);
         $bNo = $template['bed_no'] ?: $bed_no;
+        if ($bNo === PH_UNKNOWN_BED) $bNo = null; // tray has no bed: keep bed_no empty
         $soNo = $template['stockorder_no'] ?: $stockorder_no;
         $psoNo = $template['psono'] ?: ($psono ?: $soNo);
         $prodId = (int)($template['productid'] ?: $productid);
@@ -2820,7 +2878,7 @@ if ($action === 'removeorderfrombed') {
         $where = [
             "projectid = '{$projectid}'",
             "CAST(polyhouseid AS UNSIGNED) = {$polyhouseid}",
-            "(bed_no = '{$bedEsc}' OR bed_no = '{$cleanBedEsc}' OR bed_no = '{$bedPrefEsc}')",
+            phBedSql('bed_no', $bed_no),
             "(stockorder_no = '{$soEsc}' OR stockorder_no = '{$cleanSoEsc}' OR stockorder_no = 'RSO-{$cleanSoEsc}' OR stockorder_no = 'OS-{$cleanSoEsc}' OR psono = '{$soEsc}' OR psono = '{$cleanSoEsc}' OR psono = '{$psoEsc}' OR lotno = '{$cleanSoEsc}' OR batchno = '{$cleanSoEsc}' OR bedqrcode = '{$soEsc}')",
             "(tedit IS NULL OR tedit = '')",
             "status != 'Removed'",
@@ -2994,7 +3052,7 @@ if ($action === 'gettraystatus') {
 
     $where = [
         "projectid = '{$projectid}'",
-        "(bed_no = '{$bedEsc}' OR bed_no = '{$cleanBedEsc}' OR bed_no = '{$bedPrefEsc}')",
+        phBedSql('bed_no', $bed_no),
         "(stockorder_no = '{$soEsc}' OR stockorder_no = '{$cleanSoEsc}' OR stockorder_no = 'RSO-{$cleanSoEsc}' OR stockorder_no = 'OS-{$cleanSoEsc}' OR psono = '{$soEsc}' OR psono = '{$cleanSoEsc}' OR psono = '{$psoEsc}' OR lotno = '{$cleanSoEsc}' OR batchno = '{$cleanSoEsc}' OR bedqrcode = '{$soEsc}')",
         "(tedit IS NULL OR tedit = '')",
         "status != 'Removed'",
@@ -3090,7 +3148,7 @@ if ($action === 'updatetraystatus') {
 
         $where = [
             "projectid = '{$projectid}'",
-            "(bed_no = '{$bedEsc}' OR bed_no = '{$cleanBedEsc}' OR bed_no = '{$bedPrefEsc}')",
+            phBedSql('bed_no', $bed_no),
             "(stockorder_no = '{$soEsc}' OR stockorder_no = '{$cleanSoEsc}' OR stockorder_no = 'RSO-{$cleanSoEsc}' OR stockorder_no = 'OS-{$cleanSoEsc}' OR psono = '{$soEsc}' OR psono = '{$cleanSoEsc}' OR psono = '{$psoEsc}' OR lotno = '{$cleanSoEsc}' OR batchno = '{$cleanSoEsc}' OR bedqrcode = '{$soEsc}')",
             "(tedit IS NULL OR tedit = '')",
             "status != 'Removed'",
@@ -3236,7 +3294,7 @@ if ($action === 'getstatusbreakdowndetails') {
 
     $where = [
         "projectid = '{$projectid}'",
-        "(bed_no = '{$bedEsc}' OR bed_no = '{$cleanBedEsc}' OR bed_no = '{$bedPrefEsc}')",
+        phBedSql('bed_no', $bed_no),
         "(stockorder_no = '{$soEsc}' OR stockorder_no = '{$cleanSoEsc}' OR stockorder_no = 'RSO-{$cleanSoEsc}' OR stockorder_no = 'OS-{$cleanSoEsc}' OR psono = '{$soEsc}' OR psono = '{$cleanSoEsc}' OR psono = '{$psoEsc}' OR lotno = '{$cleanSoEsc}' OR batchno = '{$cleanSoEsc}' OR bedqrcode = '{$soEsc}')",
         "(tedit IS NULL OR tedit = '')",
         "status != 'Removed'",

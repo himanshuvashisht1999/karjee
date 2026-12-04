@@ -3692,6 +3692,148 @@ if ($action == "GetActiveFinalDispatchDates") {
     }
     exit;
 
+} else if ($action == "RemoveFullAllocation") {
+    // Remove the whole (not yet dispatched) allocation of one order line. Plants become free on their batch,
+    // the line goes back to Pending Allocation. Dispatched rows are history and are never touched. No new table/column.
+    $soiId = intval($_POST['soi_id'] ?? 0);
+    $reason = trim($_POST['reason'] ?? '');
+    $loginid = $_SESSION['loginid'] ?? $_SESSION['username'] ?? 'admin';
+    if ($soiId <= 0) { echo json_encode(["status" => "error", "message" => "Wrong order line."]); exit; }
+    if ($reason === '') { echo json_encode(["status" => "error", "message" => "Please write a reason."]); exit; }
+
+    $q = $krfconn->prepare("SELECT id, sono, psono, product_id, quantity, IFNULL(invoiceno,'') AS invoiceno FROM krf_sales_order_items WHERE id = ?");
+    $q->bind_param("i", $soiId);
+    $q->execute();
+    $soi = $q->get_result()->fetch_assoc();
+    $q->close();
+    if (!$soi || trim((string)$soi['psono']) === '') { echo json_encode(["status" => "error", "message" => "Order line not found."]); exit; }
+    $ps = trim((string)$soi['psono']);
+    $so = trim((string)$soi['sono']);
+    $pid = trim((string)$soi['product_id']);
+
+    // Open allocation rows of this line
+    $q = $krfconn->prepare("SELECT id, stockorderno, allocated_stockorderno, consumed_qty, LOWER(IFNULL(status,'')) AS st
+        FROM krf_productionorder_consumed
+        WHERE psono = ? AND product_id = ? AND IFNULL(tedit,'') = ''
+          AND LOWER(IFNULL(status,'')) IN ('allocated','readytoload','readytodispatch','loaded')");
+    $q->bind_param("ss", $ps, $pid);
+    $q->execute();
+    $pocRows = $q->get_result()->fetch_all(MYSQLI_ASSOC);
+    $q->close();
+    $batches = [];
+    foreach ($pocRows as $r) {
+        $b = trim((string)$r['allocated_stockorderno']) !== '' ? trim((string)$r['allocated_stockorderno']) : trim((string)$r['stockorderno']);
+        if ($b !== '') $batches[$b] = ($batches[$b] ?? 0) + intval(round(floatval($r['consumed_qty'])));
+    }
+
+    // Open bed rows of this line (also rows saved under the batch's own product)
+    $batchIn = !empty($batches) ? as_sql_in_list($krfconn, array_keys($batches)) : "''";
+    $escPs = $krfconn->real_escape_string($ps);
+    $escPid = $krfconn->real_escape_string($pid);
+    $rsaRes = $krfconn->query("SELECT id, LOWER(IFNULL(status,'')) AS st, TRIM(IFNULL(invoice_number,'')) AS inv
+        FROM krf_readystock_allocation
+        WHERE psono = '{$escPs}'
+          AND (productid = '{$escPid}' OR COALESCE(NULLIF(TRIM(allocate_stockorder_no), ''), TRIM(stockorder_no)) IN ({$batchIn}))
+          AND LOWER(IFNULL(status,'')) NOT IN ('cancel','cancelled','dispatched')
+          AND (tedit IS NULL OR tedit = '')");
+    $rsaRows = $rsaRes ? $rsaRes->fetch_all(MYSQLI_ASSOC) : [];
+
+    if (empty($pocRows) && empty($rsaRows)) {
+        echo json_encode(["status" => "error", "message" => "This order has no open allocation to remove."]);
+        exit;
+    }
+
+    // Stop when loading / invoice work has already started on this allocation
+    $block = '';
+    foreach ($pocRows as $r) if (in_array($r['st'], ['readytoload','readytodispatch','loaded'])) $block = 'Plants are already ready to load / loaded for this order.';
+    foreach ($rsaRows as $r) {
+        if (in_array($r['st'], ['readytoload','readytodispatch'])) $block = 'This order is already in Ready to Loading.';
+        if ($r['inv'] !== '') $block = 'A dispatch invoice (' . $r['inv'] . ') is already prepared for this allocation.';
+    }
+    if (trim((string)$soi['invoiceno']) !== '') $block = 'A dispatch invoice (' . trim((string)$soi['invoiceno']) . ') is already prepared for this order.';
+    if ($block !== '') {
+        echo json_encode(["status" => "error", "message" => $block . " Remove allocation is not allowed now."]);
+        exit;
+    }
+
+    $tag = 'RMA-' . date('ymdHis') . '-' . rand(100, 999);
+    $note = mb_substr("Allocation removed by {$loginid} on " . date('d-m-Y H:i') . " ({$tag}). Reason: {$reason}", 0, 490);
+    $totalQty = array_sum($batches);
+
+    $krfconn->begin_transaction();
+    try {
+        $u = $krfconn->prepare("UPDATE krf_productionorder_consumed
+            SET tedit = '1', confirmstatus = 'cancelled', status = 'Cancelled', teditremark = ?,
+                remark = CONCAT(IFNULL(remark,''), ' | Allocation removed by ', ?, ' on ', DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')), updated_at = NOW()
+            WHERE id = ? AND IFNULL(tedit,'') = ''");
+        foreach ($pocRows as $r) {
+            $rid = intval($r['id']);
+            $u->bind_param("ssi", $note, $loginid, $rid);
+            $u->execute();
+            if ($u->affected_rows !== 1) throw new Exception("This allocation was changed by someone else. Please reload.");
+        }
+        $u->close();
+
+        $r2 = $krfconn->prepare("UPDATE krf_readystock_allocation SET tedit = '1', status = 'cancel', teditremark = ?, updated_at = NOW(), updated_by = ?
+            WHERE id = ? AND (tedit IS NULL OR tedit = '')");
+        foreach ($rsaRows as $r) {
+            $rid = intval($r['id']);
+            $r2->bind_param("ssi", $note, $loginid, $rid);
+            $r2->execute();
+        }
+        $r2->close();
+
+        // Trays loaded for this order go back to Readytosale (same as Re-Allocate does for replaced batches)
+        $traysBack = autoUndoPreviousLoadedTraysOnReallocation($krfconn, $ps, [], $pid, '', $loginid);
+
+        // Order line back to not allocated (dispatched qty is tracked from dispatch rows, not from these fields)
+        $s = $krfconn->prepare("UPDATE krf_sales_order_items
+            SET reservedqty = 0, allocate_ordqty = 0, balancereservedqty = CAST(IFNULL(quantity,0) AS SIGNED),
+                status = 'Confirmed', ammendedby = ?, updateamended = NOW()
+            WHERE id = ?");
+        $s->bind_param("si", $loginid, $soiId);
+        $s->execute();
+        $s->close();
+
+        // Order header (enum: Pending, allocated, ...): Pending when no line keeps an allocation, else allocated
+        $c = $krfconn->prepare("SELECT COUNT(*) AS c FROM krf_sales_order_items
+            WHERE psono = ? AND IFNULL(tedit,'') = '' AND (IFNULL(reservedqty,0) > 0 OR IFNULL(allocate_ordqty,0) > 0)");
+        $c->bind_param("s", $ps);
+        $c->execute();
+        $left = intval($c->get_result()->fetch_assoc()['c']);
+        $c->close();
+        $newSoStatus = $left > 0 ? 'allocated' : 'Pending';
+        $h0 = $krfconn->prepare("UPDATE krf_sales_order SET status = ?, updated_at = NOW(), updated_by = ?
+            WHERE psono = ? AND LOWER(IFNULL(status,'')) NOT IN ('delivered','completed','dispatched','cancelled','cancel')");
+        $h0->bind_param("sss", $newSoStatus, $loginid, $ps);
+        $h0->execute();
+        $h0->close();
+
+        // History (table already used by Remove Extra / Swap)
+        $h = $krfconn->prepare("INSERT INTO krf_allocation_history
+            (swap_no, action, psono, sono, product_id, from_stockorderno, to_stockorderno, qty, old_poc_id, new_poc_id, for_psono, reason, created_by, created_at)
+            VALUES (?, 'REMOVE_ALL', ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, ?, ?, NOW())");
+        if ($h) {
+            $why = mb_substr($reason, 0, 500);
+            foreach ($pocRows as $r) {
+                $b = trim((string)$r['allocated_stockorderno']) !== '' ? trim((string)$r['allocated_stockorderno']) : trim((string)$r['stockorderno']);
+                $qn = intval(round(floatval($r['consumed_qty'])));
+                $rid = intval($r['id']);
+                $h->bind_param("sssssiiss", $tag, $ps, $so, $pid, $b, $qn, $rid, $why, $loginid);
+                $h->execute();
+            }
+            $h->close();
+        }
+
+        $krfconn->commit();
+        $batchTxt = implode(', ', array_keys($batches));
+        echo json_encode(["status" => "success", "message" => "Allocation removed. " . number_format($totalQty) . " plants are free again" . ($batchTxt !== '' ? " on {$batchTxt}" : "") . "." . ($traysBack > 0 ? " Loaded trays put back to Ready to sale." : "") . " Order " . ($so ?: $ps) . " is back in Pending Allocation."]);
+    } catch (Throwable $e) {
+        $krfconn->rollback();
+        echo json_encode(["status" => "error", "message" => $e->getMessage()]);
+    }
+    exit;
+
 } else if ($action == "UpdateAllocation") {
     $projectid = intval($_POST['projectid'] ?? 0);
     $soiId = intval($_POST['soi_id'] ?? 0);

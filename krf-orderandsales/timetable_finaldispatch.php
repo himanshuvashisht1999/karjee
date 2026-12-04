@@ -5188,7 +5188,13 @@ $(document).ready(function() {
                             data-soiid="${row.soi_id}" data-row="${rowDataJson}" title="Re-allocate / Replace Production Batch">
                             <i class="fa fa-exchange-alt me-1"></i> Re-Allocate
                         </button>
-                        <button type="button" class="btn btn-sm w-100 py-1 fw-bold prepare-dispatch-invoice-btn text-white shadow-sm" 
+                        ${(parseInt(row.allocated_qty || 0) > 0 || parseInt(row.reserved_qty || 0) > 0) ? `
+                        <button type="button" class="btn btn-sm w-100 py-1 fw-bold remove-full-allocation-btn shadow-sm"
+                            style="font-size: 11.5px; background-color: #ffffff; color: #dc2626; border: 1.5px solid #dc2626; border-radius: 6px; white-space: normal; line-height: 1.25;"
+                            data-soiid="${parseInt(row.real_soi_id || row.soi_id)}" data-row="${rowDataJson}" title="Remove this allocation. The order goes back to Pending Allocation.">
+                            <i class="fa fa-unlink me-1"></i> Remove Allocation
+                        </button>` : ''}
+                        <button type="button" class="btn btn-sm w-100 py-1 fw-bold prepare-dispatch-invoice-btn text-white shadow-sm"
                             style="font-size: 11.5px; background-color: #2563eb; border: 1px solid #1d4ed8; border-radius: 6px; white-space: normal; line-height: 1.25;"
                             data-soiid="${row.soi_id}" data-row="${rowDataJson}" title="${phDispatchedQty > 0 ? 'Prepare Remaining Invoice' : 'Prepare Dispatch Invoice'}">
                             <i class="fa fa-file-invoice me-1"></i> ${phDispatchedQty > 0 ? 'Prepare Invoice' : 'Prepared Invoice'}
@@ -10037,6 +10043,49 @@ $(document).ready(function() {
     }
 
     // 2. Click on "Pending Qty Not Required / Edit SO" button (.close-pending-qty-btn)
+    // Remove the whole allocation of an order line -> it goes back to Pending Allocation (plants free on the batch)
+    $(document).on("click", ".remove-full-allocation-btn", function(e) {
+        e.stopPropagation();
+        let soiId = parseInt($(this).data("soiid")) || 0;
+        let row = $(this).data("row") || getDispatchRowBySoiId(soiId) || {};
+        if (soiId <= 0) return;
+        let qty = parseInt(row.allocated_qty || 0) || parseInt(row.reserved_qty || 0) || 0;
+        let batch = row.allocated_stockorderno && row.allocated_stockorderno !== 'Not Allocated' ? row.allocated_stockorderno : (row.effective_stockorderno || '');
+        let place = [row.polyhouse_names || '', row.bed_numbers && row.bed_numbers !== '-' ? row.bed_numbers : ''].filter(Boolean).join(', ');
+        Swal.fire({
+            icon: 'warning',
+            title: 'Remove allocation?',
+            html: `<div class="text-start" style="font-size:13px; color:#000">
+                       <b>${escapeHtml(row.clientname || row.client_name || '')}</b> <span class="font-monospace">${escapeHtml(row.psono || row.sono || '')}</span><br>
+                       ${escapeHtml(row.product_name || '')}<br>
+                       Allocated: <b>${qty.toLocaleString()}</b> plants${batch ? ` on <b>${escapeHtml(batch)}</b>` : ''}${place ? ` (${escapeHtml(place)})` : ''}<br><br>
+                       These plants become free on the batch and this order goes back to <b>Pending Allocation</b>.
+                       Plants already dispatched are not changed.</div>
+                   <input type="text" id="rmfa_reason" class="swal2-input" maxlength="300" placeholder="Reason (required)">`,
+            showCancelButton: true,
+            confirmButtonText: '<i class="fa fa-unlink me-1"></i> Remove Allocation',
+            confirmButtonColor: '#dc2626',
+            didOpen: () => { $(document).off('focusin.bs.modal'); $("#rmfa_reason").trigger("focus"); },
+            preConfirm: () => {
+                let reason = ($("#rmfa_reason").val() || '').trim();
+                if (!reason) { Swal.showValidationMessage('Please write a reason.'); return false; }
+                return $.ajax({
+                    url: "modal/finaldispatch_modal.php?action=RemoveFullAllocation",
+                    type: "POST",
+                    dataType: "json",
+                    data: { soi_id: soiId, reason: reason }
+                }).then(res => {
+                    if (!res || res.status !== 'success') { Swal.showValidationMessage((res && res.message) || 'Could not remove.'); return false; }
+                    return res;
+                }).catch(() => { Swal.showValidationMessage('Server error. Please try again.'); return false; });
+            }
+        }).then(r => {
+            if (!r.isConfirmed || !r.value) return;
+            Swal.fire({ icon: 'success', title: 'Allocation removed', text: r.value.message, confirmButtonColor: '#059669' })
+                .then(() => loadFinalDispatchSchedule($("#dispatchWeekSelector").val()));
+        });
+    });
+
     $(document).on("click", ".close-pending-qty-btn", function(e) {
         e.stopPropagation();
         let soiId = $(this).data("soiid");

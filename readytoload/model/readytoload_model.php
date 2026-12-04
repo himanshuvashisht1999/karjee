@@ -6704,7 +6704,7 @@ if ($action === 'confirm_final_dispatch') {
             SELECT allocatedbed, allocate_ordqty, healthyplant, isshifted, shiftingqty
             FROM krf_readystock_allocation
             WHERE (NULLIF(TRIM(psono), '') IS NOT NULL AND psono = '{$escPso}')
-              AND LOWER(IFNULL(status, '')) != 'cancel'
+              AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'dispatched')   -- earlier dispatches are history, their trays are no longer 'Loaded'
               AND (tedit IS NULL OR tedit = '')
               {$rsaProdFilter}
             ORDER BY id DESC
@@ -6959,6 +6959,9 @@ if ($action === 'confirm_final_dispatch') {
             LEFT JOIN krf_provisional_sales_order pso ON poc.psono = pso.psono
             WHERE poc.psono = ?
               AND (NULLIF(TRIM(rsa.clientid), '') IS NULL OR rsa.clientid = pso.clientid OR rsa.stockorder_no = poc.stockorderno OR rsa.stockorder_no = poc.allocated_stockorderno)
+              -- A batch is shared by many orders: never pick a bed row that belongs to ANOTHER order
+              -- (dispatching one order used to mark the other orders' rows of the same batch as dispatched with 0 qty)
+              AND (NULLIF(TRIM(rsa.psono), '') IS NULL OR rsa.psono = poc.psono)
               {$rsaProdFilterFind}
         ");
         if ($findRsaStmt) {
@@ -6986,6 +6989,7 @@ if ($action === 'confirm_final_dispatch') {
                 WHERE (soi.psono = ? OR soi.sono = ?)
                   AND LOWER(IFNULL(rsa.status, '')) NOT IN ('cancel', 'dispatched')
                   AND (rsa.tedit IS NULL OR rsa.tedit = '')
+                  AND (NULLIF(TRIM(rsa.psono), '') IS NULL OR rsa.psono = soi.psono)
                   {$rsaProdFilterFind}
             ");
             if ($findRsaSoi) {

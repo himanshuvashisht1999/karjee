@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/sono_generator.php';
 function getAdvancePaymentTransactions($conn, $companyid, $subcompanyid, $projectid, $shortby = "all", $shortbyvalue = "all") {
     $data = [];
     $params = [$companyid, $subcompanyid, $projectid];
@@ -1772,25 +1773,38 @@ function generateUniqueInvoiceNo($conn, $projectid = 0, $prefix = "INV") {
 }
 
 function createSalesOrderFromProvisional($conn, $psono, $created_by) {
+    // FIX 2026-12-04: the Sales Order number was 'KF-CS-' + rand(0,9999) with no check. With 2,000+
+    // numbers used, ~1 in 4 orders hit a used number, the INSERT failed on the UNIQUE key and the
+    // error was ignored (affected_rows is -1, not 0), so the Sales Order was silently not created.
+    // Now: sequential 5-digit numbers, retry on duplicate, every statement checked, rollback on error.
+    $inTxn = false;
     try {
-        if (isset($conn) && $conn) {
-            @$conn->set_charset("utf8mb4");
+        if (!$conn) {
+            return ["status" => "error", "message" => "No database connection."];
         }
+        @$conn->set_charset("utf8mb4");
+        $psono = trim((string)$psono);
+        if ($psono === '') {
+            return ["status" => "error", "message" => "Provisional Order No is empty."];
+        }
+
         // Check for existing sales order
-        $checkSql = "SELECT COUNT(*) FROM krf_sales_order WHERE psono = ?";
-        $stmt = $conn->prepare($checkSql);
+        $stmt = $conn->prepare("SELECT sono FROM krf_sales_order WHERE psono = ? LIMIT 1");
+        if (!$stmt) {
+            return ["status" => "error", "message" => "Prepare failed (check sales order): " . $conn->error];
+        }
         $stmt->bind_param('s', $psono);
         $stmt->execute();
-        $existingCount = 0;
-        $stmt->bind_result($existingCount);
+        $existingSono = null;
+        $stmt->bind_result($existingSono);
         $stmt->fetch();
         $stmt->close();
 
-        if ($existingCount > 0) {
+        if (!empty($existingSono)) {
             // If Sales Order already exists, ensure krf_sales_order_items roundoffamount is updated from krf_provisional_sales_order_items
             $updItemsSql = "UPDATE krf_sales_order_items soi
-                INNER JOIN krf_provisional_sales_order_items poi 
-                    ON soi.psono = poi.psono 
+                INNER JOIN krf_provisional_sales_order_items poi
+                    ON soi.psono = poi.psono
                     AND (soi.stockorder_no = poi.stockorder_no OR (soi.product_id = poi.product_id AND soi.quantity = poi.quantity))
                 SET soi.roundoffamount = poi.roundoffamount
                 WHERE soi.psono = ?";
@@ -1799,31 +1813,72 @@ function createSalesOrderFromProvisional($conn, $psono, $created_by) {
                 $upStmt->execute();
                 $upStmt->close();
             }
-            return ["status" => "error", "message" => "Sales Order already exists for Provisional Order No: $psono"];
+            return ["status" => "error", "message" => "Sales Order already exists for Provisional Order No: $psono", "sono" => $existingSono, "already_exists" => true];
         }
 
-        // Start Transaction
+        // The provisional order and its items must exist before anything is written
+        $chk = $conn->prepare("SELECT (SELECT COUNT(*) FROM krf_provisional_sales_order WHERE psono = ?), (SELECT COUNT(*) FROM krf_provisional_sales_order_items WHERE psono = ?)");
+        if (!$chk) {
+            return ["status" => "error", "message" => "Prepare failed (check provisional order): " . $conn->error];
+        }
+        $chk->bind_param('ss', $psono, $psono);
+        $chk->execute();
+        $hdrCount = 0; $itemCount = 0;
+        $chk->bind_result($hdrCount, $itemCount);
+        $chk->fetch();
+        $chk->close();
+        if ((int)$hdrCount === 0) {
+            return ["status" => "error", "message" => "Provisional Order not found: $psono"];
+        }
+        if ((int)$itemCount === 0) {
+            return ["status" => "error", "message" => "No provisional items found for $psono"];
+        }
+
         $conn->begin_transaction();
+        $inTxn = true;
 
-        // Generate Sales Order Number
-        $sono = 'KF-CS-' . str_pad(rand(0, 9999), 4, '0', STR_PAD_LEFT);
-
-        // Insert into krf_sales_order
+        // Insert header with a unique Sales Order number; retry if another save took the same number
         $insertOrderSql = "INSERT INTO krf_sales_order
         (sono, psono, companyid, subcompanyid, projectid, clientid, clientname, emailid, address, delivery_address, districtname, statename, mobileno, payment_terms, remarks, status, created_by, created_at)
         SELECT ?, psono, companyid, subcompanyid, projectid, clientid, clientname, emailid, address, delivery_address, districtname, statename, mobileno, payment_terms, remarks, 'Confirmed', ?, NOW()
         FROM krf_provisional_sales_order
-        WHERE psono = ?";
+        WHERE psono = ?
+        LIMIT 1";
 
-        $stmt = $conn->prepare($insertOrderSql);
-        $stmt->bind_param('sss', $sono, $created_by, $psono);
-        $stmt->execute();
+        $sono = '';
+        $lastErr = '';
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            $candidate = generateUniqueSalesOrderNo($conn);
+            $stmt = $conn->prepare($insertOrderSql);
+            if (!$stmt) {
+                throw new Exception("Prepare failed (insert sales order): " . $conn->error);
+            }
+            $stmt->bind_param('sss', $candidate, $created_by, $psono);
+            list($ok, $errno, $err) = soStmtExecute($stmt);
+            $affected = $ok ? $stmt->affected_rows : 0;
+            $stmt->close();
 
-        if ($stmt->affected_rows == 0) {
-            // throw new Exception("Provisional Order not found.");
-            return ["status" => "error", "message" => "Provisional Order not found."];
+            if ($ok && $affected > 0) {
+                $sono = $candidate;
+                break;
+            }
+            $lastErr = $err;
+            if ($errno == 1062 && stripos($err, 'unique_psono') !== false) {
+                // Another request created the Sales Order for this psono at the same moment
+                $conn->rollback();
+                $inTxn = false;
+                $ex = $conn->query("SELECT sono FROM krf_sales_order WHERE psono = '" . $conn->real_escape_string($psono) . "' LIMIT 1");
+                $exRow = $ex ? $ex->fetch_assoc() : null;
+                return ["status" => "error", "message" => "Sales Order already exists for Provisional Order No: $psono", "sono" => $exRow['sono'] ?? '', "already_exists" => true];
+            }
+            if ($errno != 1062) {
+                throw new Exception("Insert sales order failed: " . ($err ?: 'no row inserted'));
+            }
+            // 1062 on the sono key: number taken in the meantime, try the next one
         }
-        $stmt->close();
+        if ($sono === '') {
+            throw new Exception("Could not get a free Sales Order number after 5 tries. Last error: " . $lastErr);
+        }
 
         // Copy items from provisional to final sales order including roundoffamount, isshifted, and shiftingqty (1 bonus plant per 126 tray = CEIL(quantity / 125))
         $insertItemsSql = "INSERT INTO krf_sales_order_items
@@ -1833,83 +1888,61 @@ function createSalesOrderFromProvisional($conn, $psono, $created_by) {
         WHERE psono = ?";
 
         $stmt = $conn->prepare($insertItemsSql);
-        $stmt->bind_param('sss', $sono, $created_by, $psono);
-        $stmt->execute();
-
-        if ($stmt->affected_rows == 0) {
-            // throw new Exception("No provisional items found for the given psono.");
-            return ["status" => "error", "message" => "No provisional items found for the given psono."];
+        if (!$stmt) {
+            throw new Exception("Prepare failed (insert items): " . $conn->error);
         }
+        $stmt->bind_param('sss', $sono, $created_by, $psono);
+        list($ok, $errno, $err) = soStmtExecute($stmt);
+        $affected = $ok ? $stmt->affected_rows : 0;
         $stmt->close();
+        if (!$ok || $affected <= 0) {
+            throw new Exception("Insert sales order items failed: " . ($err ?: 'no item rows inserted'));
+        }
 
-        // Calculate totals
-        $totalSql = "SELECT SUM(amount) AS total_amount FROM krf_sales_order_items WHERE sono = ?";
-        $stmt = $conn->prepare($totalSql);
-        $stmt->bind_param('s', $sono);
-        $stmt->execute();
-        $total_amount = 0;
-        $stmt->bind_result($total_amount);
-        $stmt->fetch();
-        $stmt->close();
-
+        // Follow-up statements: [sql, types, params]
         $tax_rate = 0;
-        $tax_amount = round($total_amount * $tax_rate, 2);
-        $grand_total = round($total_amount + $tax_amount, 2);
+        $steps = [
+            // Update tax_amount per item
+            ["UPDATE krf_sales_order_items SET tax_amount = ROUND(amount * ?, 2) WHERE sono = ?", 'ds', [$tax_rate, $sono]],
+            // Update sales order totals (tax rate is 0, so tax = 0 and grand total = total)
+            ["UPDATE krf_sales_order so
+                 JOIN (SELECT sono, IFNULL(SUM(amount), 0) AS t FROM krf_sales_order_items WHERE sono = ? GROUP BY sono) x ON x.sono = so.sono
+              SET so.total_amount = ROUND(x.t, 2), so.tax_amount = ROUND(x.t * ?, 2), so.grand_total = ROUND(x.t + x.t * ?, 2)
+              WHERE so.sono = ?", 'sdds', [$sono, $tax_rate, $tax_rate, $sono]],
+            ["UPDATE krf_provisional_sales_order SET status = 'Confirmed' WHERE psono = ?", 's', [$psono]],
+            ["UPDATE krf_provisional_sales_order_items SET status = 'Confirmed' WHERE psono = ?", 's', [$psono]],
+            // Link Freight Charges to Final Sales Order
+            ["UPDATE krf_freightcharges SET sono = ? WHERE psono = ?", 'ss', [$sono, $psono]],
+            // Mark production stock order as Confirmed
+            ["UPDATE krf_production_stockorder SET status = 'Confirmed' WHERE psono = ?", 's', [$psono]],
+            // Mark consumed as Confirmed (not rows that were cancelled / swapped away), and link the Sales Order
+            ["UPDATE krf_productionorder_consumed SET confirmstatus = 'Confirmed' WHERE psono = ? AND LOWER(IFNULL(confirmstatus, '')) != 'cancelled'", 's', [$psono]],
+            ["UPDATE krf_productionorder_consumed SET sono = ? WHERE psono = ? AND (sono IS NULL OR sono = '')", 'ss', [$sono, $psono]],
+        ];
+        foreach ($steps as $s) {
+            $st = $conn->prepare($s[0]);
+            if (!$st) {
+                throw new Exception("Prepare failed: " . $conn->error);
+            }
+            $st->bind_param($s[1], ...$s[2]);
+            list($ok, $errno, $err) = soStmtExecute($st);
+            $st->close();
+            if (!$ok) {
+                throw new Exception("Update failed: " . $err);
+            }
+        }
 
-        // Update tax_amount per item
-        $updateItemsSql = "UPDATE krf_sales_order_items SET tax_amount = ROUND(amount * ?, 2) WHERE sono = ?";
-        $stmt = $conn->prepare($updateItemsSql);
-        $stmt->bind_param('ds', $tax_rate, $sono);
-        $stmt->execute();
-        $stmt->close();
-
-        // Update sales order totals
-        $updateOrderSql = "UPDATE krf_sales_order SET total_amount = ?, tax_amount = ?, grand_total = ? WHERE sono = ?";
-        $stmt = $conn->prepare($updateOrderSql);
-        $stmt->bind_param('ddds', $total_amount, $tax_amount, $grand_total, $sono);
-        $stmt->execute();
-        $stmt->close();
-
-        $updateProvisionalSql = "UPDATE krf_provisional_sales_order SET status = 'Confirmed' WHERE psono = ?";
-        $stmt = $conn->prepare($updateProvisionalSql);
-        $stmt->bind_param('s', $psono);
-        $stmt->execute();
-        $stmt->close();
-
-        $updateProvisionalItemsSql = "UPDATE krf_provisional_sales_order_items SET status = 'Confirmed' WHERE psono = ?";
-        $stmt = $conn->prepare($updateProvisionalItemsSql);
-        $stmt->bind_param('s', $psono);
-        $stmt->execute();
-        $stmt->close();
-
-        // --- Link Freight Charges to Final Sales Order ---
-        $updateFreightSql = "UPDATE krf_freightcharges SET sono = ? WHERE psono = ?";
-        $stmtF = $conn->prepare($updateFreightSql);
-        $stmtF->bind_param('ss', $sono, $psono);
-        $stmtF->execute();
-        $stmtF->close();
-
-        // Mark provisional order as Confirmed
-        $updPrdctStockSql = "UPDATE krf_production_stockorder SET status = 'Confirmed' WHERE psono = ?";
-        $stmt = $conn->prepare($updPrdctStockSql);
-        $stmt->bind_param('s', $psono);
-        $stmt->execute();
-        $stmt->close();
-
-        // Mark consumed as Confirmed
-        $updconsSql = "UPDATE krf_productionorder_consumed SET confirmstatus = 'Confirmed' WHERE psono = ?";
-        $stmtc = $conn->prepare($updconsSql);
-        $stmtc->bind_param('s', $psono);
-        $stmtc->execute();
-        $stmtc->close();
-        // Commit transaction
         $conn->commit();
+        $inTxn = false;
 
         return ["status" => "success", "message"=>"Sale order created successfully", "psono" => $psono, "sono" => $sono];
 
-    } catch (Exception $e) {
-        $conn->rollback();
-        return ["status" => "error", "message" => $e->getMessage()];
+    } catch (\Throwable $e) {
+        if ($inTxn) {
+            try { $conn->rollback(); } catch (\Throwable $e2) {}
+        }
+        error_log("createSalesOrderFromProvisional($psono) failed: " . $e->getMessage());
+        return ["status" => "error", "message" => "Sales Order not created for $psono: " . $e->getMessage()];
     }
 }
 

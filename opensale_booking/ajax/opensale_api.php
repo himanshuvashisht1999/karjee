@@ -641,16 +641,10 @@ try {
                 $nextPsoNum++;
             } while (true);
 
-            // 1.2 Generate unique standard Sales Order Number (e.g. KF-CS-1234)
-            do {
-                $randSono = mt_rand(1000, 9999);
-                $sonoCandidate = 'KF-CS-' . str_pad($randSono, 4, '0', STR_PAD_LEFT);
-                $chkSo = $krfconn->query("SELECT id FROM krf_sales_order WHERE sono = '{$sonoCandidate}' LIMIT 1");
-                if (!$chkSo || $chkSo->num_rows === 0) {
-                    $sono = $sonoCandidate;
-                    break;
-                }
-            } while (true);
+            // 1.2 Generate unique Sales Order Number (sequential, e.g. KF-CS-10001).
+            // FIX 2026-12-04: the old random 4-digit loop would run forever once all numbers were used.
+            require_once $root . '/krf-orderandsales/functions/sono_generator.php';
+            $sono = generateUniqueSalesOrderNo($krfconn);
 
             // 1.3 Generate Sales Invoice Serial & No
             $resSerial = $krfconn->query("SELECT IFNULL(MAX(serialno), 0) + 1 AS next_serial FROM sales_invoice WHERE projectid = " . intval($project));

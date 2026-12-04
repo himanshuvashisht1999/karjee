@@ -898,6 +898,32 @@ function sendPaymentVerifiedSalesInvoiceWhatsApp($krfconn, $psono = '', $sno = 0
     return false;
 }
 
+/**
+ * FIX 2026-12-04: create the Sales Order as its own step when a payment is verified, instead of
+ * only from inside the WhatsApp function (where a failure was silently ignored).
+ * Returns ['ok' => bool, 'sono' => string, 'message' => string]. Skips cancelled / non-order receipts.
+ */
+function ensureSalesOrderForVerifiedPsono($db, $psono, $loginname)
+{
+    $psono = trim((string)$psono);
+    if ($psono === '' || !function_exists('createSalesOrderFromProvisional')) {
+        return ['ok' => true, 'sono' => '', 'message' => ''];
+    }
+    $esc = $db->real_escape_string($psono);
+    $pso = $db->query("SELECT status FROM krf_provisional_sales_order WHERE psono = '{$esc}' LIMIT 1");
+    $psoRow = $pso ? $pso->fetch_assoc() : null;
+    if (!$psoRow || strcasecmp(trim((string)$psoRow['status']), 'Cancelled') === 0) {
+        return ['ok' => true, 'sono' => '', 'message' => ''];
+    }
+    $res = createSalesOrderFromProvisional($db, $psono, $loginname);
+    if (is_array($res) && !empty($res['sono'])) {
+        return ['ok' => true, 'sono' => $res['sono'], 'message' => ''];
+    }
+    $why = is_array($res) ? ($res['message'] ?? 'unknown error') : 'unknown error';
+    error_log("Payment verified but Sales Order not created for {$psono}: {$why}");
+    return ['ok' => false, 'sono' => '', 'message' => "WARNING: Payment verified, but Sales Order was NOT created for {$psono} ({$why}). Please use Re-verify / Sync on this payment or inform IT."];
+}
+
 if ($action == "verify_payment") {
     $sno = intval($_POST['sno'] ?? 0);
     $psono = trim($_POST['psono'] ?? '');
@@ -934,9 +960,15 @@ if ($action == "verify_payment") {
             $krfconn->query("UPDATE krf_productionorder_consumed SET confirmstatus = 'Confirmed' WHERE psono = '{$escPsono}' AND (LOWER(confirmstatus) = 'unconfirmed' OR LOWER(confirmstatus) = 'pending' OR confirmstatus = '' OR confirmstatus IS NULL)");
         }
 
+        // Create the Sales Order now (before WhatsApp), and report if it fails
+        $soRes = ensureSalesOrderForVerifiedPsono($krfconn, $targetPsono, $loginname);
+
         // Send WhatsApp Message with Final Sale Invoice & Product Details using psono and sno
         $waSent = sendPaymentVerifiedSalesInvoiceWhatsApp($krfconn, $targetPsono, $sno, $loginname);
         $waMsg = $waSent ? " WhatsApp invoice with product details sent to client." : "";
+        if (!$soRes['ok']) {
+            sendJsonResponse(['status' => 'error', 'message' => $soRes['message']]);
+        }
         sendJsonResponse(['status' => 'success', 'message' => 'Payment verified successfully.' . $waMsg]);} else {
         sendJsonResponse(['status' => 'error', 'message' => 'Failed to verify payment: ' . $stmt->error]);$stmt->close();
     }
@@ -1017,9 +1049,22 @@ if ($action == "batch_verify") {
                          SET poc.confirmstatus = 'Confirmed'
                          WHERE apt.sno IN ({$idList}) AND (LOWER(poc.confirmstatus) = 'unconfirmed' OR LOWER(poc.confirmstatus) = 'pending' OR poc.confirmstatus = '' OR poc.confirmstatus IS NULL)");
 
+        // Create the Sales Order for each verified order (before WhatsApp), and collect failures
+        $soFailures = [];
+        $psoRes = $krfconn->query("SELECT DISTINCT TRIM(invoiceno) AS psono FROM advance_payment_transactions WHERE sno IN ({$idList}) AND (tedit IS NULL OR tedit = '') AND TRIM(IFNULL(invoiceno, '')) != ''");
+        while ($psoRes && ($pr = $psoRes->fetch_assoc())) {
+            $soRes = ensureSalesOrderForVerifiedPsono($krfconn, $pr['psono'], $loginname);
+            if (!$soRes['ok']) {
+                $soFailures[] = $soRes['message'];
+            }
+        }
+
         // Dispatch WhatsApp notifications for each verified payment
         foreach ($cleanIds as $vSno) {
             sendPaymentVerifiedSalesInvoiceWhatsApp($krfconn, '', $vSno, $loginname);
+        }
+        if (!empty($soFailures)) {
+            sendJsonResponse(['status' => 'error', 'message' => "Verified {$count} payment(s), but some Sales Orders were NOT created:\n" . implode("\n", $soFailures)]);
         }
         sendJsonResponse(['status' => 'success', 'message' => "Successfully verified {$count} payment(s) and dispatched WhatsApp invoice notifications."]);} else {
         sendJsonResponse(['status' => 'error', 'message' => 'Failed to batch verify: ' . $krfconn->error]);}
@@ -1266,6 +1311,9 @@ if ($action == "update_receipt") {
                     $krfconn->query("UPDATE krf_productionorder_consumed SET confirmstatus = 'Confirmed' WHERE psono = '{$escPsono}' AND (LOWER(confirmstatus) = 'unconfirmed' OR LOWER(confirmstatus) = 'pending' OR confirmstatus = '' OR confirmstatus IS NULL)");
                 }
 
+                // Create the Sales Order now (before WhatsApp), and report if it fails
+                $soRes = ensureSalesOrderForVerifiedPsono($krfconn, $targetPsono, $loginname);
+
                 // Send WhatsApp Notification with Final Sale Invoice & Product Details using psono, sno, and loginname
                 $waMsg = "";
                 try {
@@ -1278,6 +1326,9 @@ if ($action == "update_receipt") {
                 }
 
                 $msg = 'Transaction details confirmed & payment successfully verified!' . $waMsg;
+                if (!$soRes['ok']) {
+                    sendJsonResponse(['status' => 'error', 'message' => $soRes['message']]);
+                }
             } else {
                 // Update Details Only: If the payment was already verified, maintain Confirmed; if unverified, ensure order is Pending Approval
                 if (empty($targetPsono)) {
@@ -1350,9 +1401,15 @@ if ($action == "sync_order_status" || $action == "reverify_payment") {
     // 4. Sync krf_productionorder_consumed to Confirmed
     $krfconn->query("UPDATE krf_productionorder_consumed SET confirmstatus = 'Confirmed' WHERE psono = '{$escPsono}' AND LOWER(confirmstatus) != 'cancelled'");
 
+    // 5. Create the Sales Order if it is missing (repairs orders where it failed at verification)
+    $soRes = ensureSalesOrderForVerifiedPsono($krfconn, $psono, $loginname);
+    if (!$soRes['ok']) {
+        sendJsonResponse(['status' => 'error', 'message' => $soRes['message']]);
+    }
+
     sendJsonResponse([
         'status' => 'success',
-        'message' => "Order #{$psono}, Production Stock Orders & Consumed Orders successfully re-verified and updated to 'Confirmed'!"
+        'message' => "Order #{$psono}, Production Stock Orders & Consumed Orders successfully re-verified and updated to 'Confirmed'!" . (!empty($soRes['sono']) ? " Sales Order: {$soRes['sono']}." : "")
     ]);
 }
 

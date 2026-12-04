@@ -9414,10 +9414,10 @@ if ($action == "GetActiveFinalDispatchDates") {
         $delOldItems = $krfconn->prepare("
             DELETE FROM krf_sales_order_items 
             WHERE invoiceno = ? 
-              AND ((psono = ? AND ? != '') OR (sono LIKE CONCAT(?, '%')))
+              AND ((psono = ? AND ? != '') OR (sono = ? OR sono LIKE CONCAT(?, '-%') OR ? = ''))
         ");
         if ($delOldItems) {
-            $delOldItems->bind_param("ssss", $dinvoiceno, $psono, $psono, $sono);
+            $delOldItems->bind_param("ssssss", $dinvoiceno, $psono, $psono, $sono, $sono, $sono);
             $delOldItems->execute();
             $delOldItems->close();
         }
@@ -9426,10 +9426,10 @@ if ($action == "GetActiveFinalDispatchDates") {
             DELETE FROM krf_sales_order 
             WHERE invoicetype = 'dispatchinvoice' 
               AND dinvoiceno = ? 
-              AND ((psono = ? AND ? != '') OR (sono LIKE CONCAT(?, '%')))
+              AND ((psono = ? AND ? != '') OR (sono = ? OR sono LIKE CONCAT(?, '-%') OR ? = ''))
         ");
         if ($delOldDinvSo) {
-            $delOldDinvSo->bind_param("ssss", $dinvoiceno, $psono, $psono, $sono);
+            $delOldDinvSo->bind_param("ssssss", $dinvoiceno, $psono, $psono, $sono, $sono, $sono);
             $delOldDinvSo->execute();
             $delOldDinvSo->close();
         }

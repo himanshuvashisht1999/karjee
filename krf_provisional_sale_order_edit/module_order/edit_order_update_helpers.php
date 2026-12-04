@@ -132,3 +132,34 @@ function editRecordProvisionalAudit($conn, array $before, array $after, $psono, 
     }
     editQuery($conn, 'INSERT INTO krf_order_change_log (projectid,psono,sono,order_type,action,reason,before_json,after_json,created_by,created_by_name,created_at) VALUES (?,?,NULL,\'PSO\',?,?,?,?,?,?,NOW())', [$projectid,$psono,'Provisional Order Modified','',json_encode($before,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),json_encode($after,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),$actor,$actorName]);
 }
+
+// Link each live PSO line to its own row in krf_sales_order_items (the table the Sales Order PDF reads).
+// One row per line: a row is never given to two lines. Product + stock order (+ delivery date) first;
+// product alone only when exactly one free line and one free row share that product.
+function editMapSalesItemsToPso(array $psoItems, array $soiRows) {
+    $isLive = fn($r) => !in_array(strtolower(trim((string)($r['status'] ?? ''))), ['cancel', 'cancelled'], true) && (float)($r['quantity'] ?? 0) > 0;
+    $lines = array_values(array_filter($psoItems, $isLive));
+    $day = fn($d) => substr(trim((string)$d), 0, 10);
+    $passes = [
+        fn($i, $r) => (string)$r['product_id'] === (string)$i['product_id'] && (string)$r['stockorder_no'] === (string)$i['stockorder_no'] && $day($r['deliverydate'] ?? '') === $day($i['expecteddeliverydate'] ?? ''),
+        fn($i, $r) => (string)$r['product_id'] === (string)$i['product_id'] && (string)$r['stockorder_no'] === (string)$i['stockorder_no'],
+        fn($i, $r) => (string)$r['product_id'] === (string)$i['product_id'],
+    ];
+    $map = [];
+    $taken = [];
+    foreach ($passes as $pass => $match) {
+        foreach ($lines as $item) {
+            $lineId = (string)$item['id'];
+            if (isset($map[$lineId])) continue;
+            $hits = array_values(array_filter($soiRows, fn($r) => !isset($taken[(string)$r['id']]) && $match($item, $r)));
+            if (!$hits) continue;
+            if ($pass === 2) {
+                $sameProductLines = array_filter($lines, fn($l) => !isset($map[(string)$l['id']]) && (string)$l['product_id'] === (string)$item['product_id']);
+                if (count($hits) !== 1 || count($sameProductLines) !== 1) continue;
+            }
+            $map[$lineId] = (int)$hits[0]['id'];
+            $taken[(string)$hits[0]['id']] = true;
+        }
+    }
+    return $map;
+}

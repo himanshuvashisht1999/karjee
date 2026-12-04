@@ -399,10 +399,11 @@ function autoMarkRsoTraysAsLoaded($krfconn, $psono, $stkNo, $qty, $clientId, $lo
     $reqTrays = ($reqPlants > 0) ? (int)ceil($reqPlants / $cap) : 0;
 
     // Priority: Check krf_readystock_allocation for exact allocated trays & plants across all active rows
+    // (dispatched rows are done: their trays are not in $alreadyCount, so counting them loads extra trays)
     $qRsa = $krfconn->query("
         SELECT allocate_ordqty, healthyplant, allocatedbed, isshifted, shiftingqty
         FROM krf_readystock_allocation
-        WHERE psono = '{$escPso}' AND LOWER(IFNULL(status, '')) != 'cancel' AND (tedit IS NULL OR tedit = '')
+        WHERE psono = '{$escPso}' AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('cancel', 'cancelled', 'dispatched', 'fulldispatch') AND (tedit IS NULL OR tedit = '')
         ORDER BY id ASC
     ");
     if ($qRsa && $qRsa->num_rows > 0) {

@@ -672,7 +672,7 @@ function autoLoadPickTraysByAllocatedBeds($krfconn, $psono, $productId = '', $pr
     }
 
     $qRsa = $krfconn->query("
-        SELECT id, allocate_stockorder_no, stockorder_no, allocatedbed
+        SELECT id, allocate_stockorder_no, stockorder_no, allocatedbed, status
         FROM krf_readystock_allocation
         WHERE psono = '{$escPso}'
           AND (tedit IS NULL OR tedit = '' OR tedit = '0')
@@ -683,8 +683,13 @@ function autoLoadPickTraysByAllocatedBeds($krfconn, $psono, $productId = '', $pr
     if (!$qRsa || $qRsa->num_rows === 0) return null;
 
     // Collect wanted trays per batch + polyhouse + bed
+    // Dispatched rows are already done: never load trays for them (KF-PS-01454 got 5 extra Bed-21 trays).
+    // If every row is dispatched, return [] (nothing to load) instead of null, so the old batch-wide pick does not run.
     $plan = [];
+    $openRows = 0;
     while ($r = $qRsa->fetch_assoc()) {
+        if (in_array(strtolower(trim((string)$r['status'])), ['dispatched', 'fulldispatch'], true)) continue;
+        $openRows++;
         $batch = trim($r['allocate_stockorder_no'] ?: $r['stockorder_no'] ?: '');
         $beds = json_decode($r['allocatedbed'] ?? '', true);
         if ($batch === '' || !is_array($beds)) continue;
@@ -699,6 +704,7 @@ function autoLoadPickTraysByAllocatedBeds($krfconn, $psono, $productId = '', $pr
             $plan[$key]['trays'] += $tc;
         }
     }
+    if ($openRows === 0) return [];   // all rows dispatched: nothing to load
     if (empty($plan)) return null;
 
     $picked = [];
@@ -9748,10 +9754,12 @@ if ($action == "GetActiveFinalDispatchDates") {
                         OR ((allocate_stockorder_no = ? OR stockorder_no = ?) AND ? != '' AND (psono IS NULL OR psono = '' OR psono = ?))
                     )
                     AND (tedit IS NULL OR tedit = '' OR tedit = '0')
-                    AND LOWER(IFNULL(status, '')) != 'cancel'
+                    AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('cancel', 'cancelled', 'dispatched', 'fulldispatch')
                 ");
                 // (batch-only match limited to rows without a psono: a shared pool batch must not get
                 //  THIS order's invoice number / status on the other orders' allocation rows)
+                // (dispatched rows stay dispatched: KF-PS-01454 got an old dispatched Bed-21 row back as
+                //  'readytoload', then auto-load took 5 extra trays from that bed)
                 if ($updRsaInv) {
                     $updRsaInv->bind_param(
                         "sssssssssss",

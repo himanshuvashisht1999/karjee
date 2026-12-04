@@ -1627,6 +1627,14 @@ $(document).ready(function() {
           currentLoc = 'Pending Move';
         }
 
+        // Unverified tray with NO bed: its stored polyhouse is only the old one (e.g. after an
+        // unverify SQL that kept polyhouseid but cleared bed_no), so it has no place to compare
+        // with. Do not flag it as "Different Polyhouse/Bed". Trays that still have a bed keep the check.
+        if (res.status === 'success' && res.data && !isAlreadyVerifiedInDb && origBed === '') {
+          currentLoc = 'Not verified yet' + (origPolyName && origPolyName !== 'No PH' ? ' (was ' + origPolyName + ')' : '');
+          origPolyId = '';
+        }
+
         // Location Mismatch Detection: Another Polyhouse OR Another Bed
         const hasExistingLoc = (origBed !== '' && origBed !== 'N/A') || (origPolyId !== '' && origPolyId !== '0');
         const isDiffBed = (origBed !== '' && origBed !== 'N/A' && origBed.toLowerCase() !== targetBed.toLowerCase());

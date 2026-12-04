@@ -138,6 +138,15 @@ try {
     foreach ($original['items'] as $oldItem) $oldItemsById[(string)$oldItem['id']] = $oldItem;
     $savedItemIds = [];
     $readyContributions = [];
+    // Sales Order PDF rows: each PSO line updates only its own krf_sales_order_items row.
+    $soiRows = [];
+    $soiByOldItem = [];
+    $soiTouched = [];
+    if ($isConfirmedOrder) {
+        $soiRows = editQuery($krfconn, "SELECT * FROM krf_sales_order_items WHERE sono = ? AND LOWER(TRIM(COALESCE(status,''))) NOT IN ('cancel','cancelled') ORDER BY id FOR UPDATE", [$sono]);
+        $soiByOldItem = editMapSalesItemsToPso($original['items'], $soiRows);
+    }
+    $soiReserved = array_flip(array_map('strval', array_values($soiByOldItem)));
 
     // Save or update client in krf_client_master
     if (!$clientid) {
@@ -610,19 +619,18 @@ try {
 
                 // If sales order exists for this provisional order, synchronize item in krf_sales_order_items & krf_productionorder_consumed
                 if ($isConfirmedOrder && !empty($sono)) {
+                    // Old line -> its own mapped row. New line -> a free row with the same stock order and product only.
                     $soiId = null;
-                    if (!empty($stockorderno)) {
-                        $rSoi = editQuery($krfconn, "SELECT id FROM krf_sales_order_items WHERE sono = ? AND stockorder_no = ? AND product_id = ? AND LOWER(TRIM(COALESCE(status,''))) NOT IN ('cancel','cancelled') LIMIT 1", [$sono, $stockorderno, $productid]);
-                        if (!empty($rSoi)) $soiId = $rSoi[0]['id'];
+                    if ($oldItem && isset($soiByOldItem[$editId])) {
+                        $soiId = $soiByOldItem[$editId];
+                    } elseif (!empty($stockorderno)) {
+                        foreach ($soiRows as $soiRow) {
+                            $rid = (string)$soiRow['id'];
+                            if (isset($soiReserved[$rid]) || isset($soiTouched[$rid])) continue;
+                            if ((string)$soiRow['stockorder_no'] === (string)$stockorderno && (string)$soiRow['product_id'] === (string)$productid) { $soiId = (int)$rid; break; }
+                        }
                     }
-                    if (!$soiId && !empty($oldItem)) {
-                        $rSoi2 = editQuery($krfconn, "SELECT id FROM krf_sales_order_items WHERE (sono = ? OR psono = ?) AND (stockorder_no = ? OR product_id = ?) AND LOWER(TRIM(COALESCE(status,''))) NOT IN ('cancel','cancelled') LIMIT 1", [$sono, $psono, $oldItem['stockorder_no'], $productid]);
-                        if (!empty($rSoi2)) $soiId = $rSoi2[0]['id'];
-                    }
-                    if (!$soiId) {
-                        $rSoi3 = editQuery($krfconn, "SELECT id FROM krf_sales_order_items WHERE (sono = ? OR psono = ?) AND product_id = ? AND LOWER(TRIM(COALESCE(status,''))) NOT IN ('cancel','cancelled') LIMIT 1", [$sono, $psono, $productid]);
-                        if (!empty($rSoi3)) $soiId = $rSoi3[0]['id'];
-                    }
+                    if ($soiId) $soiTouched[(string)$soiId] = true;
                     $newShiftingQty = (int)ceil($qty / 125);
                     if ($soiId) {
                         editQuery($krfconn, "UPDATE krf_sales_order_items SET 
@@ -685,7 +693,19 @@ try {
 
             if (!empty($sono) || !empty($psono)) {
                 // Cancel item in krf_sales_order_items
-                editQuery($krfconn, "UPDATE krf_sales_order_items SET 
+                if ($isConfirmedOrder) {
+                    // Only the removed line's own row; never a row another line just updated.
+                    $removedSoiId = $soiByOldItem[(string)$old['id']] ?? null;
+                    if ($removedSoiId && !isset($soiTouched[(string)$removedSoiId])) {
+                        editQuery($krfconn, "UPDATE krf_sales_order_items SET
+                            status = 'cancelled', quantity = 0, amount = 0, taxableamount = 0,
+                            cgst_amount = 0, sgst_amount = 0, igst_amount = 0, roundoffamount = 0,
+                            freight_charges = 0, shiftingqty = 0, ammendedby = ?, updateamended = NOW(),
+                            remark = CONCAT(IFNULL(remark,''), ' | Cancelled on item removal by ', ?)
+                            WHERE id = ?", [$loginid, $loginid, $removedSoiId]);
+                        $soiTouched[(string)$removedSoiId] = true;
+                    }
+                } else editQuery($krfconn, "UPDATE krf_sales_order_items SET
                     status = 'cancelled', quantity = 0, amount = 0, taxableamount = 0, 
                     cgst_amount = 0, sgst_amount = 0, igst_amount = 0, roundoffamount = 0, 
                     freight_charges = 0, shiftingqty = 0, ammendedby = ?, updateamended = NOW(), 
@@ -706,6 +726,25 @@ try {
                         [$loginid, $old['stockorder_no'], $projectid]);
                 }
             }
+        }
+    }
+
+    // Leftover Sales Order rows with no PSO line behind them (stale copies) would still print on the PDF.
+    // Cancel them, but only if nothing was reserved, dispatched or invoiced against them.
+    if ($isConfirmedOrder && !empty($sono)) {
+        foreach ($soiRows as $soiRow) {
+            $rid = (string)$soiRow['id'];
+            if (isset($soiTouched[$rid])) continue;
+            $st = strtolower(trim((string)($soiRow['status'] ?? '')));
+            $used = (float)($soiRow['reservedqty'] ?? 0) > 0 || (float)($soiRow['allocate_ordqty'] ?? 0) > 0 || (float)($soiRow['dispatchedqty'] ?? 0) > 0
+                || trim((string)($soiRow['invoiceno'] ?? '')) !== '' || trim((string)($soiRow['proformainvno'] ?? '')) !== '';
+            if (!in_array($st, ['', 'pending', 'confirmed'], true) || $used) continue;
+            editQuery($krfconn, "UPDATE krf_sales_order_items SET
+                status = 'cancelled', quantity = 0, amount = 0, taxableamount = 0,
+                cgst_amount = 0, sgst_amount = 0, igst_amount = 0, roundoffamount = 0,
+                freight_charges = 0, shiftingqty = 0, ammendedby = ?, updateamended = NOW(),
+                remark = CONCAT(IFNULL(remark,''), ' | Cancelled on edit: no matching PSO line (was qty ', ?, ', amount ', ?, ')')
+                WHERE id = ?", [$loginid, (string)$soiRow['quantity'], (string)$soiRow['amount'], $rid]);
         }
     }
 

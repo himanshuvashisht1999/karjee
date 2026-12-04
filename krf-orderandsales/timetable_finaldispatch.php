@@ -6891,11 +6891,18 @@ $(document).ready(function() {
         return Math.max(0, healthy - trays);
     }
     // Trays needed for 'take' plants from a bed, never more than the bed has.
-    // Uses the bed's real plants per tray (125 for a full 126 tray when shifted, 126 when not shifted).
+    // Shifted YES: trays are full after shifting, so dead plants are not counted:
+    // trays = plants / (cavity - 1), e.g. 1,000 / 125 = 8 for a 126 tray.
+    // Shifted NO: uses the bed's real plants per tray (126 for a full 126 tray).
     function bedTraysFor(take, healthy, trays, cavity, shifted) {
         take = parseInt(take || 0); trays = parseInt(trays || 0);
         if (take <= 0) return 0;
         let cav = parseInt(cavity || 126) || 126;
+        if (shifted) {
+            let t = Math.ceil(take / Math.max(1, cav - 1) - 1e-9);
+            if (trays > 0) t = Math.min(t, trays);
+            return Math.max(1, t);
+        }
         let usable = bedUsablePlants(healthy, trays, shifted);
         let perTray = (trays > 0 && usable > 0) ? (usable / trays) : (shifted ? Math.max(1, cav - 1) : cav);
         let t = Math.ceil(take / perTray - 1e-9);

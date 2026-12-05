@@ -4,7 +4,13 @@
 |---|------|----|------|
 | 01 | 01_create_missing_sales_orders.sql | karjeefarm | Creates the missing Sales Order (header + items + totals) for every provisional order that is `Confirmed`, has a **verified** payment and has no `krf_sales_order` row. Links freight and consumed rows to the new number. New numbers: KF-CS-10001, 10002, ... Ends with ROLLBACK (preview); change to COMMIT to save. Safe to run twice (2nd run finds 0 orders). Undo info in `bk_somissing_targets`, `bk_somissing_freight`, `bk_somissing_consumed`. |
 
+| 02 | 02_backfill_consumed_sono.sql | karjeefarm | Fills the blank `sono` on `krf_productionorder_consumed` rows whose order has a Sales Order (about 2,086 rows on 04-Dec-2026, all statuses incl. cancelled). Only blank values are changed. Ends with ROLLBACK (preview); change to COMMIT to save. Safe to run twice. Old values kept in `bk_consumed_sono_backfill` (undo query in the file header). **Run after 01.** |
+
 Run in MySQL Workbench with Ctrl+Shift+Enter and no text selected.
+
+## Why consumed rows had a blank sono (fixed 2026-12-04)
+The consumed row is inserted when the provisional order is saved, before any Sales Order exists, so `sono` starts blank. Creating the Sales Order never wrote it back, and most allocation / loading / dispatch steps update the row without writing `sono` (only three allocation paths in finaldispatch_modal.php do). Screens still worked because they also match consumed rows by `psono`.
+Code fix: `createSalesOrderFromProvisional()` writes `sono` on the order's consumed rows, and `krf_provisional_sale_order_edit/module_order/edit_order_update_helpers.php` (order edit) writes it on new and kept rows. File 02 fills the old rows.
 
 On 04-Dec-2026 it finds 7 orders: KF-PS-02219, 02227, 02228, 02234, 02253, 02255, 02273.
 

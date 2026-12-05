@@ -4,6 +4,9 @@ function editReconcileReservations($conn, array $original, $psono, $projectid, a
     $oldByKey = [];
     foreach ($original['consumed'] as $row) $oldByKey[$row['stockorderno'] . '|' . $row['product_id']][] = $row;
     $kept = [];
+    // FIX 2026-12-04: write the Sales Order number on consumed rows (it was left blank).
+    $soRow = editQuery($conn, 'SELECT sono FROM krf_sales_order WHERE psono=? LIMIT 1', [$psono]);
+    $sono = (string)($soRow[0]['sono'] ?? '');
     foreach ($items as $item) {
         $key = $item['stockorder_no'] . '|' . $item['product_id'];
         $stocks = editQuery($conn, 'SELECT * FROM krf_production_stockorder WHERE stockorder_no=? AND productid=? AND projectid=? FOR UPDATE', [$item['stockorder_no'], $item['product_id'], $projectid]);
@@ -15,10 +18,10 @@ function editReconcileReservations($conn, array $original, $psono, $projectid, a
         if ($oldRows) {
             $first = $oldRows[0];
             $wastage = array_sum(array_map(function ($row) { return (float)($row['wastage_qty'] ?? 0); }, $oldRows));
-            editQuery($conn, 'UPDATE krf_productionorder_consumed SET consumed_qty=?, product_name=?, wastage_qty=? WHERE id=? AND psono=? AND projectid=?', [$item['qty'], $item['product_name'], $wastage, $first['id'], $psono, $projectid]);
+            editQuery($conn, 'UPDATE krf_productionorder_consumed SET consumed_qty=?, product_name=?, wastage_qty=?, sono=IF(IFNULL(sono,\'\')=\'\', ?, sono) WHERE id=? AND psono=? AND projectid=?', [$item['qty'], $item['product_name'], $wastage, $sono, $first['id'], $psono, $projectid]);
             $kept[(string)$first['id']] = true;
         } else {
-            editQuery($conn, 'INSERT INTO krf_productionorder_consumed (psono,stockorderno,product_id,product_name,consumed_qty,wastage_qty,projectid) VALUES (?,?,?,?,?,0,?)', [$psono, $item['stockorder_no'], $item['product_id'], $item['product_name'], $item['qty'], $projectid]);
+            editQuery($conn, 'INSERT INTO krf_productionorder_consumed (psono,sono,stockorderno,product_id,product_name,consumed_qty,wastage_qty,projectid) VALUES (?,?,?,?,?,?,0,?)', [$psono, $sono, $item['stockorder_no'], $item['product_id'], $item['product_name'], $item['qty'], $projectid]);
         }
     }
     // Preserve recorded wastage even if its sales allocation is removed.

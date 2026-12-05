@@ -145,7 +145,7 @@ if(isset($_GET['vw'])==1){
                 </div>
                 <div class="col-12 mt-2">
                     <div class="small text-muted mb-2">
-                        Type in any box — <b>%</b>, <b>Monthly</b> or <b>Annual</b> — and the other two update for that row. Nothing else changes by itself — fill in every component, including Special Allowance, until the total equals the Monthly Gross.
+                        Type in any box — <b>%</b>, <b>Monthly</b> or <b>Annual</b> — and the other two update for that row. <b>Conveyance Allowance</b> is fixed (max ₹1,600/month) and <b>Special Allowance</b> automatically takes the remaining amount of Monthly Gross.
                     </div>
                     <div class="alert alert-warning py-2 small d-none" id="salLoadMsg"></div>
                     <div class="table-responsive">
@@ -428,31 +428,39 @@ $(document).on("change", "#employeelistfordeduction", function(){
                     case 6: monthlysalary = parseFloat(item.SpecialAllowance) || 0; break;
                     default: monthlysalary = (item.EmployeeEarningType == "Percentage") ? 0 : (parseFloat(item.EmployeeEarningValue) || 0); break;
                 }
-                const isPct = item.EmployeeEarningType == "Percentage";
-                const isBal = false; // Special Allowance is typed by hand like the other rows (no automatic balancing)
-                const baseKey = (isPct && cid !== 1 && String(item.EmployeeEarningBase || "").toLowerCase() === "basic") ? "basic" : "gross";
+                const isConv = (cid === 4);
+                const isBal = (cid === 6); // Special Allowance automatically takes the rest of Monthly Gross
+                const isPct = (!isConv && !isBal) && (cid === 1 || cid === 2 || item.EmployeeEarningType == "Percentage");
+                const baseKey = (isPct && cid !== 1 && cid !== 2 && String(item.EmployeeEarningBase || "").toLowerCase() === "basic") ? "basic" : "gross";
                 const baseLabel = baseKey === "basic" ? "Basic" : "Gross";
                 const savedVal = parseFloat(item.EmployeeEarningValue) || 0;
+                if (isConv && monthlysalary > 1600) monthlysalary = 1600;
+                const defaultPct = (cid === 1) ? 50 : ((cid === 2) ? 40 : savedVal);
                 // starting point: saved amount (or master default for a new salary)
-                let startAmt = monthlysalary, startPct = isPct ? savedVal : 0, startMode = "amt";
+                let startAmt = monthlysalary, startPct = isPct ? (isNewSalary ? defaultPct : savedVal) : 0, startMode = "amt";
                 if (isNewSalary) {
                     if (isPct) { startMode = "pct"; }
-                    else if (!isBal) { startAmt = savedVal; }
+                    else if (!isBal) { startAmt = isConv ? Math.min(1600, savedVal) : savedVal; }
                 } else if (isPct) {
                     startMode = "pct-from-amt"; // % worked out from the saved amount once Gross is known
                 }
                 const common = `data-EmployeeEarningType="${item.EmployeeEarningType}" data-EmployeeEarningBase="${item.EmployeeEarningBase}" data-EmployeeEarningValue="${item.EmployeeEarningValue}" data-Frequency="${item.Frequency}" data-trcomponentname="${item.ComponentName}" data-trcomponentid="${cid}" data-ispercentrow="${isPct ? "yes" : "no"}" data-basekey="${baseKey}" data-startamt="${startAmt}" data-startpct="${startPct}" data-startmode="${startMode}"`;
-                const pctBox = isBal
-                    ? `<div class="d-flex align-items-center gap-2"><span class="badge bg-light text-secondary border">Balancing amount</span><span class="small text-muted"><span class="sal-pct-show" id="salPctShow_${cid}">0.00</span>% of Gross</span></div>`
-                    : `<div class="input-group input-group-sm">
+                let pctBox = "";
+                if (isBal) {
+                    pctBox = `<div><span class="badge bg-light text-dark border">Balancing amount</span><div class="small text-muted mt-1">Rest of Monthly Gross</div></div>`;
+                } else if (isConv) {
+                    pctBox = `<div><span class="badge bg-light text-dark border">Fixed amount</span><div class="small text-muted mt-1">Max ₹1,600 / month</div></div>`;
+                } else {
+                    pctBox = `<div class="input-group input-group-sm">
                             <span class="input-group-text">% of ${baseLabel}</span>
                             <input type="number" step="0.01" min="0" class="form-control ${isPct ? "earningpercent" : "salpct"}" id="${isPct ? "earningPercent_" : "salPct_"}${cid}" value="0.00"/>
                        </div>${isPct ? "" : `<div class="small text-muted mt-1">Fixed amount (saved as ₹ amount)</div>`}`;
+                }
                 ehtmrow += `<tr class="${isPct ? "" : "trcomponentname"} sal-row${isBal ? " sal-balancing" : ""}" ${common}>
                     <td class="fw-bold text-dark">${item.ComponentName}</td>
                     <td>${pctBox}</td>
-                    <td><input type="number" step="0.01" min="0" class="form-control text-end monthlycontribution fw-semibold${isBal ? " bg-light" : ""}" id="earningmonthly_${cid}" value="${monthlysalary.toFixed(2)}" ${isBal ? "readonly tabindex='-1'" : ""}/></td>
-                    <td><input type="number" step="0.01" min="0" class="form-control text-end yearlycontribution fw-semibold${isBal ? " bg-light" : ""}" ${isPct ? `data-percentinputid="earningPercent_${cid}"` : ""} id="earningyearly_${cid}" value="${(monthlysalary * 12).toFixed(2)}" ${isBal ? "readonly tabindex='-1'" : ""}/></td>
+                    <td><input type="number" step="0.01" min="0"${isConv ? ' max="1600"' : ''} class="form-control text-end monthlycontribution fw-semibold${isBal ? " bg-light" : ""}" id="earningmonthly_${cid}" value="${monthlysalary.toFixed(2)}" ${isBal ? "readonly tabindex='-1'" : ""}/></td>
+                    <td><input type="number" step="0.01" min="0"${isConv ? ' max="19200"' : ''} class="form-control text-end yearlycontribution fw-semibold${isBal ? " bg-light" : ""}" ${isPct ? `data-percentinputid="earningPercent_${cid}"` : ""} id="earningyearly_${cid}" value="${(monthlysalary * 12).toFixed(2)}" ${isBal ? "readonly tabindex='-1'" : ""}/></td>
                 </tr>`;
             });
 
@@ -540,7 +548,12 @@ function salRecalc() {
         } else if (mode === "pct") {
             $tr.data("amt", salR2(base * ($tr.data("pct") || 0) / 100));
         } else {
-            $tr.data("pct", base > 0 ? $tr.data("amt") / base * 100 : 0);
+            var amtVal = salR2($tr.data("amt"));
+            if (salCid($tr) === 4 && amtVal > 1600) {
+                amtVal = 1600;
+                $tr.data("amt", amtVal);
+            }
+            $tr.data("pct", base > 0 ? amtVal / base * 100 : 0);
         }
         if (salCid($tr) === 1) basicAmt = $tr.data("amt");
         others += $tr.data("amt");
@@ -613,14 +626,24 @@ $(document).on("input change", "#earningcomponentstbody input.earningpercent, #e
 $(document).on("input change", "#earningcomponentstbody input.monthlycontribution", function () {
     var $tr = $(this).closest("tr");
     if ($tr.hasClass("sal-balancing")) return;
-    $tr.data("amt", salR2(getNum($(this).val(), 0))).data("mode", "amt");
+    var amt = salR2(getNum($(this).val(), 0));
+    if (salCid($tr) === 4 && amt > 1600) {
+        amt = 1600;
+        $(this).val(1600);
+    }
+    $tr.data("amt", amt).data("mode", "amt");
     $("#isbasicasctc").prop("checked", false);
     salRecalc();
 });
 $(document).on("input change", "#earningcomponentstbody input.yearlycontribution", function () {
     var $tr = $(this).closest("tr");
     if ($tr.hasClass("sal-balancing")) return;
-    $tr.data("amt", salR2(getNum($(this).val(), 0) / 12)).data("mode", "amt");
+    var amt = salR2(getNum($(this).val(), 0) / 12);
+    if (salCid($tr) === 4 && amt > 1600) {
+        amt = 1600;
+        $(this).val(19200);
+    }
+    $tr.data("amt", amt).data("mode", "amt");
     $("#isbasicasctc").prop("checked", false);
     salRecalc();
 });

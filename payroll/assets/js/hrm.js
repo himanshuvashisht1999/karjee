@@ -5146,7 +5146,7 @@ function saveLocationJs(nameId, addressId, commentsId, buttonId) {
 }
 
 
-function fetcheEmployeeCalculatedAttendance(yearmonthbtndropid, viewcalculatedAtttblid) {
+function fetcheEmployeeCalculatedAttendance(yearmonthbtndropid, viewcalculatedAtttblid, forceRecalculate = false) {
     var form_data = new FormData();
     var baseurl = $("body").data("routurl");
     var companyid = $("body").data("companyid");
@@ -5157,6 +5157,7 @@ function fetcheEmployeeCalculatedAttendance(yearmonthbtndropid, viewcalculatedAt
     form_data.append("projectid", projectid);
     let yearmonth = $("#" + yearmonthbtndropid + "").val();
     form_data.append("yearmonth", yearmonth);
+    form_data.append("force_recalculate", forceRecalculate ? "1" : "0");
     let yearMonthVal = yearmonth?.trim();
     let yearMonthValExp = yearMonthVal.split("-") || [];
     let attYearVal = yearMonthValExp[0] || "";
@@ -5748,6 +5749,8 @@ function calculateReportSummary() {
     let totalITax = 0;
     let totalOther = 0;
     let totalNetPayable = 0;
+    let totalEmployerEPF = 0;
+    let totalEmployerESIC = 0;
     let visibleCount = 0;
 
     $("#empPayslipsalry_tbl tbody tr:visible").each(function () {
@@ -5765,6 +5768,8 @@ function calculateReportSummary() {
         let itax = parseFloat(tds.eq(10).text().trim()) || 0;
         let other = parseFloat(tds.eq(11).text().trim()) || 0;
         let net = parseFloat(tds.eq(12).text().trim()) || 0;
+        let erEpf = parseFloat($(this).attr("data-employer-epf")) || 0;
+        let erEsic = parseFloat($(this).attr("data-employer-esic")) || 0;
 
         visibleCount++;
         totalPayableDays += days;
@@ -5781,6 +5786,8 @@ function calculateReportSummary() {
         totalITax += itax;
         totalOther += other;
         totalNetPayable += net;
+        totalEmployerEPF += erEpf;
+        totalEmployerESIC += erEsic;
     });
 
     // Update KPI Summary Cards for Report section
@@ -5798,6 +5805,14 @@ function calculateReportSummary() {
     $("#rpt_sumTotalITax").text('₹' + totalITax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
     $("#rpt_sumTotalOther").text('₹' + totalOther.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
     $("#rpt_sumTotalNetPayable").text('₹' + totalNetPayable.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+
+    let payableEPFBoth = totalEPF + totalEmployerEPF;
+    let payableESICBoth = totalESIC + totalEmployerESIC;
+    let paymentGrandTotal = totalNetPayable + payableEPFBoth + payableESICBoth;
+    $("#rpt_paySummarySalary").text('₹' + totalNetPayable.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+    $("#rpt_paySummaryEPF").text('₹' + payableEPFBoth.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+    $("#rpt_paySummaryESIC").text('₹' + payableESICBoth.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+    $("#rpt_paySummaryTotal").text('₹' + paymentGrandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
     // Update Table Footer
     let tfootHtml = `
@@ -6132,7 +6147,7 @@ function getSalaryReports(yearmonthbtndropid) {
                 let empId = res[i].EmployeeID || res[i].EmployeeId || '';
                 let empDashUrl = `${routurl}empPanel/index.php?k=${key}&empid=${empId}&accessby=adminu`;
                 let empCombinedLink = `<a href="${empDashUrl}" target="_blank" class="text-decoration-none" title="Click to open Employee Dashboard"><span class="fw-bold text-danger me-1">${empId}</span> - ${res[i].EmployeeName}</a>`;
-                sslhtml += `<tr data-slid='${res[i].SalaryID}'><td>${j}</td><td style="text-align:left;">${empCombinedLink}</td><td>${res[i].CalculatedPresentDays}</td><td>${res[i].BasicSalary}</td><td>${res[i].HRA}</td><td>${res[i].Conveyance}</td><td>${res[i].Allowances}</td><td class="fw-semibold text-primary">${parseFloat(res[i].ArrearAmount || 0).toFixed(2)}</td><td>${res[i].EPFDeduction}</td><td>${res[i].ESICDeduction}</td><td>${res[i].IncomeTaxDeduction}</td><td>${res[i].otherDeduction}</td><td>${res[i].NetSalary}</td><td class="downloadPaySlip noexport" style="cursor:pointer" onclick="EmployeeSalarySlipCreat(${res[i].SalaryID});"><i class="fa fa-download" style="color:red; font-size:20px;"></i></td></tr>`;
+                sslhtml += `<tr data-slid='${res[i].SalaryID}' data-employer-epf='${res[i].EmployerEPF || 0}' data-employer-esic='${res[i].EmployerESIC || 0}'><td>${j}</td><td style="text-align:left;">${empCombinedLink}</td><td>${res[i].CalculatedPresentDays}</td><td>${res[i].BasicSalary}</td><td>${res[i].HRA}</td><td>${res[i].Conveyance}</td><td>${res[i].Allowances}</td><td class="fw-semibold text-primary">${parseFloat(res[i].ArrearAmount || 0).toFixed(2)}</td><td>${res[i].EPFDeduction}</td><td>${res[i].ESICDeduction}</td><td>${res[i].IncomeTaxDeduction}</td><td>${res[i].otherDeduction}</td><td>${res[i].NetSalary}</td><td class="downloadPaySlip noexport" style="cursor:pointer" onclick="EmployeeSalarySlipCreat(${res[i].SalaryID});"><i class="fa fa-download" style="color:red; font-size:20px;"></i></td></tr>`;
                 j++;
             }
             if (sslhtml) {

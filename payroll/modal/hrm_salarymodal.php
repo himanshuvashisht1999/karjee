@@ -88,6 +88,7 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
     }
     
     $empcldSl=getEmployeeCalculatedSalary($hrmconn, $companyid, $subcompanyid, $projectid, $salaryyear, $salarymonth, $shortby, $shortbyvalue);
+    $contribMap = getEmployerContributionsMap($hrmconn, $companyid, $subcompanyid, $projectid, $salaryyear, $salarymonth);
     $payslipdata=[];
     if(count($empcldSl)>0){
         foreach ($empcldSl as $slckey) {
@@ -178,8 +179,15 @@ if($action=="EmployeelistforCalculateAttendancehtml"){
             );
 
             $finalNetSalary = number_format(max(0, $calculatedNetSalary), 2, '.', '');
+            $eidInt = (int)($slckey['EmployeeID'] ?? 0);
+            $employerEPF = isset($contribMap['epf'][$eidInt])
+                ? $contribMap['epf'][$eidInt]
+                : (floatval($EPFDeduction) > 0 ? floatval(calculatePFDetails_Salary($slckey['BasicSalary'] ?? 0)['total_employer_cost'] ?? 0) : 0);
+            $employerESIC = isset($contribMap['esic'][$eidInt])
+                ? $contribMap['esic'][$eidInt]
+                : (floatval($ESICDeduction) > 0 ? round(floatval($slckey['BasicSalary'] ?? 0) * 0.0325, 2) : 0);
 
-            $payslipdata[]=array('EmployeeID'=>$slckey['EmployeeID'], 'EmployeeName'=>$EmployeeName, 'DateOfBirth'=>$DateOfBirth, 'DateOfJoining'=>$DateOfJoining, 'DesignationName'=>$DesignationName, 'DepartmentName'=>$DepartmentName, 'Email'=>$Email, 'MobileNo'=>$MobileNo, 'TotalDaysInMonth'=>$TotalDaysInMonth, 'PresentDays'=>$PresentDays, 'AbsentDays'=>$AbsentDays, 'CalculatedPresentDays'=>$CalculatedPresentDays, 'EPFDeduction'=>$EPFDeduction, 'ESICDeduction'=>$ESICDeduction, 'IncomeTaxDeduction'=>$IncomeTaxDeduction, 'otherDeduction'=>$otherDeduction, 'GrossSalary'=>$slckey['GrossSalary']??'0.00', 'BasicSalary'=>$slckey['BasicSalary']??'0.00', 'HRA'=>$slckey['HRA']??'0.00', 'Conveyance'=>$slckey['Conveyance']??'0.00', 'Allowances'=>$slckey['Allowances']??'0.00', 'ArrearAmount'=>$slckey['ArrearAmount']??'0.00', 'NetSalary'=>$finalNetSalary, 'SalaryID'=>$slckey['SalaryID'], 'SalaryYear'=>$slckey['SalaryYear'], 'SalaryMonth'=>$slckey['SalaryMonth']);
+            $payslipdata[]=array('EmployeeID'=>$slckey['EmployeeID'], 'EmployeeName'=>$EmployeeName, 'DateOfBirth'=>$DateOfBirth, 'DateOfJoining'=>$DateOfJoining, 'DesignationName'=>$DesignationName, 'DepartmentName'=>$DepartmentName, 'Email'=>$Email, 'MobileNo'=>$MobileNo, 'TotalDaysInMonth'=>$TotalDaysInMonth, 'PresentDays'=>$PresentDays, 'AbsentDays'=>$AbsentDays, 'CalculatedPresentDays'=>$CalculatedPresentDays, 'EPFDeduction'=>$EPFDeduction, 'ESICDeduction'=>$ESICDeduction, 'EmployerEPF'=>round($employerEPF, 2), 'EmployerESIC'=>round($employerESIC, 2), 'IncomeTaxDeduction'=>$IncomeTaxDeduction, 'otherDeduction'=>$otherDeduction, 'GrossSalary'=>$slckey['GrossSalary']??'0.00', 'BasicSalary'=>$slckey['BasicSalary']??'0.00', 'HRA'=>$slckey['HRA']??'0.00', 'Conveyance'=>$slckey['Conveyance']??'0.00', 'Allowances'=>$slckey['Allowances']??'0.00', 'ArrearAmount'=>$slckey['ArrearAmount']??'0.00', 'NetSalary'=>$finalNetSalary, 'SalaryID'=>$slckey['SalaryID'], 'SalaryYear'=>$slckey['SalaryYear'], 'SalaryMonth'=>$slckey['SalaryMonth']);
 
         }
     }
@@ -1288,7 +1296,8 @@ if($action == "fetchEmployeeArrearList"){
     $yearmonth = explode("-", $_POST['yearmonth']);
     $year = $yearmonth[0];
     $month = $yearmonth[1];
-    $calattt=calculateMonthlyAttendance_forSalary($hrmconn, $companyid, $subcompanyid, $projectid, $year, $month);
+    $forceRecalculate = isset($_POST['force_recalculate']) && $_POST['force_recalculate'] === '1';
+    $calattt=calculateMonthlyAttendance_forSalary($hrmconn, $companyid, $subcompanyid, $projectid, $year, $month, $forceRecalculate);
     echo $calattt;
 }else if($action=="saveCalculatedAttendance"){
     $companyid = $_POST['companyid'];
@@ -3242,6 +3251,43 @@ function getEPFReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $ProjectID
     return ob_get_clean(); // Return the captured HTML
 }
 
+function getEmployerContributionsMap($hrmconn, $companyid, $subcompanyid, $projectid, $salaryyear, $salarymonth) {
+    $epfMap = [];
+    $esicMap = [];
+
+    $epfRows = getEPFTransactions($hrmconn, $companyid, $subcompanyid, $projectid, $salaryyear, $salarymonth);
+    if (is_array($epfRows)) {
+        foreach ($epfRows as $erow) {
+            $eid = (int)($erow['EmployeeId'] ?? 0);
+            if ($eid <= 0) continue;
+            $totEr = floatval($erow['TotalEmployer'] ?? 0);
+            if ($totEr <= 0) {
+                $totEr = floatval($erow['EmployerPF'] ?? 0)
+                    + floatval($erow['EPS'] ?? 0)
+                    + floatval($erow['EDLI'] ?? 0)
+                    + floatval($erow['PFAdmin'] ?? 0)
+                    + floatval($erow['EDLIAdmin'] ?? 0);
+            }
+            $epfMap[$eid] = ($epfMap[$eid] ?? 0) + $totEr;
+        }
+    }
+
+    $sqlEsic = "SELECT EmployeeId, EmployerESIC FROM hrm_EmployeeESICTransactions WHERE companyid = ? AND subcompanyid = ? AND projectid = ? AND SalaryYear = ? AND SalaryMonth = ?";
+    if ($stmt = $hrmconn->prepare($sqlEsic)) {
+        $stmt->bind_param("iiiii", $companyid, $subcompanyid, $projectid, $salaryyear, $salarymonth);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        while ($srow = $res->fetch_assoc()) {
+            $eid = (int)($srow['EmployeeId'] ?? 0);
+            if ($eid <= 0) continue;
+            $esicMap[$eid] = ($esicMap[$eid] ?? 0) + floatval($srow['EmployerESIC'] ?? 0);
+        }
+        $stmt->close();
+    }
+
+    return ['epf' => $epfMap, 'esic' => $esicMap];
+}
+
 function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $ProjectID, $SalaryYear, $SalaryMonth) {
     $cmpprj=getprojectdetailwithcmpsubcmp($conn, $CompanyID, $SubCompanyID,"withauthrizedprojects",$ProjectID);
     $companyname = $cmpprj[0]['companyname'];
@@ -3255,17 +3301,26 @@ function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Projec
         return "<p>No salary data available.</p>";
     }
 
+    $contribMap = getEmployerContributionsMap($hrmconn, $CompanyID, $SubCompanyID, $ProjectID, $SalaryYear, $SalaryMonth);
+
     // Initialize totals
-    $ttl_gs = $ttl_bs = $ttl_hs = $ttl_conv = $ttl_as = $ttl_arr = $ttl_ditax = $ttl_dpf = $ttl_dsi = $ttl_dod = $ttl_ntpay = 0;
+    $ttl_gs = $ttl_bs = $ttl_hs = $ttl_conv = $ttl_as = $ttl_arr = $ttl_ditax = $ttl_dpf = $ttl_dsi = $ttl_adv = $ttl_dod = $ttl_er_pf = $ttl_er_si = $ttl_ntpay = 0;
 
     ob_start(); // Start capturing HTML
     ?>
     <table id="SalaryReporthtml" style="color:black;">
         <thead>
-            <tr><th colspan="18" style="font-weight:bold; font-size:16px; color: black;">Company Name: <?php echo $projectname; ?></th></tr>
-            <tr><th colspan="18" style="font-weight:bold; font-size:16px; color: black;">Titile : Salary Sheet Report for the Month of <?php echo $salaryyearmonth; ?></th></tr>
+            <tr><th colspan="22" style="font-weight:bold; font-size:16px; color: black;">Company Name: <?php echo $projectname; ?></th></tr>
+            <tr><th colspan="22" style="font-weight:bold; font-size:16px; color: black;">Titile : Salary Sheet Report for the Month of <?php echo $salaryyearmonth; ?></th></tr>
+            <tr>
+                <th colspan="10"></th>
+                <th colspan="5" style="text-align:center; font-weight:bold;">Employee Deduction</th>
+                <th colspan="2" style="text-align:center; font-weight:bold;">Employer Contribution</th>
+                <th colspan="5"></th>
+            </tr>
             <tr>
                 <th style="width:50px;">S. No.</th>
+                <th>E ID</th>
                 <th>Employee Name</th>
                 <th>Payable Days</th>
                 <th>Gross Salary</th>
@@ -3275,9 +3330,12 @@ function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Projec
                 <th>Allowances</th>
                 <th>Arr. Amount</th>
                 <th>Itax Deduction</th>
-                <th>EPF Deduction</th>
-                <th>ESIC Deduction</th>
+                <th>EPF</th>
+                <th>ESIC</th>
+                <th>Advance Deduction</th>
                 <th>Other Deduction</th>
+                <th>EPF</th>
+                <th>ESIC</th>
                 <th>Bank Name</th>
                 <th>Bank Account No</th>
                 <th>Bank IFS Code</th>
@@ -3315,21 +3373,31 @@ function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Projec
                     foreach ($EmpDdct as $ded) {
                         switch ($ded['DeductionId'] ?? 0) {
                             case 1: $EPF = $ded['DeductionAmount']; break;
-                            case 5: $ESIC = $ded['DeductionAmount']; break;
-                            case 6: $INCOMTAX = $ded['DeductionAmount']; break;
+                            case 3: $ESIC = $ded['DeductionAmount']; break;
+                            case 4: $INCOMTAX = $ded['DeductionAmount']; break;
                             default: $OtherDeduction += $ded['DeductionAmount']; break;
                         }
                     }
                 }
             }
 
-            $calcNet = floatval(($row['BasicSalary'] ?? 0) + ($row['HRA'] ?? 0) + ($row['Conveyance'] ?? 0) + ($row['Allowances'] ?? 0) + ($row['OvertimePay'] ?? 0) + ($row['ArrearAmount'] ?? 0)) - (floatval($INCOMTAX + $EPF + $ESIC + $OtherDeduction) + floatval($row['AdvanceDeduction'] ?? 0));
+            $advDed = floatval($row['AdvanceDeduction'] ?? 0);
+            $eidInt = (int)($row['EmployeeID'] ?? 0);
+            $employerEPF = isset($contribMap['epf'][$eidInt])
+                ? $contribMap['epf'][$eidInt]
+                : (floatval($EPF) > 0 ? floatval(calculatePFDetails_Salary($row['BasicSalary'] ?? 0)['total_employer_cost'] ?? 0) : 0);
+            $employerESIC = isset($contribMap['esic'][$eidInt])
+                ? $contribMap['esic'][$eidInt]
+                : (floatval($ESIC) > 0 ? round(floatval($row['BasicSalary'] ?? 0) * 0.0325, 2) : 0);
+
+            $calcNet = floatval(($row['BasicSalary'] ?? 0) + ($row['HRA'] ?? 0) + ($row['Conveyance'] ?? 0) + ($row['Allowances'] ?? 0) + ($row['OvertimePay'] ?? 0) + ($row['ArrearAmount'] ?? 0)) - (floatval($INCOMTAX + $EPF + $ESIC + $OtherDeduction) + $advDed);
             $netSalaryVal = (isset($row['NetSalary']) && floatval($row['NetSalary']) > 0) ? floatval($row['NetSalary']) : max(0, $calcNet);
             $netSalaryFormatted = number_format($netSalaryVal, 2, '.', '');
             $arrAmt = floatval($row['ArrearAmount'] ?? 0);
             ?>
             <tr>
                 <td><center><?php echo $i++; ?></center></td>
+                <td style="mso-number-format:'\@';"><center><?php echo $row['EmployeeID']; ?></center></td>
                 <td style="white-space: nowrap;"><?php echo strtoupper($EmployeeName); ?></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $payableDays; ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $row['GrossSalary']; ?></center></td>
@@ -3341,7 +3409,10 @@ function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Projec
                 <td style="mso-number-format:'\@';"><center><?php echo $INCOMTAX; ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $EPF; ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $ESIC; ?></center></td>
+                <td style="mso-number-format:'\@';"><center><?php echo number_format($advDed, 2, '.', ''); ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $OtherDeduction; ?></center></td>
+                <td style="mso-number-format:'\@';"><center><?php echo number_format($employerEPF, 2, '.', ''); ?></center></td>
+                <td style="mso-number-format:'\@';"><center><?php echo number_format($employerESIC, 2, '.', ''); ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $EmpBankName; ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $EmpAccountNumber; ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $EmpBankIFSCCode; ?></center></td>
@@ -3359,14 +3430,17 @@ function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Projec
             $ttl_ditax += $INCOMTAX;
             $ttl_dpf += $EPF;
             $ttl_dsi += $ESIC;
+            $ttl_adv += $advDed;
             $ttl_dod += $OtherDeduction;
+            $ttl_er_pf += $employerEPF;
+            $ttl_er_si += $employerESIC;
             $ttl_ntpay += $netSalaryVal;
         }
         ?>
         </tbody>
         <tfoot>
             <tr style="font-weight:bold;">
-                <td colspan="3">Total</td>
+                <td colspan="4">Total</td>
                 <td><center><?php echo $ttl_gs; ?></center></td>
                 <td><center><?php echo $ttl_bs; ?></center></td>
                 <td><center><?php echo $ttl_hs; ?></center></td>
@@ -3376,7 +3450,10 @@ function getSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Projec
                 <td><center><?php echo $ttl_ditax; ?></center></td>
                 <td><center><?php echo $ttl_dpf; ?></center></td>
                 <td><center><?php echo $ttl_dsi; ?></center></td>
+                <td><center><?php echo number_format($ttl_adv, 2, '.', ''); ?></center></td>
                 <td><center><?php echo $ttl_dod; ?></center></td>
+                <td><center><?php echo number_format($ttl_er_pf, 2, '.', ''); ?></center></td>
+                <td><center><?php echo number_format($ttl_er_si, 2, '.', ''); ?></center></td>
                 <td></td>
                 <td></td>
                 <td></td>
@@ -3408,10 +3485,11 @@ function getBankSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Pr
     ?>
     <table id="BankSalaryReporthtml" style="color:black;">
         <thead>
-            <tr><th colspan="6" style="font-weight:bold; font-size:16px; color: black;">Company Name: <?php echo $projectname; ?></th></tr>
-            <tr><th colspan="6" style="font-weight:bold; font-size:16px; color: black;">Title : Salary Sheet for Bank for the Month of <?php echo $salaryyearmonth; ?></th></tr>
+            <tr><th colspan="7" style="font-weight:bold; font-size:16px; color: black;">Company Name: <?php echo $projectname; ?></th></tr>
+            <tr><th colspan="7" style="font-weight:bold; font-size:16px; color: black;">Title : Salary Sheet for Bank for the Month of <?php echo $salaryyearmonth; ?></th></tr>
             <tr>
                 <th style="width:50px;">S. No.</th>
+                <th>Employee ID</th>
                 <th>Employee Name</th>
                 <th>Bank Name</th>
                 <th>Account Number</th>
@@ -3458,6 +3536,7 @@ function getBankSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Pr
             ?>
             <tr>
                 <td><center><?php echo $i++; ?></center></td>
+                <td style="mso-number-format:'\@';"><center><?php echo $row['EmployeeID']; ?></center></td>
                 <td style="white-space: nowrap;"><?php echo strtoupper($EmployeeName); ?></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $EmpBankName; ?></center></td>
                 <td style="mso-number-format:'\@';"><center><?php echo $EmpAccountNumber; ?></center></td>
@@ -3471,7 +3550,7 @@ function getBankSalaryReportHTML($conn, $hrmconn, $CompanyID, $SubCompanyID, $Pr
         </tbody>
         <tfoot>
             <tr style="font-weight:bold;">
-                <td colspan="5">Total</td>
+                <td colspan="6">Total</td>
                 <td><center><?php echo number_format($ttl_ntpay, 2, '.', ''); ?></center></td>
             </tr>
         </tfoot>

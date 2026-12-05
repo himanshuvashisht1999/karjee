@@ -397,10 +397,17 @@ if (isset($_GET['vw']) == 1) {
         <div class="card-header">
             <h4 class="mb-0"><i class="ti ti-calendar-check me-2"></i>Calculated Attendance <small class="ms-2"
                     id="calattlable"></small></h4>
-            <button class="btn btn-light btn-sm shadow-sm text-primary fw-bold"
-                onclick="exportSalaryToExcel('attpreviewtbl');">
-                <i class="ti ti-file-spreadsheet me-1"></i> Export Excel
-            </button>
+            <div class="d-flex align-items-center gap-2">
+                <button class="btn btn-warning btn-sm shadow-sm fw-bold" id="recalculateAttendanceFromLogsBtn"
+                    onclick="fetcheEmployeeCalculatedAttendance('AttendanceYearMonth', 'attpreviewtbl', true);"
+                    title="Recompute attendance directly from raw attendance logs, ignoring previously saved snapshot">
+                    <i class="ti ti-refresh me-1"></i> Recalculate from Logs
+                </button>
+                <button class="btn btn-light btn-sm shadow-sm text-primary fw-bold"
+                    onclick="exportSalaryToExcel('attpreviewtbl');">
+                    <i class="ti ti-file-spreadsheet me-1"></i> Export Excel
+                </button>
+            </div>
         </div>
         <div class="card-body p-0">
             <!-- Attendance KPI Filter Cards -->
@@ -545,11 +552,6 @@ if (isset($_GET['vw']) == 1) {
                             <span class="input-group-text bg-white border-end-0"><i class="ti ti-search text-muted"></i></span>
                             <input type="search" class="form-control border-start-0" placeholder="Search employees in salary audit..." id="searchcalsalarytbl" oninput="filterTable('#searchcalsalarytbl', '#Salarycalculateddatatbl'); if(typeof calculateSalaryAuditSummary==='function') calculateSalaryAuditSummary();">
                         </div>
-                    </div>
-                    <div class="col-md-8 text-end">
-                        <button type="button" class="btn btn-outline-success btn-sm px-3 py-2 fw-semibold d-inline-flex align-items-center shadow-sm" id="btnExportSalaryCalcExcel" onclick="exportSalaryCalculationAuditExcel()">
-                            <i class="ti ti-file-spreadsheet fs-5 me-2 text-success"></i> Export as Excel
-                        </button>
                     </div>
                 </div>
             </div>
@@ -720,7 +722,7 @@ if (isset($_GET['vw']) == 1) {
             <div id="reportAuditSummaryDiv" class="p-3 bg-light border-bottom">
                 <div class="row g-3">
                     <!-- Attendance & Days Summary -->
-                    <div class="col-md-3">
+                    <div class="col-md-6 col-xl-2">
                         <div class="card border-0 shadow-sm h-100 bg-white">
                             <div class="card-body p-3">
                                 <h6 class="text-uppercase text-muted fw-bold mb-2" style="font-size: 0.75rem; letter-spacing: 0.5px;">Attendance Summary</h6>
@@ -737,7 +739,7 @@ if (isset($_GET['vw']) == 1) {
                     </div>
 
                     <!-- Earnings Summary -->
-                    <div class="col-md-4">
+                    <div class="col-md-6 col-xl-4">
                         <div class="card border-0 shadow-sm h-100 bg-white">
                             <div class="card-body p-3">
                                 <h6 class="text-uppercase text-success fw-bold mb-2" style="font-size: 0.75rem; letter-spacing: 0.5px;"><i class="ti ti-currency-rupee me-1"></i>Earnings Summary</h6>
@@ -768,30 +770,57 @@ if (isset($_GET['vw']) == 1) {
                     </div>
 
                     <!-- Deductions & Net Summary -->
-                    <div class="col-md-5">
+                    <div class="col-md-6 col-xl-3">
                         <div class="card border-0 shadow-sm h-100 bg-white">
                             <div class="card-body p-3">
                                 <h6 class="text-uppercase text-danger fw-bold mb-2" style="font-size: 0.75rem; letter-spacing: 0.5px;"><i class="ti ti-minus me-1"></i>Deductions & Net Summary</h6>
                                 <div class="row g-1 small">
-                                    <div class="col-4 d-flex justify-content-between">
+                                    <div class="col-6 d-flex justify-content-between">
                                         <span class="text-muted">EPF:</span>
                                         <span class="fw-bold" id="rpt_sumTotalEPF">₹0.00</span>
                                     </div>
-                                    <div class="col-4 d-flex justify-content-between">
+                                    <div class="col-6 d-flex justify-content-between">
                                         <span class="text-muted">ESIC:</span>
                                         <span class="fw-bold" id="rpt_sumTotalESIC">₹0.00</span>
                                     </div>
-                                    <div class="col-4 d-flex justify-content-between">
+                                    <div class="col-6 d-flex justify-content-between">
                                         <span class="text-muted">ITax:</span>
                                         <span class="fw-bold" id="rpt_sumTotalITax">₹0.00</span>
                                     </div>
-                                    <div class="col-4 d-flex justify-content-between">
+                                    <div class="col-6 d-flex justify-content-between">
                                         <span class="text-muted">Other:</span>
                                         <span class="fw-bold" id="rpt_sumTotalOther">₹0.00</span>
                                     </div>
-                                    <div class="col-8 d-flex justify-content-between align-items-center">
+                                    <div class="col-12 d-flex justify-content-between align-items-center pt-1 border-top mt-1">
                                         <span class="text-dark fw-bold">Net Total:</span>
-                                        <span class="badge bg-success text-white" id="rpt_sumTotalNetPayable">₹0.00</span>
+                                        <span class="badge bg-light border fw-bold" style="color: #000000 !important;" id="rpt_sumTotalNetPayable">₹0.00</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Payment Summary -->
+                    <div class="col-md-6 col-xl-3">
+                        <div class="card border-0 shadow-sm h-100 bg-white">
+                            <div class="card-body p-3">
+                                <h6 class="text-uppercase text-primary fw-bold mb-2" style="font-size: 0.75rem; letter-spacing: 0.5px;"><i class="ti ti-wallet me-1"></i>Payment Summary</h6>
+                                <div class="row g-1 small">
+                                    <div class="col-12 d-flex justify-content-between">
+                                        <span class="text-muted">1. Payable Salary:</span>
+                                        <span class="fw-bold" id="rpt_paySummarySalary">₹0.00</span>
+                                    </div>
+                                    <div class="col-12 d-flex justify-content-between">
+                                        <span class="text-muted">2. Payable EPF (EE+ER):</span>
+                                        <span class="fw-bold" id="rpt_paySummaryEPF">₹0.00</span>
+                                    </div>
+                                    <div class="col-12 d-flex justify-content-between">
+                                        <span class="text-muted">3. Payable ESIC (EE+ER):</span>
+                                        <span class="fw-bold" id="rpt_paySummaryESIC">₹0.00</span>
+                                    </div>
+                                    <div class="col-12 d-flex justify-content-between align-items-center pt-1 border-top mt-1">
+                                        <span class="text-dark fw-bold">Total (1+2+3):</span>
+                                        <span class="badge bg-light border fw-bold" style="color: #000000 !important;" id="rpt_paySummaryTotal">₹0.00</span>
                                     </div>
                                 </div>
                             </div>

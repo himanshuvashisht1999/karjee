@@ -444,6 +444,23 @@ var key = $("body").data("key") || "";
 var projectid = $("body").data("projectid") || "";
 var currentYear = <?php echo $currentYear; ?>;
 var currentMonth = <?php echo $currentMonth; ?>;
+var currentDay = <?php echo intval(date('j')); ?>;
+
+// Smart default month rule:
+//   Day 1–19  → previous month (salary for current month not ready yet)
+//   Day 20–31 → current month (salary cycle end, arrear applicable now)
+var smartDefaultMonth = (function() {
+    if (currentDay >= 20) {
+        return currentMonth; // Current month
+    } else {
+        // Previous month (wrap to December of previous year if January)
+        return currentMonth > 1 ? currentMonth - 1 : 12;
+    }
+})();
+
+// If smart default falls in a previous year (e.g. Jan + day<20 → Dec prev year),
+// track that so the year dropdown can also reflect it
+var smartDefaultYear = (currentDay < 20 && currentMonth === 1) ? currentYear - 1 : currentYear;
 
 var allArrearData = [];
 var isEditingArrear = false;
@@ -484,31 +501,86 @@ $(document).ready(function() {
         $('#employeeArrearForm')[0].reset();
         $('#formArrearID').val('');
         $('#addArrearModalLabel').html('<i class="ti ti-coin me-2"></i>Allocate Employee Arrear');
-        $('#formSalaryYear').val(currentYear);
+        // Set year to smartDefaultYear (handles Jan + day<20 → prev year)
+        $('#formSalaryYear').val(smartDefaultYear);
         $('#formArrearDate').val(new Date().toISOString().split('T')[0]);
         $('#formEmployeeID').val('').trigger('change.select2');
-        updateAvailableSalaryMonths(currentMonth);
+        updateAvailableSalaryMonths(smartDefaultMonth);
         $('#addArrearModal').modal('show');
     });
 });
 
-// Update Available Salary Months (Hide already calculated salary months)
+// Update Available Salary Months (Hide already calculated salary months + future months)
 function updateAvailableSalaryMonths(preselectedMonth, allowMonth) {
     var empId = $('#formEmployeeID').val();
-    var year = $('#formSalaryYear').val() || currentYear;
+    var year = parseInt($('#formSalaryYear').val() || currentYear);
     var $monthSelect = $('#formSalaryMonth');
     var $notice = $('#formCalculatedMonthsNotice');
     var $btnSave = $('#btnSaveArrear');
 
+    // Determine the max allowed month for the selected year:
+    // - Future year  → no months allowed (arrear must be for past/current)
+    // - Current year → only months up to current month
+    // - Past year    → all 12 months allowed (filtered by salary calculation)
+    var maxAllowedMonth;
+    if (year > currentYear) {
+        maxAllowedMonth = 0; // No months allowed for a future year
+    } else if (year === currentYear) {
+        maxAllowedMonth = currentMonth; // Only up to current month
+    } else {
+        maxAllowedMonth = 12; // All months for past years
+    }
+
     if (!empId) {
-        var opts = '<option value="">-- Select Month --</option>';
-        for (var m = 1; m <= 12; m++) {
-            var isSel = (m == (preselectedMonth || currentMonth)) ? 'selected' : '';
-            opts += `<option value="${m}" ${isSel}>${monthNames[m]} (${m})</option>`;
+        if (maxAllowedMonth === 0) {
+            $monthSelect.html('<option value="">No months available for future year</option>').prop('disabled', true);
+            $notice.html('<span class="text-warning"><i class="ti ti-alert-triangle me-1"></i> Arrear cannot be allocated for a future salary year.</span>');
+            $btnSave.prop('disabled', true);
+            return;
         }
+
+        // When no employee is selected, only show the smart default month
+        // (and current month if different from smart default) so user sees
+        // only relevant months — not all previous months of the year.
+        var targetMonth = preselectedMonth || smartDefaultMonth;
+
+        // For past years show all months; for current year restrict to smart window
+        var opts = '<option value="">-- Select Month --</option>';
+        if (year < currentYear) {
+            // Past year: show all 12 months, default to preselected
+            for (var m = 1; m <= 12; m++) {
+                var isSel = (m == targetMonth) ? 'selected' : '';
+                opts += `<option value="${m}" ${isSel}>${monthNames[m]} (${m})</option>`;
+            }
+        } else {
+            // Current year: only show the smart default month
+            // If smart default != current month, also show current month as option
+            var showMonths = [];
+            if (smartDefaultMonth !== currentMonth) {
+                showMonths.push(smartDefaultMonth); // e.g. Oct (previous)
+                showMonths.push(currentMonth);       // e.g. Nov (current)
+            } else {
+                showMonths.push(smartDefaultMonth);  // just the one month
+            }
+            showMonths.forEach(function(m) {
+                if (m >= 1 && m <= maxAllowedMonth) {
+                    var isSel = (m == targetMonth) ? 'selected' : '';
+                    opts += `<option value="${m}" ${isSel}>${monthNames[m]} (${m})</option>`;
+                }
+            });
+        }
+
         $monthSelect.html(opts).prop('disabled', false);
         $notice.html('<span class="text-muted"><i class="ti ti-info-circle me-1"></i>Select an employee to see uncalculated salary months.</span>');
         $btnSave.prop('disabled', false);
+        return;
+    }
+
+    // Future year — block immediately without calling server
+    if (maxAllowedMonth === 0) {
+        $monthSelect.html('<option value="">No months available for future year</option>').prop('disabled', true);
+        $notice.html('<span class="text-warning fw-semibold"><i class="ti ti-alert-triangle me-1"></i> Arrear cannot be allocated for a future salary year.</span>');
+        $btnSave.prop('disabled', true);
         return;
     }
 
@@ -529,30 +601,52 @@ function updateAvailableSalaryMonths(preselectedMonth, allowMonth) {
 
             var optionsHtml = '';
             var availableCount = 0;
-            var excludedMonths = [];
+            var excludedCalc = [];    // months skipped because salary calculated
+            var excludedFuture = [];  // months skipped because they are in the future
 
             for (var m = 1; m <= 12; m++) {
-                // If salary is already calculated for this month, DO NOT DISPLAY it
+                // Skip future months (beyond maxAllowedMonth for selected year)
+                if (m > maxAllowedMonth) {
+                    excludedFuture.push(monthNames[m]);
+                    continue;
+                }
+
+                // Skip months where salary is already calculated
+                // (unless this is the month we're editing — allowMonth)
                 if (calcMonths.includes(m) && (!allowMonth || m !== parseInt(allowMonth))) {
-                    excludedMonths.push(monthNames[m]);
-                    continue; // Skip already calculated month
+                    excludedCalc.push(monthNames[m]);
+                    continue;
                 }
 
                 availableCount++;
                 var isSelected = false;
                 if (preselectedMonth && m == preselectedMonth) {
+                    // Editing: restore exact month
                     isSelected = true;
-                } else if (!preselectedMonth && m == currentMonth && !calcMonths.includes(currentMonth)) {
-                    isSelected = true;
+                } else if (!preselectedMonth) {
+                    // New arrear: prefer smartDefaultMonth, fallback to currentMonth
+                    if (m == smartDefaultMonth && !calcMonths.includes(smartDefaultMonth)) {
+                        isSelected = true;
+                    } else if (m == currentMonth && calcMonths.includes(smartDefaultMonth) && !calcMonths.includes(currentMonth)) {
+                        isSelected = true;
+                    }
                 }
 
                 optionsHtml += `<option value="${m}" ${isSelected ? 'selected' : ''}>${monthNames[m]} (${m})</option>`;
             }
 
             if (availableCount === 0) {
-                optionsHtml = '<option value="">No uncalculated months available</option>';
+                optionsHtml = '<option value="">No eligible months available</option>';
                 $monthSelect.html(optionsHtml).prop('disabled', true);
-                $notice.html(`<span class="text-danger fw-semibold"><i class="ti ti-alert-triangle me-1"></i> All salary months for year ${year} are already calculated for this employee.</span>`);
+                var noMonthMsg = '';
+                if (excludedCalc.length > 0 && excludedFuture.length === 0) {
+                    noMonthMsg = `All salary months for year ${year} are already calculated for this employee.`;
+                } else if (excludedFuture.length > 0 && excludedCalc.length === 0) {
+                    noMonthMsg = `No past or current months available for year ${year}.`;
+                } else {
+                    noMonthMsg = `All past/current months for year ${year} are already calculated for this employee.`;
+                }
+                $notice.html(`<span class="text-danger fw-semibold"><i class="ti ti-alert-triangle me-1"></i> ${noMonthMsg}</span>`);
                 $btnSave.prop('disabled', true);
             } else {
                 $monthSelect.html(optionsHtml).prop('disabled', false);
@@ -562,10 +656,18 @@ function updateAvailableSalaryMonths(preselectedMonth, allowMonth) {
                 }
                 $btnSave.prop('disabled', false);
 
-                if (excludedMonths.length > 0) {
-                    $notice.html(`<span class="text-danger"><i class="ti ti-ban me-1"></i> <b>${excludedMonths.join(', ')}</b> not displayed (salary already calculated).</span>`);
+                // Build notice message
+                var noticeparts = [];
+                if (excludedCalc.length > 0) {
+                    noticeparts.push(`<b>${excludedCalc.join(', ')}</b> skipped (salary already calculated)`);
+                }
+                if (excludedFuture.length > 0) {
+                    noticeparts.push(`<b>${excludedFuture.join(', ')}</b> skipped (future month)`);
+                }
+                if (noticeparts.length > 0) {
+                    $notice.html(`<span class="text-danger"><i class="ti ti-ban me-1"></i> ${noticeparts.join(' &amp; ')}.</span>`);
                 } else {
-                    $notice.html('<span class="text-success"><i class="ti ti-check me-1"></i> All months available for allocation.</span>');
+                    $notice.html('<span class="text-success"><i class="ti ti-check me-1"></i> All eligible months available for allocation.</span>');
                 }
             }
         },

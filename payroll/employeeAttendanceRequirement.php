@@ -11,10 +11,17 @@ include('header.php');
   .view-pill-btn.active.pill-yes { background-color: #10b981; border-color: #10b981; color: #fff !important; box-shadow: 0 2px 6px rgba(16,185,129,0.35); }
   .badge-req-no { background-color: #fef3c7; color: #b45309; border: 1px solid #fde68a; font-weight: 700; }
   .badge-req-yes { background-color: #d1fae5; color: #047857; border: 1px solid #a7f3d0; font-weight: 600; }
-  .table-att-req th { position: sticky; top: 0; z-index: 2; background-color: #f8fafc; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
-  .btn-action-icon { width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid #e2e8f0; background: #fff; transition: all 0.15s ease; }
+  .table-att-req th { position: sticky; top: 0; z-index: 2; background-color: #f8fafc; font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; white-space: nowrap; }
+  .table-att-req td { font-size: 12px; vertical-align: middle; }
+  .table-att-req { width: 100%; table-layout: auto; }
+  .btn-action-icon { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; border: 1px solid #e2e8f0; background: #fff; transition: all 0.15s ease; }
   .btn-action-icon:hover { transform: scale(1.08); background: #f1f5f9; }
-  .avatar-initial { width: 34px; height: 34px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; flex-shrink: 0; }
+  .avatar-initial { width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 11px; flex-shrink: 0; }
+  @media (max-width: 768px) {
+    .table-att-req th, .table-att-req td { font-size: 10px; padding: 6px 4px; }
+    .avatar-initial { width: 24px; height: 24px; font-size: 10px; }
+    .badge { font-size: 10px !important; padding: 2px 5px !important; }
+  }
   .form-switch .form-check-input.switch-att-req { width: 42px; height: 22px; cursor: pointer; }
   .form-switch .form-check-input.switch-att-req:checked { background-color: #10b981; border-color: #10b981; }
   .form-switch .form-check-input.switch-att-req:not(:checked) { background-color: #f59e0b; border-color: #f59e0b; }
@@ -162,20 +169,18 @@ include('header.php');
         <table class="table table-hover align-middle mb-0 table-att-req" id="attendanceRequirementTable">
           <thead>
             <tr>
-              <th class="text-center" style="width: 50px;">#</th>
-              <th style="width: 110px;">Employee ID</th>
-              <th>Employee Name &amp; Designation</th>
-              <th>Department</th>
-              <th>Joining Date</th>
-              <th class="text-center" style="width: 220px;">isAttendanceRequired</th>
-              <th>Remarks / Reason</th>
-              <th>Last Updated</th>
-              <th class="text-center" style="width: 80px;">Action</th>
+              <th class="text-center" style="width: 40px;">#</th>
+              <th style="min-width: 180px;">Employee Name &amp; Designation</th>
+              <th style="min-width: 100px;">Joining Date</th>
+              <th class="text-center" style="min-width: 200px;">isAttendanceRequired</th>
+              <th style="min-width: 160px;">Remarks / Reason</th>
+              <th style="min-width: 100px;">Last Updated</th>
+              <th class="text-center" style="width: 60px;">Action</th>
             </tr>
           </thead>
           <tbody id="attendanceRequirementTbody">
             <tr>
-              <td colspan="9" class="text-center py-5">
+              <td colspan="7" class="text-center py-5">
                 <div class="spinner-border text-primary" role="status">
                   <span class="visually-hidden">Loading...</span>
                 </div>
@@ -427,7 +432,7 @@ function loadRequirementData(filterVal) {
     filterVal = filterVal || currentFilter;
     $('#attendanceRequirementTbody').html(`
         <tr>
-            <td colspan="9" class="text-center py-5">
+            <td colspan="7" class="text-center py-5">
                 <div class="spinner-border text-primary" role="status">
                     <span class="visually-hidden">Loading...</span>
                 </div>
@@ -482,7 +487,7 @@ function loadRequirementData(filterVal) {
             } else {
                 $('#attendanceRequirementTbody').html(`
                     <tr>
-                        <td colspan="9" class="text-center py-5 text-danger">
+                        <td colspan="7" class="text-center py-5 text-danger">
                             <i class="ti ti-alert-triangle fs-2 d-block mb-2"></i>
                             Failed to load attendance requirement data.
                         </td>
@@ -493,7 +498,7 @@ function loadRequirementData(filterVal) {
         error: function() {
             $('#attendanceRequirementTbody').html(`
                 <tr>
-                    <td colspan="9" class="text-center py-5 text-danger">
+                    <td colspan="7" class="text-center py-5 text-danger">
                         <i class="ti ti-wifi-off fs-2 d-block mb-2"></i>
                         Server connection error while fetching data.
                     </td>
@@ -553,7 +558,7 @@ function renderTableRows(data) {
             : 'No employees found matching the selected filters.';
         tbody.html(`
             <tr>
-                <td colspan="9" class="text-center py-5">
+                <td colspan="7" class="text-center py-5">
                     <div class="text-muted">
                         <i class="ti ti-search fs-1 text-secondary opacity-50 d-block mb-2"></i>
                         <h6 class="fw-bold mb-1">${emptyMsg}</h6>
@@ -593,23 +598,21 @@ function renderTableRows(data) {
 
         var trHtml = `
             <tr data-employee-id="${row.EmployeeID}">
-                <td class="text-center fw-semibold text-muted">${idx + 1}</td>
-                <td>
-                    <span class="fw-bold text-primary font-monospace fs-13">#${row.EmployeeID}</span>
-                </td>
+                <td class="text-center fw-semibold text-muted" style="font-size:11px;">${idx + 1}</td>
                 <td>
                     <div class="d-flex align-items-center gap-2">
                         <div class="avatar-initial ${colorClass}">${initial}</div>
                         <div>
-                            <div class="fw-bold text-dark fs-13">${escapeHtml(row.FullName || 'Unnamed')}</div>
-                            <div class="text-muted fs-12">${escapeHtml(row.DesignationName || 'N/A')}</div>
+                            <div class="fw-bold text-dark fs-12">${escapeHtml(row.FullName || 'Unnamed')}</div>
+                            <div class="text-muted" style="font-size:11px;">
+                                <span class="text-primary font-monospace">#${row.EmployeeID}</span>
+                                ${row.DesignationName ? ' &middot; ' + escapeHtml(row.DesignationName) : ''}
+                                ${row.DepartmentName ? ' &middot; <span class=\'badge bg-light text-dark border\' style=\'font-size:10px;\'>' + escapeHtml(row.DepartmentName) + '</span>' : ''}
+                            </div>
                         </div>
                     </div>
                 </td>
-                <td>
-                    <span class="badge bg-light text-dark border px-2 py-1 fs-12">${escapeHtml(row.DepartmentName || 'General')}</span>
-                </td>
-                <td class="fs-13 text-secondary">${dojText}</td>
+                <td style="font-size:11px; white-space:nowrap; color:#64748b;">${dojText}</td>
                 <td class="text-center">
                     <div class="d-flex align-items-center justify-content-center gap-2">
                         <div class="form-check form-switch m-0" title="${switchTitle}">
@@ -618,13 +621,13 @@ function renderTableRows(data) {
                         <div>${badgeHtml}</div>
                     </div>
                 </td>
-                <td class="fs-13 text-dark" style="max-width: 200px;">
+                <td style="max-width: 160px; font-size:11px; color:#374151;">
                     <div class="text-truncate" title="${escapeHtml(row.remark || '')}">${remarkDisplay}</div>
                 </td>
-                <td class="fs-12 text-muted">${updatedText}</td>
+                <td style="font-size:11px; white-space:nowrap; color:#94a3b8;">${updatedText}</td>
                 <td class="text-center">
                     <button class="btn btn-action-icon text-primary shadow-sm" onclick='openEditRequirementModal(${JSON.stringify(row)})' title="Edit requirement and remarks">
-                        <i class="ti ti-edit fs-5"></i>
+                        <i class="ti ti-edit" style="font-size:13px;"></i>
                     </button>
                 </td>
             </tr>
@@ -801,3 +804,4 @@ function escapeHtml(text) {
         .replace(/'/g, "&#039;");
 }
 </script>
+

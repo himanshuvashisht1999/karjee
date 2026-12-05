@@ -4440,7 +4440,7 @@ function saveCalculatedAttendance(
 }
 
 
-function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, $projectid, $year, $month)
+function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, $projectid, $year, $month, $forceRecalculate = false)
 {
     ensureLateDeductionColumnsExist($conn);
 
@@ -4615,7 +4615,7 @@ function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, 
         // ---------------------------------------------------
         // ATTENDANCE & LATE CHECK
         // ---------------------------------------------------
-        $p_sql = "SELECT AttendanceDate, WorkingHours, CheckInTime, CheckOutTime FROM hrm_EmployeeAttendance WHERE (tedit is null or tedit='') AND EmployeeID=? AND ProjectID=? AND (Status in ('Present') OR ApprovalStatus = 'Approved') AND (ApprovalStatus IS NULL OR ApprovalStatus != 'Rejected') AND AttendanceDate BETWEEN ? AND ?";
+        $p_sql = "SELECT AttendanceDate, WorkingHours, CheckInTime, CheckOutTime FROM hrm_EmployeeAttendance WHERE (tedit is null or tedit='') AND EmployeeID=? AND ProjectID=? AND (Status IN ('Present', 'Edited', 'Add Missing Attendance') OR ApprovalStatus = 'Approved') AND (ApprovalStatus IS NULL OR ApprovalStatus != 'Rejected') AND AttendanceDate BETWEEN ? AND ?";
 
         $stmt2 = $conn->prepare($p_sql);
         $stmt2->bind_param("iiss", $EmployeeID, $projectid, $firstDay, $lastDay);
@@ -4791,8 +4791,8 @@ function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, 
             $ExtraWorkingDays = $CalculatedPresentDays - $workingdaysinmonth;
         }
 
-        // Check if saved calculated record exists in database
-        if (isset($savedAttMap[$EmployeeID])) {
+        // Check if saved calculated record exists in database (skip if forceRecalculate)
+        if (!$forceRecalculate && isset($savedAttMap[$EmployeeID])) {
             $savedRow = $savedAttMap[$EmployeeID];
             if (isset($savedRow['TotalPayableDays']) && $savedRow['TotalPayableDays'] !== '') {
                 $TotalPayableDays = floatval($savedRow['TotalPayableDays']);

@@ -19,14 +19,15 @@ async function gridtoexcel_withfilter_chunk(tblid, filename, orientationtype, ca
         let colIndex = 1;  // Start at first column
         row.querySelectorAll('th:not(.noexport)').forEach((th) => {
             let colStart = colIndex;
-            let colEnd = colStart+(totalColumns-1);
+            let span = Math.min(th.colSpan || 1, totalColumns - colStart + 1);
+            let colEnd = colStart + (span - 1);
 
             let cell = worksheet.getCell(rowIndex + 1, colStart);
             cell.value = th.textContent.trim();
             cell.font = { bold: true };
-            cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+            cell.alignment = { horizontal: th.style.textAlign === 'center' ? 'center' : 'left', vertical: 'middle', wrapText: true };
             cell.border = { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } };
-            if (th.colSpan > 1) {
+            if (span > 1) {
                 worksheet.mergeCells(rowIndex + 1, colStart, rowIndex + 1, colEnd);
                 colIndex = colEnd + 1; // Move past merged cells
             } else {

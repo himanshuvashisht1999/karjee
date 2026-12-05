@@ -921,6 +921,9 @@ if (isset($_GET['vw']) == 1) {
                     </div>
                 </div>
 
+                <!-- Joined / left during the month -->
+                <div id="attServiceNote" class="alert alert-info border-info py-2 px-3 mb-3 fs-13 d-none"></div>
+
                 <!-- Calculations Card -->
                 <div class="card border-0 shadow-sm mb-3">
                     <div class="card-header bg-white py-3">
@@ -954,6 +957,8 @@ if (isset($_GET['vw']) == 1) {
                 <div class="card border-0 shadow-sm">
                     <div class="card-header bg-white py-3">
                         <h6 class="mb-0 text-dark fw-bold"><i class="ti ti-list-check me-2"></i>Daily Breakdown for <span id="modalMonthYear" class="text-primary">-</span></h6>
+                        <small id="attTimeEditHint" class="text-muted d-none">Click <i class="ti ti-pencil"></i> to change In / Out time. Clear both times to make the day Absent.</small>
+                        <small id="attTimeEditLockedMsg" class="text-danger fw-semibold d-none"></small>
                     </div>
                     <div class="card-body p-0">
                         <div class="table-responsive" style="max-height: 400px; overflow-y: auto;">
@@ -965,6 +970,7 @@ if (isset($_GET['vw']) == 1) {
                                         <th class="text-center" style="width: 120px;">Status</th>
                                         <th class="text-center" style="width: 120px;">In Time</th>
                                         <th class="text-center" style="width: 120px;">Out Time</th>
+                                        <th class="text-center" style="width: 90px;">Edit</th>
                                     </tr>
                                 </thead>
                                 <tbody>

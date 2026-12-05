@@ -1580,6 +1580,31 @@ function getEmployeeMonthlyAttendanceSummary($conn, $projectid, $employeeid, $at
         $summary["days_till_today"] = $summary["days_inmonth"];
     }
 
+    /* ================= SERVICE PERIOD (joining / resignation date) ================= */
+    // Same window as Salary Calculation: days before joining / after leaving are not counted
+    $svcEmp = ['DateOfJoining' => '', 'DateOfResignation' => ''];
+    $stmt = $conn->prepare("SELECT DateOfJoining, DateOfResignation FROM hrm_EmployeesMaster WHERE EmployeeID=? LIMIT 1");
+    if ($stmt) {
+        $stmt->bind_param("i", $employeeid);
+        $stmt->execute();
+        $svcRow = $stmt->get_result()->fetch_assoc();
+        if ($svcRow) {
+            $svcEmp = $svcRow;
+        }
+        $stmt->close();
+    }
+    $svcWindow = getEmployeeServiceWindow($svcEmp['DateOfJoining'], $svcEmp['DateOfResignation'], $startDate, $endDate,
+        getEmployeeCountedPunchDates($conn, $employeeid, $projectid, $startDate, $endDate));
+    $summary["date_of_joining"] = $svcWindow['doj'];
+    $summary["date_of_resignation"] = $svcWindow['dor'];
+    $summary["service_from"] = $svcWindow['from'];
+    $summary["service_to"] = $svcWindow['to'];
+    $summary["service_days"] = $svcWindow['service_days'];
+    $summary["not_joined_days"] = $svcWindow['not_joined_days'];
+    $summary["left_days"] = $svcWindow['left_days'];
+    $summary["early_punch"] = $svcWindow['early_punch'];
+    $summary["late_punch"] = $svcWindow['late_punch'];
+
     /* ================= MAIN LOOP ================= */
     $dayStatus = [];
 
@@ -1595,6 +1620,23 @@ function getEmployeeMonthlyAttendanceSummary($conn, $projectid, $employeeid, $at
         $isFutureDate = ($date > $todayDate);
 
         $summary["total_days"]++;
+
+        // Before joining / after leaving: shown, but not counted anywhere
+        $outsideSvc = payrollDayOutsideService($date, $svcWindow);
+        if ($outsideSvc !== "") {
+            $outsideLabel = ($outsideSvc === "notjoined") ? "Not Joined" : "Left";
+            $summary["details"][] = [
+                "date" => $date,
+                "status" => $outsideLabel,
+                "statusofday" => $outsideLabel,
+                "attendance" => isset($attendance[$date]),
+                "leave_status" => "",
+                "leave_type" => "",
+                "leave_info" => null
+            ] + ($attendance[$date] ?? []);
+            continue;
+        }
+
         $isPresent = isset($attendance[$date]) && $attendance[$date]['ApprovalStatus'] !== 'Rejected';
         $isHoliday = isset($holidays[$date]);
         $isWeekOff = in_array($dbDayNo, $weekOffDays);
@@ -4440,6 +4482,361 @@ function saveCalculatedAttendance(
 }
 
 
+// ===================================================================
+// SERVICE PERIOD OF AN EMPLOYEE INSIDE ONE MONTH (joining / resignation date)
+// Days before joining and after resignation are not counted and not paid.
+// If there is a counted punch before the joining date (or after the resignation date)
+// in this month, counting starts (or ends) at that punch, so worked days are never lost.
+// ===================================================================
+function payrollValidDate($d)
+{
+    $d = trim((string)$d);
+    if ($d === '' || strpos($d, '0000-00-00') === 0) {
+        return '';
+    }
+    $ts = strtotime($d);
+    return $ts ? date('Y-m-d', $ts) : '';
+}
+
+function payrollDaysBetween($from, $to)
+{
+    // inclusive day count, 0 when $from > $to
+    if ($from > $to) {
+        return 0;
+    }
+    return intval(round((strtotime($to) - strtotime($from)) / 86400)) + 1;
+}
+
+function getEmployeeServiceWindow($dateOfJoining, $dateOfResignation, $firstDay, $lastDay, $punchDates = [])
+{
+    $doj = payrollValidDate($dateOfJoining);
+    $dor = payrollValidDate($dateOfResignation);
+
+    $firstPunch = '';
+    $lastPunch = '';
+    foreach ($punchDates as $pd) {
+        if ($pd < $firstDay || $pd > $lastDay) {
+            continue;
+        }
+        if ($firstPunch === '' || $pd < $firstPunch) {
+            $firstPunch = $pd;
+        }
+        if ($lastPunch === '' || $pd > $lastPunch) {
+            $lastPunch = $pd;
+        }
+    }
+
+    $from = $firstDay;
+    $earlyPunch = false;
+    if ($doj !== '' && $doj > $firstDay) {
+        $from = $doj;
+        if ($firstPunch !== '' && $firstPunch < $doj) {
+            $from = $firstPunch;
+            $earlyPunch = true;
+        }
+    }
+
+    $to = $lastDay;
+    $latePunch = false;
+    if ($dor !== '' && $dor < $lastDay) {
+        $to = $dor;
+        if ($lastPunch !== '' && $lastPunch > $dor) {
+            $to = $lastPunch;
+            $latePunch = true;
+        }
+    }
+
+    $totalDays = payrollDaysBetween($firstDay, $lastDay);
+    $serviceDays = ($from <= $to) ? payrollDaysBetween(max($from, $firstDay), min($to, $lastDay)) : 0;
+    $notJoinedDays = ($from > $firstDay) ? min($totalDays, payrollDaysBetween($firstDay, date('Y-m-d', strtotime($from . ' -1 day')))) : 0;
+    $leftDays = max(0, $totalDays - $serviceDays - $notJoinedDays);
+
+    return [
+        "doj" => $doj,
+        "dor" => $dor,
+        "from" => $from,
+        "to" => $to,
+        "total_days" => $totalDays,
+        "service_days" => $serviceDays,
+        "not_joined_days" => $notJoinedDays,
+        "left_days" => $leftDays,
+        "early_punch" => $earlyPunch,
+        "late_punch" => $latePunch,
+        "is_partial" => ($serviceDays < $totalDays)
+    ];
+}
+
+// Day of the month outside the service period: "notjoined", "left" or "" (inside)
+function payrollDayOutsideService($date, $window)
+{
+    if ($date < $window['from']) {
+        return "notjoined";
+    }
+    if ($date > $window['to']) {
+        return "left";
+    }
+    return "";
+}
+
+// Dates that Salary Calculation counts as attendance (same row filter as the salary)
+function getEmployeeCountedPunchDates($conn, $employeeid, $projectid, $firstDay, $lastDay)
+{
+    $dates = [];
+    $sql = "SELECT DISTINCT AttendanceDate FROM hrm_EmployeeAttendance
+            WHERE (tedit IS NULL OR tedit='') AND EmployeeID=? AND ProjectID=?
+              AND (Status IN ('Present', 'Edited', 'Add Missing Attendance') OR ApprovalStatus = 'Approved')
+              AND (ApprovalStatus IS NULL OR ApprovalStatus != 'Rejected')
+              AND AttendanceDate BETWEEN ? AND ?";
+    $stmt = $conn->prepare($sql);
+    if ($stmt) {
+        $stmt->bind_param("iiss", $employeeid, $projectid, $firstDay, $lastDay);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        while ($r = $res->fetch_assoc()) {
+            $dates[] = $r['AttendanceDate'];
+        }
+        $stmt->close();
+    }
+    return $dates;
+}
+
+// Holidays of the project (same list for every employee)
+function getPayrollHolidayDates($conn, $companyid, $subcompanyid, $projectid)
+{
+    $holidays = [];
+    $stmt = $conn->prepare("SELECT HolidayDate FROM hrm_PayrollHolidaysMaster WHERE (tedit is null or tedit='') AND companyid=? AND subcompanyid=? AND projectid=?");
+    if ($stmt) {
+        $stmt->bind_param("iii", $companyid, $subcompanyid, $projectid);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        while ($h = $res->fetch_assoc()) {
+            $holidays[] = $h['HolidayDate'];
+        }
+        $stmt->close();
+    }
+    return $holidays;
+}
+
+// ===================================================================
+// ONE EMPLOYEE, ONE MONTH: status of every day for Salary Calculation (main table AND popup).
+// Order: leave > missing mark-out (absent) > worked hours (present / half / absent)
+//        > holiday > week off > absent, then the sandwich rule.
+// Days outside the service period are "notjoined" / "left": not counted, not paid,
+// and never part of a sandwich.
+// $emp needs EmployeeID, InTime, DateOfJoining, DateOfResignation
+// ===================================================================
+function buildEmployeeMonthAttendance($conn, $companyid, $subcompanyid, $projectid, $emp, $firstDay, $lastDay, $holidays = null)
+{
+    $EmployeeID = intval($emp['EmployeeID']);
+    $scheduledInTime = !empty($emp['InTime']) ? date('H:i:s', strtotime($emp['InTime'])) : '09:00:00';
+
+    $shiftData = getShiftHours($conn, $EmployeeID);
+    $FULL_DAY_HOURS = convertTimeToDecimal($shiftData['full']);
+    $HALF_DAY_HOURS = convertTimeToDecimal($shiftData['half']);
+
+    // ---------- LEAVES (Only Approved & Paid Leaves are counted) ----------
+    $leaveDates = [];
+    $l_sql = "SELECT el.LeaveStartDate, el.LeaveEndDate
+              FROM hrm_EmployeeLeaves el
+              LEFT JOIN hrm_PayrollLeaveTypeMaster lt
+                     ON (el.LeaveType = lt.leave_code OR el.LeaveType = lt.leave_name)
+                    AND lt.companyid = el.CompanyID
+              WHERE el.EmployeeID=?
+                AND el.Status='Approved'
+                AND (lt.status IS NULL OR lt.status != 'inactive')
+                AND (lt.tedit IS NULL OR lt.tedit = '')
+                AND (LOWER(lt.leave_type) != 'unpaid' OR lt.leave_type IS NULL OR lt.leave_type = '')";
+    $stmt = $conn->prepare($l_sql);
+    $stmt->bind_param("i", $EmployeeID);
+    $stmt->execute();
+    $l_res = $stmt->get_result();
+    while ($lv = $l_res->fetch_assoc()) {
+        $start = strtotime($lv['LeaveStartDate']);
+        $end = strtotime($lv['LeaveEndDate']);
+        while ($start <= $end) {
+            $leaveDates[date("Y-m-d", $start)] = true;
+            $start = strtotime("+1 day", $start);
+        }
+    }
+    $stmt->close();
+
+    // ---------- ATTENDANCE (same row filter as before) ----------
+    $p_sql = "SELECT AttendanceDate, WorkingHours, CheckInTime, CheckOutTime FROM hrm_EmployeeAttendance
+              WHERE (tedit is null or tedit='') AND EmployeeID=? AND ProjectID=?
+                AND (Status IN ('Present', 'Edited', 'Add Missing Attendance') OR ApprovalStatus = 'Approved')
+                AND (ApprovalStatus IS NULL OR ApprovalStatus != 'Rejected')
+                AND AttendanceDate BETWEEN ? AND ?";
+    $stmt = $conn->prepare($p_sql);
+    $stmt->bind_param("iiss", $EmployeeID, $projectid, $firstDay, $lastDay);
+    $stmt->execute();
+    $p_res = $stmt->get_result();
+
+    $attendance = [];
+    $attTimes = [];
+    $hasMissingMarkout = [];
+    $lateCheckIn = [];
+    $rows = [];
+    while ($p = $p_res->fetch_assoc()) {
+        $rows[] = $p;
+    }
+    $stmt->close();
+
+    $window = getEmployeeServiceWindow($emp['DateOfJoining'] ?? '', $emp['DateOfResignation'] ?? '', $firstDay, $lastDay, array_column($rows, 'AttendanceDate'));
+
+    foreach ($rows as $p) {
+        $date = $p['AttendanceDate'];
+        if (payrollDayOutsideService($date, $window) !== "") {
+            continue;
+        }
+        if (empty($p['CheckOutTime'])) {
+            $hasMissingMarkout[$date] = true;
+        }
+        $attendance[$date] = ($attendance[$date] ?? 0) + convertTimeToDecimal($p['WorkingHours']);
+        $attTimes[$date] = [
+            "in" => !empty($p['CheckInTime']) ? date('H:i', strtotime($p['CheckInTime'])) : '-',
+            "out" => !empty($p['CheckOutTime']) ? date('H:i', strtotime($p['CheckOutTime'])) : '-'
+        ];
+        if (!empty($p['CheckInTime'])) {
+            $actualCheckIn = date('H:i:s', strtotime($p['CheckInTime']));
+            if ($actualCheckIn > $scheduledInTime) {
+                $lateCheckIn[$date] = $actualCheckIn;
+            }
+        }
+    }
+
+    // ---------- HOLIDAYS / WEEK OFF ----------
+    if ($holidays === null) {
+        $holidays = getPayrollHolidayDates($conn, $companyid, $subcompanyid, $projectid);
+    }
+    $weekOffDays = [];
+    $stmt = $conn->prepare("SELECT WeekOffDayNo FROM hrm_EmployeeWeekOff WHERE EmployeeID=? AND ProjectID=? AND lcase(Status)='active'");
+    $stmt->bind_param("ii", $EmployeeID, $projectid);
+    $stmt->execute();
+    $w_res = $stmt->get_result();
+    while ($w = $w_res->fetch_assoc()) {
+        $weekOffDays[] = $w['WeekOffDayNo'];
+    }
+    $stmt->close();
+
+    // ---------- MAIN LOOP ----------
+    $counts = ["present" => 0, "half" => 0, "absent" => 0, "leave" => 0, "holiday" => 0, "weekoff" => 0, "sandwich" => 0, "extra_hours" => 0];
+    $days = [];
+    $dayStatus = [];
+
+    for ($d = strtotime($firstDay); $d <= strtotime($lastDay); $d = strtotime("+1 day", $d)) {
+        $date = date("Y-m-d", $d);
+        $dow = date("N", $d);
+        $isHoliday = in_array($date, $holidays);
+        $isWeekoff = in_array($dow, $weekOffDays);
+        $day = [
+            "code" => "absent",
+            "sandwich" => false,
+            "hours" => $attendance[$date] ?? 0,
+            "in" => $attTimes[$date]['in'] ?? '-',
+            "out" => $attTimes[$date]['out'] ?? '-',
+            "is_holiday" => $isHoliday,
+            "is_weekoff" => $isWeekoff,
+            "late_in" => $lateCheckIn[$date] ?? ''
+        ];
+
+        $outside = payrollDayOutsideService($date, $window);
+        if ($outside !== "") {
+            $day["code"] = $outside;
+            $day["in"] = '-';
+            $day["out"] = '-';
+            $day["late_in"] = '';
+            $days[$date] = $day;
+            continue;
+        }
+
+        $workedHours = $attendance[$date] ?? 0;
+
+        if (isset($leaveDates[$date])) {
+            $counts["leave"]++;
+            $day["code"] = "leave";
+        } else if (isset($hasMissingMarkout[$date])) {
+            // if markout is missing than consider as absent
+            $counts["absent"]++;
+            $day["code"] = "absent";
+        } else if ($workedHours > 0) {
+            if ($workedHours >= $FULL_DAY_HOURS) {
+                $counts["present"]++;
+                $counts["extra_hours"] += max(0, $workedHours - $FULL_DAY_HOURS);
+                $day["code"] = "present";
+            } elseif ($workedHours >= $HALF_DAY_HOURS) {
+                $counts["half"]++;
+                $day["code"] = "half";
+            } else {
+                $counts["absent"]++;
+                $day["code"] = "absent";
+            }
+            if ($isHoliday) {
+                $counts["holiday"]++;
+            }
+            if ($isWeekoff) {
+                $counts["weekoff"]++;
+            }
+        } else if ($isHoliday) {
+            $counts["holiday"]++;
+            $day["code"] = "holiday";
+            $day["in"] = '-';
+            $day["out"] = '-';
+        } else if ($isWeekoff) {
+            $counts["weekoff"]++;
+            $day["code"] = "weekoff";
+            $day["in"] = '-';
+            $day["out"] = '-';
+        } else {
+            $counts["absent"]++;
+            $day["code"] = "absent";
+            $day["in"] = '-';
+            $day["out"] = '-';
+        }
+
+        $dayStatus[$date] = $day["code"];
+        $days[$date] = $day;
+    }
+
+    // ---------- SANDWICH RULE ----------
+    // holiday / week off with absent on both sides becomes absent (days outside service never count)
+    foreach ($dayStatus as $date => $status) {
+        if ($status == "holiday" || $status == "weekoff") {
+            $prev = date("Y-m-d", strtotime("-1 day", strtotime($date)));
+            $next = date("Y-m-d", strtotime("+1 day", strtotime($date)));
+            if (
+                isset($dayStatus[$prev]) && isset($dayStatus[$next]) &&
+                $dayStatus[$prev] === "absent" && $dayStatus[$next] === "absent"
+            ) {
+                $counts["sandwich"]++;
+                if ($status == "holiday") {
+                    $counts["holiday"]--;
+                }
+                if ($status == "weekoff") {
+                    $counts["weekoff"]--;
+                }
+                $counts["absent"]++;
+                $days[$date]["sandwich"] = true;
+            }
+        }
+    }
+
+    $lateDates = [];
+    foreach ($lateCheckIn as $date => $t) {
+        $lateDates[$date] = date('d-M-Y', strtotime($date));
+    }
+    ksort($lateDates);
+
+    return [
+        "window" => $window,
+        "days" => $days,
+        "counts" => $counts,
+        "late_dates" => $lateDates,
+        "scheduled_in" => $scheduledInTime,
+        "full_hours" => $FULL_DAY_HOURS,
+        "half_hours" => $HALF_DAY_HOURS
+    ];
+}
+
 function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, $projectid, $year, $month, $forceRecalculate = false)
 {
     ensureLateDeductionColumnsExist($conn);
@@ -4506,13 +4903,20 @@ function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, 
         }
     }
 
-    $emp_sql = "SELECT EmployeeID, FirstName, LastName, InTime, IFNULL(isAttendanceRequired, 'yes') as isAttendanceRequired FROM hrm_EmployeesMaster
-        WHERE companyid=? AND subcompanyid=? AND projectid=? AND lcase(Status)='active'";
+    // Employees in service this month: active ones, plus those who resigned on / after the 1st of this month.
+    // Not those joining after this month.
+    $emp_sql = "SELECT EmployeeID, FirstName, LastName, InTime, IFNULL(isAttendanceRequired, 'yes') as isAttendanceRequired,
+                       DateOfJoining, DateOfResignation
+        FROM hrm_EmployeesMaster
+        WHERE companyid=? AND subcompanyid=? AND projectid=?
+          AND (lcase(Status)='active' OR (DateOfResignation IS NOT NULL AND DateOfResignation >= ?))
+          AND (DateOfJoining IS NULL OR DateOfJoining <= ?)";
 
     $stmt = $conn->prepare($emp_sql);
-    $stmt->bind_param("iii", $companyid, $subcompanyid, $projectid);
+    $stmt->bind_param("iiiss", $companyid, $subcompanyid, $projectid, $firstDay, $lastDay);
     $stmt->execute();
     $employees = $stmt->get_result();
+    $projectHolidays = getPayrollHolidayDates($conn, $companyid, $subcompanyid, $projectid);
     $final = [];
     while ($emp = $employees->fetch_assoc()) {
         $EmployeeID = $emp['EmployeeID'];
@@ -4523,9 +4927,13 @@ function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, 
 
         $isCalculated = (isset($savedAttMap[$EmployeeID]) || isset($savedSalMap[$EmployeeID])) ? 1 : 0;
 
-        // If attendance is NOT required, employee gets 100% full month payable days without attendance
+        // If attendance is NOT required, employee gets every day of service this month
+        // (full month, or from joining date / till resignation date)
         if ($isAttReq === 'no') {
-            $PresentDays = $TotalDaysInMonth;
+            $serviceWindow = getEmployeeServiceWindow($emp['DateOfJoining'] ?? '', $emp['DateOfResignation'] ?? '', $firstDay, $lastDay,
+                getEmployeeCountedPunchDates($conn, $EmployeeID, $projectid, $firstDay, $lastDay));
+            $ServiceDays = $serviceWindow['service_days'];
+            $PresentDays = $ServiceDays;
             $HalfDays = 0;
             $Leaves = 0;
             $Holidays = 0;
@@ -4537,9 +4945,9 @@ function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, 
             $lateDeductionDays = 0;
             $computedLateDeductionDays = 0;
             $lateDeductionRemark = "Attendance Not Required";
-            $CalculatedPresentDays = $TotalDaysInMonth;
-            $TotalPayableDays = $TotalDaysInMonth;
-            $LOP = 0;
+            $CalculatedPresentDays = $ServiceDays;
+            $TotalPayableDays = $ServiceDays;
+            $LOP = max(0, $TotalDaysInMonth - $ServiceDays);
             $ExtraWorkingDays = 0;
 
             $final[] = [
@@ -4565,199 +4973,25 @@ function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, 
                 "TotalPayableDays" => $TotalPayableDays,
                 "isCalculated" => $isCalculated,
                 "isAttendanceRequired" => "no"
-            ];
+            ] + payrollServiceOutputFields($serviceWindow);
             continue;
         }
 
-        $shiftData = getShiftHours($conn, $EmployeeID);
-        $FULL_DAY_HOURS = convertTimeToDecimal($shiftData['full']);
-        $HALF_DAY_HOURS = convertTimeToDecimal($shiftData['half']);
+        // Day-by-day status from the shared rule (also used by the Daily Breakdown popup).
+        // Days before joining / after resignation are not counted.
+        $monthAtt = buildEmployeeMonthAttendance($conn, $companyid, $subcompanyid, $projectid, $emp, $firstDay, $lastDay, $projectHolidays);
+        $serviceWindow = $monthAtt['window'];
+        $ServiceDays = $serviceWindow['service_days'];
 
-        $PresentDays = 0;
-        $HalfDays = 0;
-        $Leaves = 0;
-        $Holidays = 0;
-        $WeekOffs = 0;
-        $AbsentDays = 0;
-        $SandwichDays = 0;
-        $extraHours = 0;
-
-        $attendance = [];
-        $dayStatus = [];
-
-        // ---------------------------------------------------
-        // LEAVES (Only Approved & Paid Leaves are counted)
-        // ---------------------------------------------------
-        $leaveDates = [];
-        $l_sql = "SELECT el.LeaveStartDate, el.LeaveEndDate
-                  FROM hrm_EmployeeLeaves el
-                  LEFT JOIN hrm_PayrollLeaveTypeMaster lt 
-                         ON (el.LeaveType = lt.leave_code OR el.LeaveType = lt.leave_name) 
-                        AND lt.companyid = el.CompanyID
-                  WHERE el.EmployeeID=? 
-                    AND el.Status='Approved' 
-                    AND (lt.status IS NULL OR lt.status != 'inactive') 
-                    AND (lt.tedit IS NULL OR lt.tedit = '')
-                    AND (LOWER(lt.leave_type) != 'unpaid' OR lt.leave_type IS NULL OR lt.leave_type = '')";
-        $stmt3 = $conn->prepare($l_sql);
-        $stmt3->bind_param("i", $EmployeeID);
-        $stmt3->execute();
-        $l_res = $stmt3->get_result();
-        while ($lv = $l_res->fetch_assoc()) {
-            $start = strtotime($lv['LeaveStartDate']);
-            $end = strtotime($lv['LeaveEndDate']);
-            while ($start <= $end) {
-                $leaveDates[] = date("Y-m-d", $start);
-                $start = strtotime("+1 day", $start);
-            }
-        }
-
-        // ---------------------------------------------------
-        // ATTENDANCE & LATE CHECK
-        // ---------------------------------------------------
-        $p_sql = "SELECT AttendanceDate, WorkingHours, CheckInTime, CheckOutTime FROM hrm_EmployeeAttendance WHERE (tedit is null or tedit='') AND EmployeeID=? AND ProjectID=? AND (Status IN ('Present', 'Edited', 'Add Missing Attendance') OR ApprovalStatus = 'Approved') AND (ApprovalStatus IS NULL OR ApprovalStatus != 'Rejected') AND AttendanceDate BETWEEN ? AND ?";
-
-        $stmt2 = $conn->prepare($p_sql);
-        $stmt2->bind_param("iiss", $EmployeeID, $projectid, $firstDay, $lastDay);
-        $stmt2->execute();
-        $p_res = $stmt2->get_result();
-
-        $hasMissingMarkout = [];
-        $lateDates = [];
-        while ($p = $p_res->fetch_assoc()) {
-            $date = $p['AttendanceDate'];
-            if (empty($p['CheckOutTime'])) {
-                $hasMissingMarkout[$date] = true;
-            }
-            $attendance[$date] = ($attendance[$date] ?? 0) + convertTimeToDecimal($p['WorkingHours']);
-
-            if (!empty($p['CheckInTime'])) {
-                $actualCheckIn = date('H:i:s', strtotime($p['CheckInTime']));
-                if ($actualCheckIn > $scheduledInTime) {
-                    $lateDates[$date] = date('d-M-Y', strtotime($date));
-                }
-            }
-        }
-
-        // ---------------------------------------------------
-        // HOLIDAYS
-        // ---------------------------------------------------
-        $holidays = [];
-        $h_sql = "SELECT HolidayDate FROM hrm_PayrollHolidaysMaster
-                  WHERE (tedit is null or tedit ='') AND companyid=? AND subcompanyid=? AND projectid=?";
-        $stmt4 = $conn->prepare($h_sql);
-        $stmt4->bind_param("iii", $companyid, $subcompanyid, $projectid);
-        $stmt4->execute();
-        $h_res = $stmt4->get_result();
-        while ($h = $h_res->fetch_assoc()) {
-            $holidays[] = $h['HolidayDate'];
-        }
-
-        // ---------------------------------------------------
-        // WEEKOFF
-        // ---------------------------------------------------
-        $weekOffDays = [];
-        $w_sql = "SELECT WeekOffDayNo FROM hrm_EmployeeWeekOff
-                  WHERE EmployeeID=? AND ProjectID=? AND lcase(Status)='active'";
-        $stmt5 = $conn->prepare($w_sql);
-        $stmt5->bind_param("ii", $EmployeeID, $projectid);
-        $stmt5->execute();
-        $w_res = $stmt5->get_result();
-        while ($w = $w_res->fetch_assoc()) {
-            $weekOffDays[] = $w['WeekOffDayNo'];
-        }
-
-        // ---------------------------------------------------
-        // MAIN LOOP
-        // ---------------------------------------------------
-        for ($d = strtotime($firstDay); $d <= strtotime($lastDay); $d = strtotime("+1 day", $d)) {
-
-            $date = date("Y-m-d", $d);
-            $dow = date("N", $d);
-
-            $isLeave = in_array($date, $leaveDates);
-            $isHoliday = in_array($date, $holidays);
-            $isWeekoff = in_array($dow, $weekOffDays);
-            $workedHours = $attendance[$date] ?? 0;
-
-            if ($isLeave) {
-                $Leaves++;
-                $dayStatus[$date] = "leave";
-                continue;
-            }
-
-            // 1. if markout is missing than consider as absent
-            if (isset($hasMissingMarkout[$date])) {
-                $AbsentDays++;
-                $dayStatus[$date] = "absent";
-                continue;
-            }
-
-            if ($workedHours > 0) {
-                if ($workedHours >= $FULL_DAY_HOURS) {
-                    $PresentDays++;
-                    $extraHours += max(0, $workedHours - $FULL_DAY_HOURS);
-                    $dayStatus[$date] = "present";
-                } elseif ($workedHours >= $HALF_DAY_HOURS) {
-                    $HalfDays++;
-                    $dayStatus[$date] = "half";
-                } else {
-                    $AbsentDays++;
-                    $dayStatus[$date] = "absent";
-                }
-
-                if ($isHoliday)
-                    $Holidays++;
-                if ($isWeekoff)
-                    $WeekOffs++;
-
-                continue;
-            }
-
-            if ($isHoliday) {
-                $Holidays++;
-                $dayStatus[$date] = "holiday";
-                continue;
-            }
-
-            if ($isWeekoff) {
-                $WeekOffs++;
-                $dayStatus[$date] = "weekoff";
-                continue;
-            }
-
-            $AbsentDays++;
-            $dayStatus[$date] = "absent";
-        }
-
-        // ---------------------------------------------------
-        // SANDWICH RULE
-        // ---------------------------------------------------
-        foreach ($dayStatus as $date => $status) {
-
-            if ($status == "holiday" || $status == "weekoff") {
-
-                $prev = date("Y-m-d", strtotime("-1 day", strtotime($date)));
-                $next = date("Y-m-d", strtotime("+1 day", strtotime($date)));
-
-                if (
-                    isset($dayStatus[$prev]) &&
-                    isset($dayStatus[$next]) &&
-                    in_array($dayStatus[$prev], ["absent"]) &&
-                    in_array($dayStatus[$next], ["absent"])
-                ) {
-
-                    $SandwichDays++;
-
-                    if ($status == "holiday")
-                        $Holidays--;
-                    if ($status == "weekoff")
-                        $WeekOffs--;
-
-                    $AbsentDays++;
-                }
-            }
-        }
+        $PresentDays = $monthAtt['counts']['present'];
+        $HalfDays = $monthAtt['counts']['half'];
+        $Leaves = $monthAtt['counts']['leave'];
+        $Holidays = $monthAtt['counts']['holiday'];
+        $WeekOffs = $monthAtt['counts']['weekoff'];
+        $AbsentDays = $monthAtt['counts']['absent'];
+        $SandwichDays = $monthAtt['counts']['sandwich'];
+        $extraHours = $monthAtt['counts']['extra_hours'];
+        $lateDates = $monthAtt['late_dates'];
 
         // ---------------------------------------------------
         // LATE DEDUCTION CALCULATION (3 Late Days = 1 Day Deduction)
@@ -4768,6 +5002,7 @@ function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, 
         if ($lateCount > 0) {
             $lateDeductionRemark = "Late on (" . $lateCount . " days): " . implode(", ", array_values($lateDates)) . " (Deducted: " . $lateDeductionDays . " day" . ($lateDeductionDays != 1 ? "s" : "") . ")";
         }
+        $computedLateDeductionDays = $lateDeductionDays;
 
         // ---------------------------------------------------
         // FINAL CALCULATION
@@ -4781,11 +5016,13 @@ function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, 
             $WeekOffs -
             $lateDeductionDays;
 
-        $TotalPayableDays = max(0, min($TotalDaysInMonth, $TotalPayableDays));
+        // never more than the days the employee was in service this month
+        $TotalPayableDays = max(0, min($ServiceDays, $TotalPayableDays));
 
+        // unpaid days of the month (includes days before joining / after leaving)
         $LOP = max(0, $TotalDaysInMonth - $TotalPayableDays);
 
-        $workingdaysinmonth = max(0, $TotalDaysInMonth - ($Holidays + $WeekOffs));
+        $workingdaysinmonth = max(0, $ServiceDays - ($Holidays + $WeekOffs));
         $ExtraWorkingDays = 0;
         if ($CalculatedPresentDays > $workingdaysinmonth) {
             $ExtraWorkingDays = $CalculatedPresentDays - $workingdaysinmonth;
@@ -4857,10 +5094,142 @@ function calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, 
             "ExtraWorkingDays" => $ExtraWorkingDays,
             "TotalPayableDays" => $TotalPayableDays,
             "isCalculated" => $isCalculated
-        ];
+        ] + payrollServiceOutputFields($serviceWindow);
     }
 
     return json_encode($final, JSON_PRETTY_PRINT);
+}
+
+// Service period fields added to each Salary Calculation row (for the "Joined / Left" note)
+function payrollServiceOutputFields($window)
+{
+    return [
+        "ServiceDays" => $window['service_days'],
+        "ServiceFrom" => $window['from'],
+        "ServiceTo" => $window['to'],
+        "NotJoinedDays" => $window['not_joined_days'],
+        "LeftDays" => $window['left_days'],
+        "DateOfJoining" => $window['doj'],
+        "DateOfResignation" => $window['dor'],
+        "EarlyPunch" => $window['early_punch'] ? 1 : 0,
+        "LatePunch" => $window['late_punch'] ? 1 : 0
+    ];
+}
+
+// Returns the payment request no. when this employee's salary for the month already has one, else "".
+// After that, attendance time must not be changed from Salary Calculation
+function isSalaryPaymentRequested($conn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month)
+{
+    $yInt = intval($year);
+    $mInt = intval($month);
+    $yStr = (string)$year;
+    $mStr = str_pad($mInt, 2, "0", STR_PAD_LEFT);
+    $sql = "SELECT requestno FROM hrm_EmployeeCalculatedSalary
+            WHERE EmployeeID=? AND CompanyID=? AND SubCompanyID=? AND ProjectID=?
+              AND (SalaryYear=? OR SalaryYear=?) AND (SalaryMonth=? OR SalaryMonth=?)
+              AND requestno IS NOT NULL AND requestno<>'' LIMIT 1";
+    $stmt = $conn->prepare($sql);
+    if (!$stmt) {
+        return "";
+    }
+    $stmt->bind_param("iiiissss", $employeeid, $companyid, $subcompanyid, $projectid, $yStr, $yInt, $mStr, $mInt);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    return $row ? (string)$row['requestno'] : "";
+}
+
+// After an attendance time change from Salary Calculation: put fresh day counts into this
+// employee's saved attendance (hrm_EmployeeCalculateAttendance) for the month, so nobody has to
+// save attendance again. The saved late deduction choice (applied / waived) is kept.
+// Returns "none" (nothing saved yet), "updated" or "failed".
+function refreshSavedAttendanceForEmployee($conn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month)
+{
+    $yInt = intval($year);
+    $mInt = intval($month);
+    $yStr = (string)$yInt;
+    $mStr = str_pad($mInt, 2, "0", STR_PAD_LEFT);
+
+    $stmt = $conn->prepare("SELECT AttendanceID, latedeductiondays, latedeductionremark FROM hrm_EmployeeCalculateAttendance
+                            WHERE EmployeeID=? AND CompanyID=? AND SubCompanyID=? AND ProjectID=?
+                              AND (AttendanceYear=? OR AttendanceYear=?) AND (AttendanceMonth=? OR AttendanceMonth=?)");
+    if (!$stmt) {
+        return "failed";
+    }
+    $stmt->bind_param("iiiissss", $employeeid, $companyid, $subcompanyid, $projectid, $yStr, $yInt, $mStr, $mInt);
+    $stmt->execute();
+    $savedRows = [];
+    $res = $stmt->get_result();
+    while ($r = $res->fetch_assoc()) {
+        $savedRows[] = $r;
+    }
+    $stmt->close();
+    if (count($savedRows) === 0) {
+        return "none";
+    }
+
+    // Fresh numbers straight from the attendance logs
+    $all = json_decode(calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, $projectid, $yInt, $mStr, true), true);
+    $fresh = null;
+    foreach ((array)$all as $r) {
+        if (intval($r['EmployeeID'] ?? 0) === intval($employeeid)) {
+            $fresh = $r;
+            break;
+        }
+    }
+    if (!$fresh) {
+        return "failed";
+    }
+    if (($fresh['isAttendanceRequired'] ?? 'yes') === 'no') {
+        return "none"; // full month is paid anyway
+    }
+
+    $upd = $conn->prepare("UPDATE hrm_EmployeeCalculateAttendance SET
+                TotalDaysInMonth=?, WeekOffDays=?, HoliDays=?, PresentDays=?, AbsentDays=?, TotalApproveLeave=?, HalfDays=?,
+                LateArrivals=?, ExtraHoursWorked=?, ExtraWorkingDays=?, SandwichConverted=?, CalculatedPresentDays=?, LOP=?,
+                latedeductiondays=?, latedeductionremark=?, TotalPayableDays=?
+                WHERE AttendanceID=?");
+    if (!$upd) {
+        return "failed";
+    }
+
+    $totalDays = intval($fresh['TotalDaysInMonth']);
+    $weekOffs = floatval($fresh['WeekOffs']);
+    $holidays = floatval($fresh['Holidays']);
+    $presentDays = floatval($fresh['PresentDays']);
+    $absentDays = floatval($fresh['AbsentDays']);
+    $leaves = floatval($fresh['Leaves']);
+    $halfDays = floatval($fresh['HalfDays']);
+    $lateArrivals = floatval($fresh['LateArrivals']);
+    $extraHours = floatval(explode(":", (string)($fresh['ExtraHoursWorked'] ?? "0"))[0]); // same as Save Attendance stores it
+    $extraWorkingDays = floatval($fresh['ExtraWorkingDays']);
+    $sandwich = floatval($fresh['SandwichConverted']);
+    $calcPresent = floatval($fresh['CalculatedPresentDays']);
+
+    foreach ($savedRows as $sv) {
+        if (floatval($sv['latedeductiondays'] ?? 0) > 0) {
+            // late deduction was applied: apply it again with the new late count
+            $lateDed = floatval($fresh['LateDeductionDays']);
+            $lateRemark = (string)($fresh['LateDeductionRemark'] ?? '');
+        } else {
+            // late deduction was waived / not applied: keep it that way
+            $lateDed = 0;
+            $lateRemark = (string)($sv['latedeductionremark'] ?? '');
+        }
+        $serviceDays = isset($fresh['ServiceDays']) ? floatval($fresh['ServiceDays']) : $totalDays;
+        $payable = max(0, min($serviceDays, $calcPresent + $leaves + $holidays + $weekOffs - $lateDed));
+        $lop = max(0, $totalDays - $payable);
+        $attId = intval($sv['AttendanceID']);
+
+        $upd->bind_param("idddddddddddddsdi", $totalDays, $weekOffs, $holidays, $presentDays, $absentDays, $leaves, $halfDays,
+            $lateArrivals, $extraHours, $extraWorkingDays, $sandwich, $calcPresent, $lop, $lateDed, $lateRemark, $payable, $attId);
+        if (!$upd->execute()) {
+            $upd->close();
+            return "failed";
+        }
+    }
+    $upd->close();
+    return "updated";
 }
 
 // GET SHIFT HOURS (FULL & HALF DAY HOURS) FROM Employee Master

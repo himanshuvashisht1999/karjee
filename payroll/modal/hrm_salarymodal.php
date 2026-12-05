@@ -2660,179 +2660,63 @@ if($action == "fetchEmployeeArrearList"){
     $lastDay = date("Y-m-t", strtotime($firstDay));
     $TotalDaysInMonth = intval(date("t", strtotime($firstDay)));
 
-    // Get employee name & scheduled shift InTime
-    $empStmt = $hrmconn->prepare("SELECT FirstName, LastName, InTime FROM hrm_EmployeesMaster WHERE EmployeeID=?");
+    // Employee name, shift In time, joining / resignation date
+    $empStmt = $hrmconn->prepare("SELECT EmployeeID, FirstName, LastName, InTime, DateOfJoining, DateOfResignation FROM hrm_EmployeesMaster WHERE EmployeeID=?");
     $empStmt->bind_param("i", $employeeid);
     $empStmt->execute();
     $empRow = $empStmt->get_result()->fetch_assoc();
-    $empName = trim(($empRow['FirstName'] ?? '') . " " . ($empRow['LastName'] ?? ''));
-    $scheduledInTime = !empty($empRow['InTime']) ? date('H:i:s', strtotime($empRow['InTime'])) : '09:00:00';
     $empStmt->close();
-
-    // Get shift hours
-    $shiftData = getShiftHours($hrmconn, $employeeid);
-    $FULL_DAY_HOURS = convertTimeToDecimal($shiftData['full']);
-    $HALF_DAY_HOURS = convertTimeToDecimal($shiftData['half']);
-
-    // Attendance records with check-in/out times
-    $attSql = "SELECT AttendanceDate, WorkingHours, CheckInTime, 
-               TIME_FORMAT(CheckInTime, '%H:%i') AS InTime, 
-               TIME_FORMAT(CheckOutTime, '%H:%i') AS OutTime,
-               CheckOutTime
-               FROM hrm_EmployeeAttendance 
-               WHERE EmployeeID=? AND ProjectID=? 
-               AND (Status IN ('Present') OR ApprovalStatus = 'Approved') 
-               AND (ApprovalStatus IS NULL OR ApprovalStatus != 'Rejected')
-               AND AttendanceDate BETWEEN ? AND ?";
-    $attStmt = $hrmconn->prepare($attSql);
-    $attStmt->bind_param("iiss", $employeeid, $projectid, $firstDay, $lastDay);
-    $attStmt->execute();
-    $attRes = $attStmt->get_result();
-
-    $attendance = [];
-    $attTimes = [];
-    $rawCheckIns = [];
-    $hasMissingMarkout = [];
-    while ($a = $attRes->fetch_assoc()) {
-        $date = $a['AttendanceDate'];
-        $attendance[$date] = ($attendance[$date] ?? 0) + convertTimeToDecimal($a['WorkingHours']);
-        $attTimes[$date] = [
-            "intime" => $a['InTime'] ?? '-',
-            "outtime" => $a['OutTime'] ?? '-'
-        ];
-        if (!empty($a['CheckInTime'])) {
-            $rawCheckIns[$date] = date('H:i:s', strtotime($a['CheckInTime']));
-        }
-        if (empty($a['CheckOutTime'])) {
-            $hasMissingMarkout[$date] = true;
-        }
+    if (!$empRow) {
+        echo json_encode(["status" => "error", "message" => "Employee not found"]);
+        exit;
     }
-    $attStmt->close();
+    $empName = trim(($empRow['FirstName'] ?? '') . " " . ($empRow['LastName'] ?? ''));
 
-    // Leaves (Only Approved & Paid Leaves are counted)
-    $leaveDates = [];
-    $lSql = "SELECT el.LeaveStartDate, el.LeaveEndDate 
-             FROM hrm_EmployeeLeaves el
-             LEFT JOIN hrm_PayrollLeaveTypeMaster lt 
-                    ON (el.LeaveType = lt.leave_code OR el.LeaveType = lt.leave_name) 
-                   AND lt.companyid = el.CompanyID
-             WHERE el.EmployeeID=? 
-               AND el.Status='Approved' 
-               AND (lt.status IS NULL OR lt.status != 'inactive') 
-               AND (lt.tedit IS NULL OR lt.tedit = '')
-               AND (LOWER(lt.leave_type) != 'unpaid' OR lt.leave_type IS NULL OR lt.leave_type = '')";
-    $lStmt = $hrmconn->prepare($lSql);
-    $lStmt->bind_param("i", $employeeid);
-    $lStmt->execute();
-    $lRes = $lStmt->get_result();
-    while ($lv = $lRes->fetch_assoc()) {
-        $start = strtotime($lv['LeaveStartDate']);
-        $end = strtotime($lv['LeaveEndDate']);
-        while ($start <= $end) {
-            $leaveDates[] = date("Y-m-d", $start);
-            $start = strtotime("+1 day", $start);
-        }
-    }
-    $lStmt->close();
+    // Same day-by-day rule as the Salary Calculation table:
+    // sandwich rule, and days before joining / after resignation are not counted
+    $monthAtt = buildEmployeeMonthAttendance($hrmconn, $companyid, $subcompanyid, $projectid, $empRow, $firstDay, $lastDay);
+    $scheduledInTime = $monthAtt['scheduled_in'];
+    $cnt = $monthAtt['counts'];
+    $summary = [
+        "present" => $cnt['present'],
+        "half" => $cnt['half'],
+        "absent" => $cnt['absent'],
+        "leave" => $cnt['leave'],
+        "weekoff" => $cnt['weekoff'],
+        "holiday" => $cnt['holiday'],
+        "sandwich" => $cnt['sandwich']
+    ];
 
-    // Holidays
-    $holidays = [];
-    $hSql = "SELECT HolidayDate FROM hrm_PayrollHolidaysMaster WHERE (tedit is null or tedit='') AND companyid=? AND subcompanyid=? AND projectid=?";
-    $hStmt = $hrmconn->prepare($hSql);
-    $hStmt->bind_param("iii", $companyid, $subcompanyid, $projectid);
-    $hStmt->execute();
-    $hRes = $hStmt->get_result();
-    while ($h = $hRes->fetch_assoc()) {
-        $holidays[] = $h['HolidayDate'];
-    }
-    $hStmt->close();
+    $statusMap = [
+        "present" => ["Present", "success"],
+        "half" => ["Half Day", "info"],
+        "absent" => ["Absent", "danger"],
+        "leave" => ["Leave", "warning"],
+        "holiday" => ["Holiday", "primary"],
+        "weekoff" => ["Week Off", "secondary"],
+        "notjoined" => ["Not Joined", "light"],
+        "left" => ["Left", "light"]
+    ];
 
-    // WeekOffs
-    $weekOffDays = [];
-    $wSql = "SELECT WeekOffDayNo FROM hrm_EmployeeWeekOff WHERE EmployeeID=? AND ProjectID=? AND lcase(Status)='active'";
-    $wStmt = $hrmconn->prepare($wSql);
-    $wStmt->bind_param("ii", $employeeid, $projectid);
-    $wStmt->execute();
-    $wRes = $wStmt->get_result();
-    while ($w = $wRes->fetch_assoc()) {
-        $weekOffDays[] = $w['WeekOffDayNo'];
-    }
-    $wStmt->close();
-
-    // Build daily detail
     $dailyData = [];
-    $summary = ["present" => 0, "half" => 0, "absent" => 0, "leave" => 0, "weekoff" => 0, "holiday" => 0];
-
-    for ($d = strtotime($firstDay); $d <= strtotime($lastDay); $d = strtotime("+1 day", $d)) {
-        $date = date("Y-m-d", $d);
-        $dow = date("N", $d);
+    foreach ($monthAtt['days'] as $date => $day) {
+        $d = strtotime($date);
         $dayName = date("D", $d);
-
-        $isLeave = in_array($date, $leaveDates);
-        $isHoliday = in_array($date, $holidays);
-        $isWeekoff = in_array($dow, $weekOffDays);
-        $workedHours = $attendance[$date] ?? 0;
-        $inTime = $attTimes[$date]['intime'] ?? '-';
-        $outTime = $attTimes[$date]['outtime'] ?? '-';
-
-        $status = "Absent";
-        $statusClass = "danger";
-
-        if ($isLeave) {
-            $status = "Leave";
-            $statusClass = "warning";
-            $summary["leave"]++;
-        } else if (isset($hasMissingMarkout[$date])) {
-            $status = "Absent";
+        $status = $statusMap[$day['code']][0];
+        $statusClass = $statusMap[$day['code']][1];
+        if ($day['sandwich']) {
+            $status = "Absent (Sandwich)";
             $statusClass = "danger";
-            $summary["absent"]++;
-        } else if ($workedHours > 0) {
-            if ($workedHours >= $FULL_DAY_HOURS) {
-                $status = "Present";
-                $statusClass = "success";
-                $summary["present"]++;
-            } else if ($workedHours >= $HALF_DAY_HOURS) {
-                $status = "Half Day";
-                $statusClass = "info";
-                $summary["half"]++;
-            } else {
-                $status = "Absent";
-                $statusClass = "danger";
-                $summary["absent"]++;
-            }
-            if ($isHoliday) $summary["holiday"]++;
-            if ($isWeekoff) $summary["weekoff"]++;
-        } else if ($isHoliday) {
-            $status = "Holiday";
-            $statusClass = "primary";
-            $inTime = "-";
-            $outTime = "-";
-            $summary["holiday"]++;
-        } else if ($isWeekoff) {
-            $status = "Week Off";
-            $statusClass = "secondary";
-            $inTime = "-";
-            $outTime = "-";
-            $summary["weekoff"]++;
-        } else {
-            $status = "Absent";
-            $statusClass = "danger";
-            $inTime = "-";
-            $outTime = "-";
-            $summary["absent"]++;
         }
 
-        $rawIn = $rawCheckIns[$date] ?? '';
         $isLate = false;
         $lateByStr = '';
-        if (!empty($rawIn) && $rawIn > $scheduledInTime) {
+        if ($day['late_in'] !== '') {
             $isLate = true;
-            $diffSec = strtotime($rawIn) - strtotime($scheduledInTime);
+            $diffSec = strtotime($day['late_in']) - strtotime($scheduledInTime);
             $mins = floor($diffSec / 60);
             if ($mins >= 60) {
-                $hrs = floor($mins / 60);
-                $remMins = $mins % 60;
-                $lateByStr = $hrs . "h " . $remMins . "m late";
+                $lateByStr = floor($mins / 60) . "h " . ($mins % 60) . "m late";
             } else {
                 $lateByStr = $mins . " mins late";
             }
@@ -2840,19 +2724,35 @@ if($action == "fetchEmployeeArrearList"){
 
         $dailyData[] = [
             "date" => date("d-M-Y", $d),
+            "date_ymd" => $date,
             "date_formatted" => date("d-M-Y", $d),
             "day" => $dayName,
             "day_name" => $dayName,
+            "code" => $day['code'],
             "status" => $status,
             "statusclass" => $statusClass,
-            "intime" => $inTime,
-            "in_time" => $inTime,
-            "outtime" => $outTime,
+            "intime" => $day['in'],
+            "in_time" => $day['in'],
+            "outtime" => $day['out'],
             "scheduled_in" => date('h:i A', strtotime($scheduledInTime)),
             "is_late" => $isLate,
             "late_by" => $lateByStr
         ];
     }
+
+    $win = $monthAtt['window'];
+    $service = [
+        "total_days" => $win['total_days'],
+        "service_days" => $win['service_days'],
+        "not_joined_days" => $win['not_joined_days'],
+        "left_days" => $win['left_days'],
+        "from" => date("d-M-Y", strtotime($win['from'])),
+        "to" => date("d-M-Y", strtotime($win['to'])),
+        "doj" => $win['doj'] !== '' ? date("d-M-Y", strtotime($win['doj'])) : '',
+        "dor" => $win['dor'] !== '' ? date("d-M-Y", strtotime($win['dor'])) : '',
+        "early_punch" => $win['early_punch'],
+        "late_punch" => $win['late_punch']
+    ];
 
     echo json_encode([
         "status" => "success",
@@ -2860,7 +2760,222 @@ if($action == "fetchEmployeeArrearList"){
         "employeeid" => $employeeid,
         "monthyear" => date("F Y", strtotime($firstDay)),
         "summary" => $summary,
-        "daily" => $dailyData
+        "daily" => $dailyData,
+        "service" => $service,
+        "payment_requestno" => isSalaryPaymentRequested($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month)
+    ]);
+    exit;
+} else if ($action == "updateDailyAttendanceTime") {
+    // Admin changes In / Out time of one day from the Salary Calculation popup.
+    // Both times empty = remove the punch (day becomes Absent).
+    if (session_status() === PHP_SESSION_NONE) {
+        session_start();
+    }
+    $sessLoginId = $_SESSION['loginid'] ?? '';
+    if (empty($_SESSION['sessionid']) || $_SESSION['sessionid'] !== session_id() || $sessLoginId === '') {
+        echo json_encode(["status" => "error", "message" => "Please login again."]);
+        exit;
+    }
+
+    // Take the role from the login table, not from the browser
+    $loginroleid = 99;
+    $loginname = $sessLoginId;
+    $lgStmt = $authconn->prepare("SELECT loginroleid, loginname FROM login_user_master WHERE loginid=? AND (tedit IS NULL OR tedit='') LIMIT 1");
+    if ($lgStmt) {
+        $lgStmt->bind_param("s", $sessLoginId);
+        $lgStmt->execute();
+        $lgRow = $lgStmt->get_result()->fetch_assoc();
+        $lgStmt->close();
+        if ($lgRow) {
+            $loginroleid = intval($lgRow['loginroleid']);
+            $loginname = $lgRow['loginname'] ?: $sessLoginId;
+        }
+    }
+    if ($loginroleid > 2) {
+        echo json_encode(["status" => "error", "message" => "Only admin can change attendance time here."]);
+        exit;
+    }
+
+    $companyid = intval($_POST['companyid'] ?? 0);
+    $subcompanyid = intval($_POST['subcompanyid'] ?? 0);
+    $projectid = intval($_POST['projectid'] ?? 0);
+    $employeeid = intval($_POST['employeeid'] ?? 0);
+    $attdate = trim($_POST['attdate'] ?? '');
+    $intime = trim($_POST['intime'] ?? '');
+    $outtime = trim($_POST['outtime'] ?? '');
+
+    $dt = DateTime::createFromFormat('Y-m-d', $attdate);
+    if (!$companyid || !$projectid || !$employeeid || !$dt || $dt->format('Y-m-d') !== $attdate) {
+        echo json_encode(["status" => "error", "message" => "Missing details."]);
+        exit;
+    }
+    $removePunch = ($intime === '' && $outtime === '');
+    if (!$removePunch) {
+        if (!preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $intime) || !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $outtime)) {
+            echo json_encode(["status" => "error", "message" => "Enter both In Time and Out Time."]);
+            exit;
+        }
+        if ($outtime <= $intime) {
+            echo json_encode(["status" => "error", "message" => "Out Time must be after In Time."]);
+            exit;
+        }
+    }
+
+    $year = $dt->format('Y');
+    $month = $dt->format('m');
+
+    // Employee must belong to this project
+    $empChk = $hrmconn->prepare("SELECT EmployeeID, DateOfJoining, DateOfResignation FROM hrm_EmployeesMaster WHERE EmployeeID=? AND companyid=? AND projectid=? LIMIT 1");
+    $empChk->bind_param("iii", $employeeid, $companyid, $projectid);
+    $empChk->execute();
+    $empOk = $empChk->get_result()->fetch_assoc();
+    $empChk->close();
+    if (!$empOk) {
+        echo json_encode(["status" => "error", "message" => "Employee not found in this project."]);
+        exit;
+    }
+
+    // Days before joining / after resignation are not counted, so no time change there
+    $mFirst = $dt->format('Y-m-01');
+    $mLast = $dt->format('Y-m-t');
+    $svcWin = getEmployeeServiceWindow($empOk['DateOfJoining'], $empOk['DateOfResignation'], $mFirst, $mLast,
+        getEmployeeCountedPunchDates($hrmconn, $employeeid, $projectid, $mFirst, $mLast));
+    $outsideSvc = payrollDayOutsideService($attdate, $svcWin);
+    if ($outsideSvc === "notjoined") {
+        echo json_encode(["status" => "error", "message" => "Employee joined on " . date('d-M-Y', strtotime($svcWin['doj'])) . ". Days before joining are not counted. Correct the joining date in Employee master if it is wrong."]);
+        exit;
+    }
+    if ($outsideSvc === "left") {
+        echo json_encode(["status" => "error", "message" => "Employee left on " . date('d-M-Y', strtotime($svcWin['dor'])) . ". Days after leaving are not counted."]);
+        exit;
+    }
+
+    $payReqNo = isSalaryPaymentRequested($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month);
+    if ($payReqNo !== "") {
+        echo json_encode(["status" => "error", "message" => "Salary payment request (" . $payReqNo . ") is already made for this month. Time cannot be changed."]);
+        exit;
+    }
+
+    // Current punches of that day
+    $rows = [];
+    $rStmt = $hrmconn->prepare("SELECT AttendanceID, TIME_FORMAT(CheckInTime, '%H:%i') AS in_t, TIME_FORMAT(CheckOutTime, '%H:%i') AS out_t
+                                FROM hrm_EmployeeAttendance
+                                WHERE (tedit IS NULL OR tedit='') AND EmployeeID=? AND ProjectID=? AND AttendanceDate=?
+                                ORDER BY AttendanceID");
+    $rStmt->bind_param("iis", $employeeid, $projectid, $attdate);
+    $rStmt->execute();
+    $rRes = $rStmt->get_result();
+    while ($r = $rRes->fetch_assoc()) {
+        $rows[] = $r;
+    }
+    $rStmt->close();
+
+    if ($removePunch && count($rows) === 0) {
+        echo json_encode(["status" => "error", "message" => "There is no punch on this day."]);
+        exit;
+    }
+
+    $now = date('Y-m-d H:i:s');
+    $nowShow = date('d-m-Y H:i');
+    $oldTimes = [];
+    foreach ($rows as $r) {
+        $oldTimes[] = ($r['in_t'] ?: '-') . " to " . ($r['out_t'] ?: '-');
+    }
+    $oldText = count($oldTimes) ? implode(", ", $oldTimes) : "no punch";
+    $removeNote = "Removed by " . $loginname . " on " . $now . " (Salary Calculation)";
+
+    $hrmconn->begin_transaction();
+    try {
+        $runStmt = function ($stmt) use ($hrmconn) {
+            if (!$stmt || !$stmt->execute()) {
+                throw new Exception($stmt ? $stmt->error : $hrmconn->error);
+            }
+        };
+        $delStmt = $hrmconn->prepare("UPDATE hrm_EmployeeAttendance SET Status='Removed', ApprovalStatus=NULL, tedit=?,
+                                      ApprovalRemarks=CONCAT_WS(' | ', NULLIF(ApprovalRemarks,''), ?)
+                                      WHERE AttendanceID=? AND EmployeeID=? AND ProjectID=?");
+
+        if ($removePunch) {
+            $note = "Punch removed by " . $loginname . " on " . $nowShow . " (Salary Calculation). Old time: " . $oldText;
+            foreach ($rows as $r) {
+                $aid = intval($r['AttendanceID']);
+                $delStmt->bind_param("ssiii", $removeNote, $note, $aid, $employeeid, $projectid);
+                $runStmt($delStmt);
+            }
+            $msg = "Punch removed. Day is now Absent.";
+        } else {
+            $checkIn = $attdate . " " . $intime . ":00";
+            $checkOut = $attdate . " " . $outtime . ":00";
+            $diff = (new DateTime($checkIn))->diff(new DateTime($checkOut));
+            $workingHours = $diff->format('%H:%I');
+            $note = "Time changed by " . $loginname . " on " . $nowShow . " (Salary Calculation). Old time: " . $oldText . ". New time: " . $intime . " to " . $outtime;
+
+            if (count($rows) > 0) {
+                // Keep the first punch row (photo / location stay), change its time
+                $keepId = intval($rows[0]['AttendanceID']);
+                $upStmt = $hrmconn->prepare("UPDATE hrm_EmployeeAttendance SET CheckInTime=?, CheckOutTime=?, WorkingHours=?,
+                                             Status='Present', ApprovalStatus='Approved', ApprovedBy=?, ApprovedDateTime=NOW(),
+                                             ApprovalRemarks=CONCAT_WS(' | ', NULLIF(ApprovalRemarks,''), ?)
+                                             WHERE AttendanceID=? AND EmployeeID=? AND ProjectID=?");
+                $upStmt->bind_param("sssssiii", $checkIn, $checkOut, $workingHours, $loginname, $note, $keepId, $employeeid, $projectid);
+                $runStmt($upStmt);
+                $upStmt->close();
+
+                // Other punches of the same day are removed, so the day has one time only
+                for ($i = 1; $i < count($rows); $i++) {
+                    $aid = intval($rows[$i]['AttendanceID']);
+                    $delStmt->bind_param("ssiii", $removeNote, $note, $aid, $employeeid, $projectid);
+                    $runStmt($delStmt);
+                }
+            } else {
+                $insStmt = $hrmconn->prepare("INSERT INTO hrm_EmployeeAttendance
+                    (ProjectID, EmployeeID, AttendanceDate, CheckInTime, CheckOutTime, WorkingHours, Status, ApprovalStatus, ApprovedBy, ApprovedDateTime, ApprovalRemarks, created_by)
+                    VALUES (?, ?, ?, ?, ?, ?, 'Present', 'Approved', ?, NOW(), ?, ?)");
+                $projStr = (string)$projectid;
+                $insStmt->bind_param("sisssssss", $projStr, $employeeid, $attdate, $checkIn, $checkOut, $workingHours, $loginname, $note, $sessLoginId);
+                $runStmt($insStmt);
+                $insStmt->close();
+            }
+            $msg = "Time saved.";
+        }
+        $delStmt->close();
+
+        $hrmconn->commit();
+    } catch (Throwable $e) {
+        $hrmconn->rollback();
+        echo json_encode(["status" => "error", "message" => "Could not save. " . $e->getMessage()]);
+        exit;
+    }
+
+    // Saved attendance of this month (if any) gets the new day counts, late deduction choice kept
+    $savedStatus = "failed";
+    try {
+        $savedStatus = refreshSavedAttendanceForEmployee($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month);
+    } catch (Throwable $e) {
+        $savedStatus = "failed";
+    }
+
+    if ($savedStatus === "failed") {
+        $msg .= " Saved attendance could not be updated, click Save Attendance again.";
+    } else {
+        $yInt = intval($year);
+        $mInt = intval($month);
+        $salStmt = $hrmconn->prepare("SELECT 1 FROM hrm_EmployeeCalculatedSalary
+                                      WHERE EmployeeID=? AND CompanyID=? AND SubCompanyID=? AND ProjectID=?
+                                        AND (SalaryYear=? OR SalaryYear=?) AND (SalaryMonth=? OR SalaryMonth=?) LIMIT 1");
+        if ($salStmt) {
+            $salStmt->bind_param("iiiissss", $employeeid, $companyid, $subcompanyid, $projectid, $year, $yInt, $month, $mInt);
+            $salStmt->execute();
+            if ($salStmt->get_result()->fetch_assoc()) {
+                $msg .= " Salary is already saved for this month, click Save Salary again to update the amount.";
+            }
+            $salStmt->close();
+        }
+    }
+
+    echo json_encode([
+        "status" => "success",
+        "message" => $msg
     ]);
     exit;
 } else if ($action == "getEpfEsicApplicableEmployeeList") {

@@ -758,6 +758,13 @@ include('header.php');
             } else {
                 $("#daysinMonth").html(attres.days_inmonth || 0);
             }
+            // Joined / left during this month: days outside are shown as "Not Joined" / "Left" and not counted
+            let svcParts = [];
+            if (parseFloat(attres.not_joined_days || 0) > 0) svcParts.push("Joined: " + changeDateFormatYmd_dMY(attres.service_from));
+            if (parseFloat(attres.left_days || 0) > 0) svcParts.push("Left: " + changeDateFormatYmd_dMY(attres.service_to));
+            if (svcParts.length) {
+                $("#daysinMonth").append(` <span class="ms-1 text-info fw-normal fs-12">(${svcParts.join(", ")})</span>`);
+            }
             $("#misDays").html(attres.mis || 0);
             // Combined Present (Full + Half) in same box
             $("#presentDays").html(`

@@ -61,6 +61,7 @@ try {
                     x.sowingdate_internal,
                     x.productname,
                     x.roottype,
+                    x.polyhousename,
 
                     DATE_FORMAT(
                         x.sowingdate_internal, '%d-%m-%Y'
@@ -83,6 +84,7 @@ try {
 
                         GROUP_CONCAT(DISTINCT d.productname ORDER BY d.productname SEPARATOR ', ') AS productname,
                         GROUP_CONCAT(DISTINCT d.roottype ORDER BY d.roottype SEPARATOR ', ') AS roottype,
+                        GROUP_CONCAT(DISTINCT poly.polyhousename ORDER BY poly.polyhousename SEPARATOR ', ') AS polyhousename,
 
                         SUM(
                             CASE
@@ -107,6 +109,10 @@ try {
                         COUNT(*) AS total_qty
 
                     FROM krf_polyhouse_plant_details d
+
+                    LEFT JOIN krf_polyhouse_master poly
+                        ON poly.polyhouseid = d.polyhouseid
+                       AND poly.locationid = d.locationid
 
                     WHERE d.projectid = ?
                       AND d.locationid = ?

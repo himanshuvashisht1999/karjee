@@ -5146,7 +5146,7 @@ function saveLocationJs(nameId, addressId, commentsId, buttonId) {
 }
 
 
-function fetcheEmployeeCalculatedAttendance(yearmonthbtndropid, viewcalculatedAtttblid, forceRecalculate = false) {
+function fetcheEmployeeCalculatedAttendance(yearmonthbtndropid, viewcalculatedAtttblid, forceRecalculate = false, onDone = null) {
     var form_data = new FormData();
     var baseurl = $("body").data("routurl");
     var companyid = $("body").data("companyid");
@@ -5182,11 +5182,39 @@ function fetcheEmployeeCalculatedAttendance(yearmonthbtndropid, viewcalculatedAt
                 $("#calattcard").addClass('d-none');
                 $("#actionbtngroup").addClass('d-none');
             }
+            if (typeof onDone === "function") {
+                onDone(res);
+            }
         },
         error: function () {
             alertmessage("error", "Something went wrong while updating payment.");
         }
     });
+}
+
+// "2026-11-18" -> "18-Nov-2026"
+function payrollShortDate(ymd) {
+    if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return ymd || "";
+    const m = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let p = ymd.split("-");
+    return p[2] + "-" + m[parseInt(p[1], 10) - 1] + "-" + p[0];
+}
+
+// Tag next to the employee name when the month is counted only partly (joined / left in this month)
+function payrollServiceBadgeHtml(row) {
+    let html = "";
+    let notJoined = parseFloat(row.NotJoinedDays || 0);
+    let left = parseFloat(row.LeftDays || 0);
+    if (notJoined > 0 || left > 0) {
+        let parts = [];
+        if (notJoined > 0) parts.push("Joined " + payrollShortDate(row.ServiceFrom));
+        if (left > 0) parts.push("Left " + payrollShortDate(row.ServiceTo));
+        html += `<span class="badge bg-info-subtle text-dark border border-info ms-1" style="font-size:10px;" title="Counted ${row.ServiceDays} of ${row.TotalDaysInMonth} days. Days before joining / after leaving are not paid."><i class="ti ti-user-check me-1"></i>${parts.join(", ")}</span>`;
+    }
+    if (row.EarlyPunch == 1 || row.LatePunch == 1) {
+        html += `<span class="badge bg-warning-subtle text-dark border border-warning ms-1" style="font-size:10px;" title="Punch found ${row.EarlyPunch == 1 ? "before the joining date (" + payrollShortDate(row.DateOfJoining) + ")" : "after the resignation date (" + payrollShortDate(row.DateOfResignation) + ")"}. Days are counted up to that punch."><i class="ti ti-alert-triangle me-1"></i>Check ${row.EarlyPunch == 1 ? "joining" : "resignation"} date</span>`;
+    }
+    return html;
 }
 
 function renderCalculatedAttendance(data, viewcalculatedAtttblid) {
@@ -5216,9 +5244,9 @@ function renderCalculatedAttendance(data, viewcalculatedAtttblid) {
     let checkedLateCount = 0;
 
     data.forEach((row, index) => {
-        if (row.TotalPayableDays == 0) return; // Skip this row
-
         let isCalc = (row.isCalculated == 1 || row.is_calculated == 1);
+        // Skip rows with 0 payable days, unless saved data exists (so it can be saved again as 0)
+        if (row.TotalPayableDays == 0 && !isCalc) return;
         let lateArrivalsCount = parseInt(row.LateArrivals || 0);
         let lateDeductionVal = parseFloat(row.LateDeductionDays || 0);
         let computedLateDed = parseFloat(row.computedLateDeductionDays || Math.floor(lateArrivalsCount / 3) || 0);
@@ -5294,7 +5322,8 @@ function renderCalculatedAttendance(data, viewcalculatedAtttblid) {
         let empDashUrl = `${baseurl}empPanel/index.php?k=${appKey}&empid=${row.EmployeeID}&accessby=adminu`;
         let calcBadge = isCalc ? `<sup><span class="badge badge-pill badge-success ms-1">attendance calculated</span></sup>` : '';
         let noAttBadge = (row.isAttendanceRequired === 'no' || row.is_attendance_required === 'no') ? `<span class="badge bg-warning text-dark ms-1" style="font-size:10px;"><i class="ti ti-calendar-off me-1"></i>No Att Req</span>` : '';
-        let empCombinedLink = `<a href="${empDashUrl}" target="_blank" class="text-decoration-none" title="Click to open Employee Dashboard for attendance edit/correction"><span class="fw-bold text-danger me-1">${row.EmployeeID}</span> - ${row.EmployeeName}</a> ${calcBadge}${noAttBadge}`;
+        let svcBadge = payrollServiceBadgeHtml(row);
+        let empCombinedLink = `<a href="${empDashUrl}" target="_blank" class="text-decoration-none" title="Click to open Employee Dashboard for attendance edit/correction"><span class="fw-bold text-danger me-1">${row.EmployeeID}</span> - ${row.EmployeeName}</a> ${calcBadge}${noAttBadge}${svcBadge}`;
 
         let grossSalaryVal = parseFloat(row.GrossSalary || 0);
         let formattedGrossSalary = grossSalaryVal > 0 ? grossSalaryVal.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}) : '0.00';
@@ -5399,8 +5428,10 @@ function recalculateRowPayable($tr) {
     let holidays = parseFloat(row.Holidays || $tr.find('td').eq(6).text() || 0);
     let weekoffs = parseFloat(row.WeekOffs || $tr.find('td').eq(7).text() || 0);
 
+    // never more than the days in service (joined / left during the month)
+    let serviceDays = (row.ServiceDays !== undefined && row.ServiceDays !== null && row.ServiceDays !== "") ? parseFloat(row.ServiceDays) : totalDays;
     let rawPayable = calcPresent + leaves + holidays + weekoffs - lateDedDays;
-    let netPayable = Math.max(0, Math.min(totalDays, rawPayable));
+    let netPayable = Math.max(0, Math.min(serviceDays, rawPayable));
     let lop = Math.max(0, totalDays - netPayable);
 
     // Update row cells on screen (Col 10 = LOP, Col 13 = Net Payable)
@@ -6873,6 +6904,8 @@ function showEmployeeDetails(row) {
         return;
     }
 
+    window.attDetailCurrentRow = row;
+
     // Set modal title & loading state
     $("#modalEmpName").text(row.EmployeeID + " - " + row.EmployeeName);
     $("#modalMonthYear").text("...");
@@ -6882,7 +6915,10 @@ function showEmployeeDetails(row) {
     $("#sumLeave").text("...");
     $("#sumWeekoff").text("...");
     $("#sumHoliday").text("...");
-    $("#modalAttTbl tbody").html('<tr><td colspan="5" class="text-center text-muted"><div class="spinner-border spinner-border-sm text-primary me-2" role="status"></div>Loading details...</td></tr>');
+    $("#attTimeEditHint").addClass("d-none");
+    $("#attTimeEditLockedMsg").addClass("d-none").html("");
+    $("#attServiceNote").addClass("d-none").html("");
+    $("#modalAttTbl tbody").html('<tr><td colspan="6" class="text-center text-muted"><div class="spinner-border spinner-border-sm text-primary me-2" role="status"></div>Loading details...</td></tr>');
     
     // Show modal
     $("#attendanceDetailModal").modal("show");
@@ -6920,6 +6956,32 @@ function showEmployeeDetails(row) {
                 
                 // Calculate and populate calculation card details
                 let totalDays = res.daily.length;
+                // Joined / left during the month: only days in service are counted and paid
+                let svc = res.service || {};
+                let serviceDays = (svc.service_days !== undefined) ? parseFloat(svc.service_days) : totalDays;
+                let serviceRowHtml = "";
+                if (serviceDays < totalDays) {
+                    serviceRowHtml = `
+                    <div class="d-flex justify-content-between align-items-center mb-1 text-primary" style="font-size: 0.85rem;">
+                        <span>Days in Service (${svc.from} to ${svc.to}):</span>
+                        <span class="fw-bold">${serviceDays}</span>
+                    </div>`;
+                }
+                let svcNotes = [];
+                if (parseFloat(svc.not_joined_days || 0) > 0) {
+                    svcNotes.push(`Joined on <b>${svc.doj}</b>: ${svc.not_joined_days} day(s) before joining are not counted.`);
+                }
+                if (parseFloat(svc.left_days || 0) > 0) {
+                    svcNotes.push(`Left on <b>${svc.dor}</b>: ${svc.left_days} day(s) after leaving are not counted.`);
+                }
+                if (svc.early_punch) {
+                    svcNotes.push(`Punch found before the joining date (<b>${svc.doj}</b>), so days are counted from <b>${svc.from}</b>. Please check the joining date in Employee master.`);
+                }
+                if (svc.late_punch) {
+                    svcNotes.push(`Punch found after the resignation date (<b>${svc.dor}</b>), so days are counted till <b>${svc.to}</b>. Please check the resignation date in Employee master.`);
+                }
+                $("#attServiceNote").html(svcNotes.map(function (t) { return `<div><i class="ti ti-info-circle me-1"></i>${t}</div>`; }).join("")).toggleClass("d-none", svcNotes.length === 0);
+
                 let p = parseFloat(res.summary.present || 0);
                 let h = parseFloat(res.summary.half || 0);
                 let l = parseFloat(res.summary.leave || 0);
@@ -6930,9 +6992,9 @@ function showEmployeeDetails(row) {
                 let rawPayable = calcPresent + l + w + hol;
                 let lateDed = (typeof row !== 'undefined' && row && row.LateDeductionDays) ? parseFloat(row.LateDeductionDays || 0) : 0;
                 let rawPayableAfterLate = Math.max(0, rawPayable - lateDed);
-                let netPayable = Math.min(totalDays, rawPayableAfterLate);
-                
-                let workingDays = Math.max(0, totalDays - (w + hol));
+                let netPayable = Math.min(serviceDays, rawPayableAfterLate);
+
+                let workingDays = Math.max(0, serviceDays - (w + hol));
                 let extraDays = 0;
                 if (calcPresent > workingDays) {
                     extraDays = calcPresent - workingDays;
@@ -6943,7 +7005,7 @@ function showEmployeeDetails(row) {
                     <div class="d-flex justify-content-between align-items-center mb-1" style="font-size: 0.85rem;">
                         <span>Total Days in Month:</span>
                         <span class="fw-bold">${totalDays}</span>
-                    </div>
+                    </div>${serviceRowHtml}
                     <div class="d-flex justify-content-between align-items-center mb-1" style="font-size: 0.85rem;">
                         <span>Calculated Present (P + H*0.5):</span>
                         <span class="fw-bold">${p} + (${h} * 0.5) = ${calcPresent}</span>
@@ -6954,7 +7016,7 @@ function showEmployeeDetails(row) {
                     </div>
                     <div class="d-flex justify-content-between align-items-center pt-1 border-top fw-bold text-success" style="font-size: 0.9rem;">
                         <span>Final Net Payable:</span>
-                        <span>min(${totalDays}, ${rawPayableAfterLate}) = ${netPayable} Days</span>
+                        <span>min(${serviceDays}, ${rawPayableAfterLate}) = ${netPayable} Days</span>
                     </div>
                 `);
                 
@@ -6962,14 +7024,14 @@ function showEmployeeDetails(row) {
                     <div class="d-flex justify-content-between align-items-center mb-1" style="font-size: 0.85rem;">
                         <span>Total Days in Month:</span>
                         <span class="fw-bold">${totalDays}</span>
-                    </div>
+                    </div>${serviceRowHtml}
                     <div class="d-flex justify-content-between align-items-center mb-1" style="font-size: 0.85rem;">
                         <span>Off Days (WeekOff + Holiday):</span>
                         <span class="fw-bold">${w} + ${hol} = ${w + hol}</span>
                     </div>
                     <div class="d-flex justify-content-between align-items-center mb-1" style="font-size: 0.85rem;">
                         <span>Standard Working Days:</span>
-                        <span class="fw-bold">${totalDays} - ${w + hol} = ${workingDays}</span>
+                        <span class="fw-bold">${serviceDays} - ${w + hol} = ${workingDays}</span>
                     </div>
                     <div class="d-flex justify-content-between align-items-center pt-1 border-top fw-bold text-info" style="font-size: 0.9rem;">
                         <span>Extra Days Worked:</span>
@@ -6978,6 +7040,17 @@ function showEmployeeDetails(row) {
                 `);
                 
                 // Build daily list
+                // Admin (role 1-2) can change In / Out time until a salary payment request is made
+                let loginRole = parseInt($("body").attr("data-loginroleid"), 10);
+                let isAdminLogin = !isNaN(loginRole) && loginRole <= 2;
+                let payReqNo = res.payment_requestno || "";
+                let canEditTime = isAdminLogin && payReqNo === "";
+                $("#attTimeEditHint").toggleClass("d-none", !canEditTime);
+                if (isAdminLogin && payReqNo !== "") {
+                    $("#attTimeEditLockedMsg").html(`<i class="ti ti-lock me-1"></i>Time cannot be changed: salary payment request ${payReqNo} is already made for this month.`).removeClass("d-none");
+                } else {
+                    $("#attTimeEditLockedMsg").addClass("d-none").html("");
+                }
                 let rowsHtml = "";
                 if (res.daily.length > 0) {
                     res.daily.forEach(function(day) {
@@ -6992,33 +7065,141 @@ function showEmployeeDetails(row) {
                             badgeClass = "bg-warning bg-opacity-10 text-warning border border-warning-subtle";
                         } else if (day.statusclass === "primary") {
                             badgeClass = "bg-primary bg-opacity-10 text-primary border border-primary-subtle";
+                        } else if (day.statusclass === "light") {
+                            badgeClass = "bg-light text-muted border border-secondary-subtle fst-italic";
                         }
-                        
+
+                        // Leave days stay Leave whatever the time, and days before joining / after leaving
+                        // are not counted, so no edit there
+                        let isOutsideService = (day.code === "notjoined" || day.code === "left");
+                        let editCell = (canEditTime && day.status !== "Leave" && !isOutsideService) ? attTimeEditButtonHtml() : "";
+
                         rowsHtml += `
-                            <tr>
+                            <tr data-date="${day.date_ymd}" data-in="${day.intime}" data-out="${day.outtime}">
                                 <td class="ps-3 fw-medium">${day.date}</td>
                                 <td>${day.day}</td>
                                 <td class="text-center">
                                     <span class="badge ${badgeClass} px-3 py-2 fs-12">${day.status}</span>
                                 </td>
-                                <td class="text-center fw-semibold text-dark">${day.intime}</td>
-                                <td class="text-center fw-semibold text-dark">${day.outtime}</td>
+                                <td class="text-center fw-semibold text-dark att-in-cell">${day.intime}</td>
+                                <td class="text-center fw-semibold text-dark att-out-cell">${day.outtime}</td>
+                                <td class="text-center text-nowrap att-edit-cell">${editCell}</td>
                             </tr>
                         `;
                     });
                 } else {
-                    rowsHtml = '<tr><td colspan="5" class="text-center text-muted">No details found.</td></tr>';
+                    rowsHtml = '<tr><td colspan="6" class="text-center text-muted">No details found.</td></tr>';
                 }
                 $("#modalAttTbl tbody").html(rowsHtml);
             } else {
-                $("#modalAttTbl tbody").html(`<tr><td colspan="5" class="text-center text-danger">${res.message || "Failed to load details"}</td></tr>`);
+                $("#modalAttTbl tbody").html(`<tr><td colspan="6" class="text-center text-danger">${res.message || "Failed to load details"}</td></tr>`);
             }
         },
         error: function () {
-            $("#modalAttTbl tbody").html('<tr><td colspan="5" class="text-center text-danger">Error loading attendance details.</td></tr>');
+            $("#modalAttTbl tbody").html('<tr><td colspan="6" class="text-center text-danger">Error loading attendance details.</td></tr>');
         }
     });
 }
+
+// ---------------------------------------------------
+// Change In / Out time from the Daily Breakdown popup (admin only)
+// ---------------------------------------------------
+function attTimeEditButtonHtml() {
+    return '<button type="button" class="btn btn-sm btn-light border att-time-edit-btn" title="Change time"><i class="ti ti-pencil"></i></button>';
+}
+
+function attTimeRestoreRow($tr) {
+    $tr.removeClass("att-editing");
+    $tr.find(".att-in-cell").text($tr.attr("data-in"));
+    $tr.find(".att-out-cell").text($tr.attr("data-out"));
+    $tr.find(".att-edit-cell").html(attTimeEditButtonHtml());
+}
+
+$(document).on("click", "#modalAttTbl .att-time-edit-btn", function () {
+    let $tr = $(this).closest("tr");
+    // only one row in edit at a time
+    $("#modalAttTbl tr.att-editing").each(function () {
+        attTimeRestoreRow($(this));
+    });
+    $tr.addClass("att-editing");
+    let inVal = /^\d{2}:\d{2}$/.test($tr.attr("data-in")) ? $tr.attr("data-in") : "";
+    let outVal = /^\d{2}:\d{2}$/.test($tr.attr("data-out")) ? $tr.attr("data-out") : "";
+    $tr.find(".att-in-cell").html(`<input type="time" class="form-control form-control-sm att-in-input" value="${inVal}">`);
+    $tr.find(".att-out-cell").html(`<input type="time" class="form-control form-control-sm att-out-input" value="${outVal}">`);
+    $tr.find(".att-edit-cell").html(
+        '<button type="button" class="btn btn-sm btn-success att-time-save-btn me-1" title="Save"><i class="ti ti-check"></i></button>' +
+        '<button type="button" class="btn btn-sm btn-light border att-time-cancel-btn" title="Cancel"><i class="ti ti-x"></i></button>'
+    );
+    $tr.find(".att-in-input").trigger("focus");
+});
+
+$(document).on("click", "#modalAttTbl .att-time-cancel-btn", function () {
+    attTimeRestoreRow($(this).closest("tr"));
+});
+
+$(document).on("click", "#modalAttTbl .att-time-save-btn", function () {
+    let $btn = $(this);
+    let $tr = $btn.closest("tr");
+    let inTime = $tr.find(".att-in-input").val() || "";
+    let outTime = $tr.find(".att-out-input").val() || "";
+    let row = window.attDetailCurrentRow || {};
+
+    if ((inTime && !outTime) || (!inTime && outTime)) {
+        alertmessage("error", "Enter both In Time and Out Time, or clear both to make the day Absent.");
+        return;
+    }
+    if (!inTime && !outTime) {
+        if ($tr.attr("data-in") === "-" && $tr.attr("data-out") === "-") {
+            alertmessage("error", "Enter In Time and Out Time.");
+            return;
+        }
+        if (!confirm("Remove the punch for this day? The day will become Absent.")) {
+            return;
+        }
+    } else if (outTime <= inTime) {
+        alertmessage("error", "Out Time must be after In Time.");
+        return;
+    }
+
+    let form_data = new FormData();
+    form_data.append("companyid", $("body").data("companyid"));
+    form_data.append("subcompanyid", $("body").data("subcompanyid"));
+    form_data.append("projectid", $("body").data("projectid"));
+    form_data.append("employeeid", row.EmployeeID);
+    form_data.append("attdate", $tr.attr("data-date"));
+    form_data.append("intime", inTime);
+    form_data.append("outtime", outTime);
+
+    $btn.prop("disabled", true);
+    $.ajax({
+        type: "POST",
+        url: $("body").data("routurl") + "modal/hrm_salarymodal.php?action=updateDailyAttendanceTime",
+        data: form_data,
+        contentType: false,
+        processData: false,
+        cache: false,
+        dataType: "JSON",
+        success: function (res) {
+            if (res.status === "success") {
+                alertmessage("success", res.message);
+                // Reload the main table, then reopen this popup with the fresh row
+                fetcheEmployeeCalculatedAttendance("AttendanceYearMonth", "attpreviewtbl", false, function (list) {
+                    let fresh = (Array.isArray(list) ? list : []).find(function (r) {
+                        return String(r.EmployeeID) === String(row.EmployeeID);
+                    });
+                    showEmployeeDetails(fresh || row);
+                });
+            } else {
+                $btn.prop("disabled", false);
+                alertmessage("error", res.message || "Could not save.");
+            }
+        },
+        error: function () {
+            $btn.prop("disabled", false);
+            alertmessage("error", "Could not save. Please try again.");
+        }
+    });
+});
 
 function showLateDaysModal(row) {
     if (typeof row === 'string') {

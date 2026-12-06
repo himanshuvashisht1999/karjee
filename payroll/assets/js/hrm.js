@@ -4617,21 +4617,32 @@ function CreateBookFromCalculatedSalaryData(crttableid, savetobtnid) {
                 var msgdis = "";
                 let succescount = 0;
                 let failedcount = 0;
+                let holdcount = 0;
                 if (res.length > 0) {
                     for (var i = 0; i < res.length; i++) {
                         if (res[i].status == "success" || res[i].status == "Success") {
                             succescount++;
                             // msgdis +=res[i].message;
+                        } else if (res[i].status == "hold") {
+                            holdcount++;
                         } else {
                             failedcount++;
                             // msgdis +=res[i].message;
                         }
                     }
+                    let holdNote = holdcount > 0 ? " " + holdcount + " salary on hold was not sent (release it in Salary Calculation first)." : "";
+                    if (succescount === 0) {
+                        Swal.fire({
+                            title: "No salary sent for payment",
+                            text: (holdNote || "Employee salary did not approved for payment, due to something wrong.").trim(),
+                            icon: "error"
+                        });
+                    }
                     if (succescount > 0) {
                         if (succescount === res.length) {
                             msgdis = "All employee salary has been approved and ready to transfer the payment.";
                         } else if (succescount < res.length) {
-                            msgdis = succescount + " Employee salary has been approved and ready to transfer the payment.";
+                            msgdis = succescount + " Employee salary has been approved and ready to transfer the payment." + holdNote;
                         } else {
                             msgdis = " Employee salary did not approved for payment, due to something wrong.";
                         }
@@ -5987,6 +5998,80 @@ $(document).on("keyup input change blur", "#Salarycalculateddatatbl .advdeductio
 });
 
 // opts.skipSavedPopup: true after "Recalculate Salary" (no "already calculated, view report?" popup)
+// ---------------------------------------------------
+// Salary Calculation: Hold / Release one employee's salary (admin).
+// A held salary is still saved, but Salary Approval (Create Book) does not send it for payment.
+// ---------------------------------------------------
+$(document).on("click", "#Salarycalculateddatatbl .sal-hold-btn", function () {
+    let $btn = $(this);
+    let $tr = $btn.closest("tr");
+    let mode = $btn.attr("data-mode");
+    let empName = String($tr.data("employeename") || "").replace(/\s+/g, " ").trim();
+    let empId = $tr.data("employeeid");
+    let year = $tr.data("attendanceyear");
+    let month = $tr.data("attendancemonth");
+    let monthText = new Date(parseInt(year, 10), parseInt(month, 10) - 1, 1).toLocaleString("en-GB", { month: "short", year: "numeric" });
+    let safeName = $("<div>").text(empId + " - " + empName).html();
+
+    Swal.fire(mode === "hold" ? {
+        title: "Hold salary?",
+        html: `Salary of <b>${safeName}</b> for <b>${monthText}</b> will be put on hold.<br><small class="text-muted">It is still calculated and saved, but it will not be sent for payment until you release it.</small>`,
+        input: "text",
+        inputPlaceholder: "Reason for hold",
+        inputValidator: function (v) { return (v || "").trim() === "" ? "Enter the reason" : undefined; },
+        icon: "warning",
+        showCancelButton: true,
+        confirmButtonText: "Hold Salary",
+        confirmButtonColor: "#f59f00"
+    } : {
+        title: "Release salary?",
+        html: `Salary of <b>${safeName}</b> for <b>${monthText}</b> can then be sent for payment from Salary Approval.`,
+        input: "text",
+        inputPlaceholder: "Remark (optional)",
+        icon: "question",
+        showCancelButton: true,
+        confirmButtonText: "Release",
+        confirmButtonColor: "#2fb344"
+    }).then(function (result) {
+        if (!result.isConfirmed) {
+            return;
+        }
+        let form_data = new FormData();
+        form_data.append("companyid", $("body").data("companyid"));
+        form_data.append("subcompanyid", $("body").data("subcompanyid"));
+        form_data.append("projectid", $("body").data("projectid"));
+        form_data.append("employeeid", empId);
+        form_data.append("salaryyear", year);
+        form_data.append("salarymonth", month);
+        form_data.append("mode", mode);
+        form_data.append("remark", typeof result.value === "string" ? result.value.trim() : "");
+
+        $btn.prop("disabled", true);
+        $.ajax({
+            type: "POST",
+            url: $("body").data("routurl") + "modal/hrm_salarymodal.php?action=holdSalary",
+            data: form_data,
+            contentType: false,
+            processData: false,
+            cache: false,
+            dataType: "JSON",
+            success: function (res) {
+                if (res.status === "success") {
+                    alertmessage("success", res.message);
+                    $tr.find(".sal-hold-wrap").replaceWith(res.hold_html);
+                } else {
+                    $btn.prop("disabled", false);
+                    alertmessage("error", res.message || "Could not save.");
+                }
+            },
+            error: function () {
+                $btn.prop("disabled", false);
+                alertmessage("error", "Could not save. Please try again.");
+            }
+        });
+    });
+});
+
 function showCalculatedSalary(yearmonthbtndropid, opts) {
     opts = opts || {};
     CalculatedSalaryData(yearmonthbtndropid, function (res) {
@@ -7085,7 +7170,7 @@ function showEmployeeDetails(row) {
                 let canEditTime = isAdminLogin && payReqNo === "";
                 $("#attTimeEditHint").toggleClass("d-none", !canEditTime);
                 if (isAdminLogin && payReqNo !== "") {
-                    $("#attTimeEditLockedMsg").html(`<i class="ti ti-lock me-1"></i>Time cannot be changed: salary payment request ${payReqNo} is already made for this month.`).removeClass("d-none");
+                    $("#attTimeEditLockedMsg").html(`<i class="ti ti-lock me-1"></i>Time and day status cannot be changed: salary payment request ${payReqNo} is already made for this month.`).removeClass("d-none");
                 } else {
                     $("#attTimeEditLockedMsg").addClass("d-none").html("");
                 }
@@ -7110,7 +7195,14 @@ function showEmployeeDetails(row) {
                         // Leave days stay Leave whatever the time, and days before joining / after leaving
                         // are not counted, so no edit there
                         let isOutsideService = (day.code === "notjoined" || day.code === "left");
-                        let editCell = (canEditTime && day.status !== "Leave" && !isOutsideService) ? attTimeEditButtonHtml() : "";
+                        let editCell = (canEditTime && day.code !== "leave" && !isOutsideService) ? attTimeEditButtonHtml() : "";
+                        // Leave / Week Off / Holiday -> Absent, or undo that (admin, until payment request)
+                        let dayLabels = { leave: "Leave", weekoff: "Week Off", holiday: "Holiday" };
+                        if (canEditTime && day.can_mark_absent) {
+                            editCell += ` <button type="button" class="btn btn-sm btn-outline-danger att-day-absent-btn" data-mode="absent" data-old="${dayLabels[day.code] || ""}" title="Count this ${dayLabels[day.code] || "day"} as Absent"><i class="ti ti-user-x"></i></button>`;
+                        } else if (canEditTime && day.changed_from) {
+                            editCell += ` <button type="button" class="btn btn-sm btn-outline-secondary att-day-absent-btn" data-mode="undo" data-old="${dayLabels[day.changed_from] || ""}" title="Undo: count as ${dayLabels[day.changed_from] || "before"} again"><i class="ti ti-arrow-back-up"></i></button>`;
+                        }
 
                         rowsHtml += `
                             <tr data-date="${day.date_ymd}" data-in="${day.intime}" data-out="${day.outtime}">
@@ -7150,7 +7242,19 @@ function attTimeRestoreRow($tr) {
     $tr.removeClass("att-editing");
     $tr.find(".att-in-cell").text($tr.attr("data-in"));
     $tr.find(".att-out-cell").text($tr.attr("data-out"));
-    $tr.find(".att-edit-cell").html(attTimeEditButtonHtml());
+    // buttons the row had before the edit (pencil, and Absent / Undo if any)
+    let savedHtml = $tr.data("editCellHtml");
+    $tr.find(".att-edit-cell").html(savedHtml !== undefined ? savedHtml : attTimeEditButtonHtml());
+}
+
+// After a change in the Daily Breakdown popup: reload the main table, then reopen the popup with the fresh row
+function attDetailReloadAfterChange(row) {
+    fetcheEmployeeCalculatedAttendance("AttendanceYearMonth", "attpreviewtbl", false, function (list) {
+        let fresh = (Array.isArray(list) ? list : []).find(function (r) {
+            return String(r.EmployeeID) === String(row.EmployeeID);
+        });
+        showEmployeeDetails(fresh || row);
+    });
 }
 
 $(document).on("click", "#modalAttTbl .att-time-edit-btn", function () {
@@ -7159,6 +7263,7 @@ $(document).on("click", "#modalAttTbl .att-time-edit-btn", function () {
     $("#modalAttTbl tr.att-editing").each(function () {
         attTimeRestoreRow($(this));
     });
+    $tr.data("editCellHtml", $tr.find(".att-edit-cell").html());
     $tr.addClass("att-editing");
     let inVal = /^\d{2}:\d{2}$/.test($tr.attr("data-in")) ? $tr.attr("data-in") : "";
     let outVal = /^\d{2}:\d{2}$/.test($tr.attr("data-out")) ? $tr.attr("data-out") : "";
@@ -7220,13 +7325,7 @@ $(document).on("click", "#modalAttTbl .att-time-save-btn", function () {
         success: function (res) {
             if (res.status === "success") {
                 alertmessage("success", res.message);
-                // Reload the main table, then reopen this popup with the fresh row
-                fetcheEmployeeCalculatedAttendance("AttendanceYearMonth", "attpreviewtbl", false, function (list) {
-                    let fresh = (Array.isArray(list) ? list : []).find(function (r) {
-                        return String(r.EmployeeID) === String(row.EmployeeID);
-                    });
-                    showEmployeeDetails(fresh || row);
-                });
+                attDetailReloadAfterChange(row);
             } else {
                 $btn.prop("disabled", false);
                 alertmessage("error", res.message || "Could not save.");
@@ -7236,6 +7335,78 @@ $(document).on("click", "#modalAttTbl .att-time-save-btn", function () {
             $btn.prop("disabled", false);
             alertmessage("error", "Could not save. Please try again.");
         }
+    });
+});
+
+// Leave / Week Off / Holiday -> Absent (mode "absent"), or undo it (mode "undo"), admin only
+$(document).on("click", "#modalAttTbl .att-day-absent-btn", function () {
+    let $btn = $(this);
+    let $tr = $btn.closest("tr");
+    let mode = $btn.attr("data-mode");
+    let oldLabel = $btn.attr("data-old") || "day";
+    let dateText = $tr.find("td").first().text().trim();
+    let row = window.attDetailCurrentRow || {};
+    // Show the box inside the popup, otherwise the popup keeps the focus and the reason cannot be typed
+    let swalTarget = document.getElementById("attendanceDetailModal") || "body";
+
+    let ask = (mode === "absent")
+        ? Swal.fire({
+            target: swalTarget,
+            title: "Mark Absent?",
+            html: `${oldLabel} on <b>${dateText}</b> will be counted as <b>Absent</b> (not paid).` +
+                (oldLabel === "Leave" ? "<br><small class='text-muted'>The leave stays approved, only salary counts it as Absent.</small>" : ""),
+            input: "text",
+            inputPlaceholder: "Reason (optional)",
+            icon: "warning",
+            showCancelButton: true,
+            confirmButtonText: "Mark Absent",
+            confirmButtonColor: "#dc3545"
+        })
+        : Swal.fire({
+            target: swalTarget,
+            title: "Undo?",
+            html: `<b>${dateText}</b> will be counted as ${oldLabel} again.`,
+            icon: "question",
+            showCancelButton: true,
+            confirmButtonText: "Undo"
+        });
+
+    ask.then(function (result) {
+        if (!result.isConfirmed) {
+            return;
+        }
+        let form_data = new FormData();
+        form_data.append("companyid", $("body").data("companyid"));
+        form_data.append("subcompanyid", $("body").data("subcompanyid"));
+        form_data.append("projectid", $("body").data("projectid"));
+        form_data.append("employeeid", row.EmployeeID);
+        form_data.append("daydate", $tr.attr("data-date"));
+        form_data.append("mode", mode);
+        form_data.append("remark", (mode === "absent" && typeof result.value === "string") ? result.value.trim() : "");
+
+        $btn.prop("disabled", true);
+        $.ajax({
+            type: "POST",
+            url: $("body").data("routurl") + "modal/hrm_salarymodal.php?action=changeDayStatus",
+            data: form_data,
+            contentType: false,
+            processData: false,
+            cache: false,
+            dataType: "JSON",
+            success: function (res) {
+                if (res.status === "success") {
+                    alertmessage("success", res.message);
+                    attDetailReloadAfterChange(row);
+                } else {
+                    $btn.prop("disabled", false);
+                    alertmessage("error", res.message || "Could not save.");
+                }
+            },
+            error: function () {
+                $btn.prop("disabled", false);
+                alertmessage("error", "Could not save. Please try again.");
+            }
+        });
     });
 });
 

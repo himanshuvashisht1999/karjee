@@ -165,12 +165,23 @@ $(document).on("change", "#uploadsalarymonth", function () {
             var sslhtml="";
             $("#crtbookfromslrydata").addClass("d-none");
             if(res.length>0){
-                $("#crtbookfromslrydata").removeClass("d-none");
+                var bookable = 0;
                 for (var i = 0; i < res.length; i++) {
-                    sslhtml += `<tr data-employeeid="${res[i].EmployeeID}" 
-                    data-salarymonth="${res[i].SalaryMonth}" 
-                    data-salaryyear="${res[i].SalaryYear}" 
-                    data-netsalary="${res[i].NetSalary}"><td><input type="checkbox" class="slrdbookcheckbox" /></td><td>${res[i].EmployeeName}</td><td>${res[i].payableDays}</td><td>${res[i].BasicSalary}</td><td>${res[i].HRA}</td><td>${res[i].Conveyance}</td><td>${res[i].Allowances}</td><td>${res[i].NetSalary}</td></tr>`;
+                    // Salary on hold: shown, but cannot be selected (release it in Salary Calculation)
+                    var isHeld = parseInt(res[i].OnHold || 0) === 1;
+                    var heldReason = $("<div>").text(res[i].HoldReason || "").html();
+                    var selCell = isHeld
+                        ? `<input type="checkbox" class="slrdbookcheckbox-held" disabled title="Salary on hold" />`
+                        : `<input type="checkbox" class="slrdbookcheckbox" />`;
+                    var holdBadge = isHeld ? ` <span class="badge bg-warning text-dark" title="On hold: ${heldReason}. Release it in Salary Calculation.">On Hold</span>` : "";
+                    if (!isHeld) { bookable++; }
+                    sslhtml += `<tr data-employeeid="${res[i].EmployeeID}"
+                    data-salarymonth="${res[i].SalaryMonth}"
+                    data-salaryyear="${res[i].SalaryYear}"
+                    data-netsalary="${res[i].NetSalary}"${isHeld ? ' class="table-warning"' : ''}><td>${selCell}</td><td>${res[i].EmployeeName}${holdBadge}</td><td>${res[i].payableDays}</td><td>${res[i].BasicSalary}</td><td>${res[i].HRA}</td><td>${res[i].Conveyance}</td><td>${res[i].Allowances}</td><td>${res[i].NetSalary}</td></tr>`;
+                }
+                if (bookable > 0) {
+                    $("#crtbookfromslrydata").removeClass("d-none");
                 }
                 if(sslhtml){
                     $("#calculatesalryReadytoBooktbl tbody").html(sslhtml);

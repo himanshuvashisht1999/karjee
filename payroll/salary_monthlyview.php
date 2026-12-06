@@ -202,8 +202,11 @@ $(document).on("change", "#uploadsalarymonth", function () {
             // console.log(res);
             // $("#readytobookdatabtn").removeClass("d-none");
             if(res.length>0){
+                // salaries on hold are not counted (they cannot be booked)
+                var bookable = res.filter(function (r) { return parseInt(r.OnHold || 0) !== 1; }).length;
+                var heldCount = res.length - bookable;
                 $("#readytobookdatabtn").removeClass("d-none");
-                $("#readytobookdatabtn").html("Ready To Create Book of "+res.length+" Employe");
+                $("#readytobookdatabtn").html("Ready To Create Book of "+bookable+" Employe" + (heldCount > 0 ? " (" + heldCount + " on hold)" : ""));
                 $("#readytobookdatabtn").data("calsalarydata", res);
             }
         });
@@ -217,13 +220,16 @@ $(document).on("click", "#readytobookdatabtn", function(){
     // alert(salarydata.length);
     var rdbooktr = "";
     for (var i = 0; i < salarydata.length; i++) {
+        // Salary on hold: shown, but cannot be selected (release it in Salary Calculation)
+        var isHeld = parseInt(salarydata[i].OnHold || 0) === 1;
+        var heldReason = $("<div>").text(salarydata[i].HoldReason || "").html();
         rdbooktr += `
-            <tr data-employeeid="${salarydata[i].EmployeeID}" 
-                data-salarymonth="${salarydata[i].SalaryMonth}" 
-                data-salaryyear="${salarydata[i].SalaryYear}" 
-                data-netsalary="${salarydata[i].NetSalary}">
-                <td><input type="checkbox" class="slrdbookcheckbox" /></td>
-                <td>${salarydata[i].EmployeeName}</td>
+            <tr data-employeeid="${salarydata[i].EmployeeID}"
+                data-salarymonth="${salarydata[i].SalaryMonth}"
+                data-salaryyear="${salarydata[i].SalaryYear}"
+                data-netsalary="${salarydata[i].NetSalary}"${isHeld ? ' class="table-warning"' : ''}>
+                <td>${isHeld ? '<input type="checkbox" class="slrdbookcheckbox-held" disabled title="Salary on hold" />' : '<input type="checkbox" class="slrdbookcheckbox" />'}</td>
+                <td>${salarydata[i].EmployeeName}${isHeld ? ` <span class="badge bg-warning text-dark" title="On hold: ${heldReason}. Release it in Salary Calculation.">On Hold</span>` : ''}</td>
                 <td>${salarydata[i].NetSalary}</td>
             </tr>`;
     }

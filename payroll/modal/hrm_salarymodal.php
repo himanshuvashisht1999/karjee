@@ -1557,6 +1557,10 @@ if($action == "fetchEmployeeArrearList"){
     $attmonth = $salaryyearmonthexp[1];
     // check if already exist salary attendance
     $empatt=fetchEmployeeCalculatedAttendance($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth, "all");
+    // Salary hold: badge for held salaries, Hold / Release button for admin
+    $salHoldMap = getSalaryHoldMap($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth);
+    $salHoldAdmin = payrollAdminFromSession($authconn);
+    $canHoldSalary = !empty($salHoldAdmin["ok"]);
     $daysinmonth=0;
     $workingdaysinmonth =0;    
     $CalculatedPresentDays=0;
@@ -1699,7 +1703,8 @@ if($action == "fetchEmployeeArrearList"){
 
                     $empDashUrl = 'empPanel/index.php?empid='.$eemkey['EmployeeID'].'&accessby=adminu';
                     $noAttBadge = ($isAttReq === 'no') ? ' <sup><span class="badge bg-warning text-dark ms-1" style="font-size:10px;"><i class="ti ti-calendar-off me-1"></i>No Att Req</span></sup>' : '';
-                    $empCombinedLink = '<a href="'.$empDashUrl.'" target="_blank" class="text-decoration-none" title="Click to open Employee Dashboard for attendance edit/correction"><span class="fw-bold text-danger me-1">'.$eemkey['EmployeeID'].'</span> - '.$empname.'</a> <sup>'.$calst.'</sup>' . $noAttBadge;
+                    $empCombinedLink = '<a href="'.$empDashUrl.'" target="_blank" class="text-decoration-none" title="Click to open Employee Dashboard for attendance edit/correction"><span class="fw-bold text-danger me-1">'.$eemkey['EmployeeID'].'</span> - '.$empname.'</a> <sup>'.$calst.'</sup>' . $noAttBadge
+                        . salaryHoldCellHtml($salHoldMap[intval($eemkey['EmployeeID'])] ?? null, $canHoldSalary, count($caltdsal) > 0 && trim((string)($caltdsal[0]['requestno'] ?? '')) !== '');
 
                     $emplt .= '<tr data-companyid="'.$companyid.'" data-subcompanyid="'.$subcompanyid.'" data-projectid="'.$projectid.'" data-employeeid="'.$eemkey['EmployeeID'].'" data-employeename="'.$empname.'" data-attendanceyear="'.$attyear.'" data-attendancemonth="'.$attmonth.'" data-calculatedstatus="'.$calculatedstatus.'" data-netpayableamount="'.$netPayAmount.'" data-roundoff="'.$roundOffVal.'" data-advdeduction="'.$AdvdeductionPerMonth.'" data-arrearamount="'.$calArrearAmount.'">
                        <td>'.$sno.'</td>
@@ -1847,7 +1852,8 @@ if($action == "fetchEmployeeArrearList"){
 
             $empDashUrl = 'empPanel/index.php?empid=' . $eemkey['EmployeeID'] . '&accessby=adminu';
             $noAttBadge = ' <sup><span class="badge bg-warning text-dark ms-1" style="font-size:10px;"><i class="ti ti-calendar-off me-1"></i>No Att Req</span></sup>';
-            $empCombinedLink = '<a href="' . $empDashUrl . '" target="_blank" class="text-decoration-none"><span class="fw-bold text-danger me-1">' . $eemkey['EmployeeID'] . '</span> - ' . $empname . '</a> <sup>' . $calst . '</sup>' . $noAttBadge;
+            $empCombinedLink = '<a href="' . $empDashUrl . '" target="_blank" class="text-decoration-none"><span class="fw-bold text-danger me-1">' . $eemkey['EmployeeID'] . '</span> - ' . $empname . '</a> <sup>' . $calst . '</sup>' . $noAttBadge
+                . salaryHoldCellHtml($salHoldMap[intval($eemkey['EmployeeID'])] ?? null, $canHoldSalary, count($caltdsal) > 0 && trim((string)($caltdsal[0]['requestno'] ?? '')) !== '');
 
             $emplt .= '<tr data-companyid="' . $companyid . '" data-subcompanyid="' . $subcompanyid . '" data-projectid="' . $projectid . '" data-employeeid="' . $eemkey['EmployeeID'] . '" data-employeename="' . $empname . '" data-attendanceyear="' . $attyear . '" data-attendancemonth="' . $attmonth . '" data-calculatedstatus="' . $calculatedstatus . '" data-netpayableamount="' . $netPayAmount . '" data-roundoff="' . $roundOffVal . '" data-advdeduction="' . $AdvdeductionPerMonth . '" data-arrearamount="' . $calArrearAmount . '">
                <td>' . $sno . '</td>
@@ -1904,6 +1910,8 @@ if($action == "fetchEmployeeArrearList"){
     $attmonth = $salaryyearmonthexp[1];
     
     $calculatessalary = getEmployeeCalculatedSalary($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth, 'pendingforbook', "");
+    // Salaries on hold are listed, but cannot be selected for Create Book
+    $holdMap = getSalaryHoldMap($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth);
     $calsallist=array();
     if(count($calculatessalary)>0){
         foreach ($calculatessalary as $calsalkey) {
@@ -1918,7 +1926,8 @@ if($action == "fetchEmployeeArrearList"){
             $attdata = fetchEmployeeCalculatedAttendance($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth, "EmployeeID", $calsalkey['EmployeeID']);
             $presentDays = $attdata[0]['TotalPayableDays'] ?? 0;
 
-            $calsallist[]=array('EmployeeID'=>$EmployeeID, 'EmployeeName'=>$EmployeeName, 'SalaryID'=>$calsalkey['SalaryID'], 'SalaryYear'=>$calsalkey['SalaryYear'], 'SalaryMonth'=>$calsalkey['SalaryMonth'], 'payableDays'=>$presentDays, 'GrossSalary'=>$calsalkey['GrossSalary'], 'BasicSalary'=>$calsalkey['BasicSalary'], 'HRA'=>$calsalkey['HRA'], 'Conveyance'=>$calsalkey['Conveyance'], 'Allowances'=>$calsalkey['Allowances'], 'NetSalary'=>$calsalkey['NetSalary'], 'ReferenceNo'=>$calsalkey['requestno']);
+            $holdRow = $holdMap[intval($calsalkey['EmployeeID'])] ?? null;
+            $calsallist[]=array('EmployeeID'=>$EmployeeID, 'EmployeeName'=>$EmployeeName, 'SalaryID'=>$calsalkey['SalaryID'], 'SalaryYear'=>$calsalkey['SalaryYear'], 'SalaryMonth'=>$calsalkey['SalaryMonth'], 'payableDays'=>$presentDays, 'GrossSalary'=>$calsalkey['GrossSalary'], 'BasicSalary'=>$calsalkey['BasicSalary'], 'HRA'=>$calsalkey['HRA'], 'Conveyance'=>$calsalkey['Conveyance'], 'Allowances'=>$calsalkey['Allowances'], 'NetSalary'=>$calsalkey['NetSalary'], 'ReferenceNo'=>$calsalkey['requestno'], 'OnHold'=>$holdRow ? 1 : 0, 'HoldReason'=>$holdRow['HoldReason'] ?? '');
         }
     }
     echo json_encode($calsallist);
@@ -2301,6 +2310,12 @@ if($action == "fetchEmployeeArrearList"){
     $rrmsg=array();
     if(count($empSalaryData)>0){
         foreach ($empSalaryData as $sstkey) {
+            // Salary on hold is never sent for payment
+            $heldNow = getSalaryHoldMap($hrmconn, $companyid, $subcompanyid, $projectid, $sstkey['salaryyear'], $sstkey['salarymonth'], $sstkey['employeeid']);
+            if (count($heldNow) > 0) {
+                $rrmsg[] = array('status'=>'hold', 'message'=>'<br/>Salary of employee '.intval($sstkey['employeeid']).' is on hold, not sent for payment.');
+                continue;
+            }
             $emplist = fetchEmployeeData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $sstkey['employeeid']);
             $empname="";
             $paytoid="";
@@ -2749,6 +2764,13 @@ if($action == "fetchEmployeeArrearList"){
             $status = "Absent (No attendance in month)";
             $statusClass = "danger";
         }
+        // Admin marked this Leave / Week Off / Holiday day as Absent
+        $changedFrom = $day['changed_from'] ?? '';
+        if ($changedFrom !== '' && isset($statusMap[$changedFrom])) {
+            $status .= " (was " . $statusMap[$changedFrom][0] . ")";
+        }
+        // Leave / Week Off / Holiday that is still paid: admin can mark it Absent
+        $canMarkAbsent = in_array($day['code'], ["leave", "weekoff", "holiday"], true) && !$day['sandwich'] && empty($day['no_attendance']);
 
         $isLate = false;
         $lateByStr = '';
@@ -2772,6 +2794,8 @@ if($action == "fetchEmployeeArrearList"){
             "code" => $day['code'],
             "status" => $status,
             "statusclass" => $statusClass,
+            "changed_from" => $changedFrom,
+            "can_mark_absent" => $canMarkAbsent,
             "intime" => $day['in'],
             "in_time" => $day['in'],
             "outtime" => $day['out'],
@@ -3111,34 +3135,208 @@ if($action == "fetchEmployeeArrearList"){
     }
 
     // Saved attendance of this month (if any) gets the new day counts, late deduction choice kept
-    $savedStatus = "failed";
-    try {
-        $savedStatus = refreshSavedAttendanceForEmployee($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month);
-    } catch (Throwable $e) {
-        $savedStatus = "failed";
-    }
-
-    if ($savedStatus === "failed") {
-        $msg .= " Saved attendance could not be updated, click Save Attendance again.";
-    } else {
-        $yInt = intval($year);
-        $mInt = intval($month);
-        $salStmt = $hrmconn->prepare("SELECT 1 FROM hrm_EmployeeCalculatedSalary
-                                      WHERE EmployeeID=? AND CompanyID=? AND SubCompanyID=? AND ProjectID=?
-                                        AND (SalaryYear=? OR SalaryYear=?) AND (SalaryMonth=? OR SalaryMonth=?) LIMIT 1");
-        if ($salStmt) {
-            $salStmt->bind_param("iiiissss", $employeeid, $companyid, $subcompanyid, $projectid, $year, $yInt, $month, $mInt);
-            $salStmt->execute();
-            if ($salStmt->get_result()->fetch_assoc()) {
-                $msg .= " Salary is already saved for this month, click Save Salary again to update the amount.";
-            }
-            $salStmt->close();
-        }
-    }
+    $msg .= savedAttendanceRefreshNote($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month);
 
     echo json_encode([
         "status" => "success",
         "message" => $msg
+    ]);
+    exit;
+} else if ($action == "changeDayStatus") {
+    // Admin marks one Leave / Week Off / Holiday day of an employee as Absent (mode=absent),
+    // or takes that back (mode=undo), from the Salary Calculation Daily Breakdown popup.
+    // The leave stays Approved in hrm_EmployeeLeaves; only salary counting changes.
+    $adm = payrollAdminFromSession($authconn);
+    if (!$adm["ok"]) {
+        echo json_encode(["status" => "error", "message" => $adm["message"] === "Only admin can do this." ? "Only admin can change the day status." : $adm["message"]]);
+        exit;
+    }
+    $loginname = $adm["loginname"];
+
+    $companyid = intval($_POST['companyid'] ?? 0);
+    $subcompanyid = intval($_POST['subcompanyid'] ?? 0);
+    $projectid = intval($_POST['projectid'] ?? 0);
+    $employeeid = intval($_POST['employeeid'] ?? 0);
+    $daydate = trim($_POST['daydate'] ?? '');
+    $mode = trim($_POST['mode'] ?? '');
+    $remark = mb_substr(trim($_POST['remark'] ?? ''), 0, 255);
+
+    $dt = DateTime::createFromFormat('Y-m-d', $daydate);
+    if (!$companyid || !$projectid || !$employeeid || !$dt || $dt->format('Y-m-d') !== $daydate || !in_array($mode, ["absent", "undo"], true)) {
+        echo json_encode(["status" => "error", "message" => "Missing details."]);
+        exit;
+    }
+    $year = $dt->format('Y');
+    $month = $dt->format('m');
+    $mFirst = $dt->format('Y-m-01');
+    $mLast = $dt->format('Y-m-t');
+
+    $empChk = $hrmconn->prepare("SELECT EmployeeID, InTime, DateOfJoining, DateOfResignation FROM hrm_EmployeesMaster WHERE EmployeeID=? AND companyid=? AND projectid=? LIMIT 1");
+    $empChk->bind_param("iii", $employeeid, $companyid, $projectid);
+    $empChk->execute();
+    $empRow = $empChk->get_result()->fetch_assoc();
+    $empChk->close();
+    if (!$empRow) {
+        echo json_encode(["status" => "error", "message" => "Employee not found in this project."]);
+        exit;
+    }
+
+    $payReqNo = isSalaryPaymentRequested($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month);
+    if ($payReqNo !== "") {
+        echo json_encode(["status" => "error", "message" => "Salary payment request (" . $payReqNo . ") is already made for this month. Day status cannot be changed."]);
+        exit;
+    }
+
+    if (!ensureDayStatusChangeTable($hrmconn)) {
+        echo json_encode(["status" => "error", "message" => "Could not save: table hrm_EmployeeDayStatusChange is missing. Run payroll/sql/002_day_status_change.sql."]);
+        exit;
+    }
+
+    $now = date('Y-m-d H:i:s');
+    $labels = ["leave" => "Leave", "weekoff" => "Week Off", "holiday" => "Holiday"];
+
+    if ($mode === "absent") {
+        // Status of the day right now, by the same rule as the salary
+        $monthAtt = buildEmployeeMonthAttendance($hrmconn, $companyid, $subcompanyid, $projectid, $empRow, $mFirst, $mLast);
+        $day = $monthAtt['days'][$daydate] ?? null;
+        if (!$day || $day['code'] === "notjoined" || $day['code'] === "left") {
+            echo json_encode(["status" => "error", "message" => "This day is outside the employee's service period, it is not counted."]);
+            exit;
+        }
+        if (!isset($labels[$day['code']]) || $day['sandwich'] || !empty($day['no_attendance'])) {
+            echo json_encode(["status" => "error", "message" => "Only a Leave, Week Off or Holiday day can be marked Absent. This day is already counted as worked or absent."]);
+            exit;
+        }
+        $oldStatus = $day['code'];
+        $ins = $hrmconn->prepare("INSERT INTO hrm_EmployeeDayStatusChange
+                (CompanyID, SubCompanyID, ProjectID, EmployeeID, ChangeDate, OldStatus, NewStatus, Remark, created_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'absent', ?, ?, ?)");
+        $remarkVal = $remark !== '' ? $remark : null;
+        $ins->bind_param("iiiisssss", $companyid, $subcompanyid, $projectid, $employeeid, $daydate, $oldStatus, $remarkVal, $loginname, $now);
+        if (!$ins->execute()) {
+            echo json_encode(["status" => "error", "message" => "Could not save. " . $ins->error]);
+            exit;
+        }
+        $ins->close();
+        $msg = $labels[$oldStatus] . " on " . $dt->format('d-M-Y') . " is now Absent.";
+    } else {
+        $undoNote = "Undo";
+        $upd = $hrmconn->prepare("UPDATE hrm_EmployeeDayStatusChange SET tedit=?, undo_by=?, undo_at=?
+                                  WHERE (tedit IS NULL OR tedit='') AND EmployeeID=? AND ProjectID=? AND ChangeDate=?");
+        $upd->bind_param("sssiis", $undoNote, $loginname, $now, $employeeid, $projectid, $daydate);
+        if (!$upd->execute()) {
+            echo json_encode(["status" => "error", "message" => "Could not save. " . $upd->error]);
+            exit;
+        }
+        $undone = $upd->affected_rows;
+        $upd->close();
+        if ($undone < 1) {
+            echo json_encode(["status" => "error", "message" => "This day was not marked Absent."]);
+            exit;
+        }
+        $msg = "Undo done. " . $dt->format('d-M-Y') . " is counted as before.";
+    }
+
+    // Saved attendance of this month (if any) gets the new day counts, late deduction choice kept
+    $msg .= savedAttendanceRefreshNote($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month);
+
+    echo json_encode([
+        "status" => "success",
+        "message" => $msg
+    ]);
+    exit;
+} else if ($action == "holdSalary") {
+    // Admin holds one employee's salary of a month (mode=hold) or releases it (mode=release).
+    // A held salary is still calculated / saved, but Create Book does not send it for payment.
+    $adm = payrollAdminFromSession($authconn);
+    if (!$adm["ok"]) {
+        echo json_encode(["status" => "error", "message" => $adm["message"] === "Only admin can do this." ? "Only admin can hold or release salary." : $adm["message"]]);
+        exit;
+    }
+    $loginname = $adm["loginname"];
+
+    $companyid = intval($_POST['companyid'] ?? 0);
+    $subcompanyid = intval($_POST['subcompanyid'] ?? 0);
+    $projectid = intval($_POST['projectid'] ?? 0);
+    $employeeid = intval($_POST['employeeid'] ?? 0);
+    $year = intval($_POST['salaryyear'] ?? 0);
+    $month = intval($_POST['salarymonth'] ?? 0);
+    $mode = trim($_POST['mode'] ?? '');
+    $remark = mb_substr(trim($_POST['remark'] ?? ''), 0, 255);
+
+    if (!$companyid || !$projectid || !$employeeid || $year < 2000 || $month < 1 || $month > 12 || !in_array($mode, ["hold", "release"], true)) {
+        echo json_encode(["status" => "error", "message" => "Missing details."]);
+        exit;
+    }
+    $monthName = date("M Y", mktime(0, 0, 0, $month, 1, $year));
+
+    $empChk = $hrmconn->prepare("SELECT EmployeeID FROM hrm_EmployeesMaster WHERE EmployeeID=? AND companyid=? AND projectid=? LIMIT 1");
+    $empChk->bind_param("iii", $employeeid, $companyid, $projectid);
+    $empChk->execute();
+    $empOk = $empChk->get_result()->fetch_assoc();
+    $empChk->close();
+    if (!$empOk) {
+        echo json_encode(["status" => "error", "message" => "Employee not found in this project."]);
+        exit;
+    }
+
+    if (!ensureSalaryHoldTable($hrmconn)) {
+        echo json_encode(["status" => "error", "message" => "Could not save: table hrm_EmployeeSalaryHold is missing. Run payroll/sql/003_salary_hold.sql."]);
+        exit;
+    }
+
+    $payReqNo = isSalaryPaymentRequested($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month);
+    $current = getSalaryHoldMap($hrmconn, $companyid, $subcompanyid, $projectid, $year, $month, $employeeid);
+    $now = date('Y-m-d H:i:s');
+
+    if ($mode === "hold") {
+        if ($payReqNo !== "") {
+            echo json_encode(["status" => "error", "message" => "Salary of " . $monthName . " is already sent for payment (Request No. " . $payReqNo . "), it cannot be held now."]);
+            exit;
+        }
+        if (count($current) > 0) {
+            echo json_encode(["status" => "error", "message" => "Salary of " . $monthName . " is already on hold."]);
+            exit;
+        }
+        if ($remark === '') {
+            echo json_encode(["status" => "error", "message" => "Enter the reason for holding the salary."]);
+            exit;
+        }
+        $ins = $hrmconn->prepare("INSERT INTO hrm_EmployeeSalaryHold
+                (CompanyID, SubCompanyID, ProjectID, EmployeeID, SalaryYear, SalaryMonth, HoldReason, held_by, held_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        $ins->bind_param("iiiiiisss", $companyid, $subcompanyid, $projectid, $employeeid, $year, $month, $remark, $loginname, $now);
+        if (!$ins->execute()) {
+            echo json_encode(["status" => "error", "message" => "Could not save. " . $ins->error]);
+            exit;
+        }
+        $ins->close();
+        $msg = "Salary of " . $monthName . " is on hold. It will not be sent for payment until you release it.";
+    } else {
+        if (count($current) === 0) {
+            echo json_encode(["status" => "error", "message" => "Salary of " . $monthName . " is not on hold."]);
+            exit;
+        }
+        $released = "Released";
+        $remarkVal = $remark !== '' ? $remark : null;
+        $upd = $hrmconn->prepare("UPDATE hrm_EmployeeSalaryHold SET tedit=?, ReleaseRemark=?, released_by=?, released_at=?
+                                  WHERE (tedit IS NULL OR tedit='') AND CompanyID=? AND SubCompanyID=? AND ProjectID=?
+                                    AND EmployeeID=? AND SalaryYear=? AND SalaryMonth=?");
+        $upd->bind_param("ssssiiiiii", $released, $remarkVal, $loginname, $now, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month);
+        if (!$upd->execute()) {
+            echo json_encode(["status" => "error", "message" => "Could not save. " . $upd->error]);
+            exit;
+        }
+        $upd->close();
+        $msg = "Salary of " . $monthName . " is released. It can now be sent for payment from Salary Approval.";
+    }
+
+    $newHold = getSalaryHoldMap($hrmconn, $companyid, $subcompanyid, $projectid, $year, $month, $employeeid);
+    echo json_encode([
+        "status" => "success",
+        "message" => $msg,
+        "on_hold" => count($newHold) > 0,
+        "hold_html" => salaryHoldCellHtml($newHold[$employeeid] ?? null, true, $payReqNo !== "")
     ]);
     exit;
 } else if ($action == "getEpfEsicApplicableEmployeeList") {

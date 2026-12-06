@@ -969,7 +969,7 @@ if (isset($_GET['vw']) == 1) {
                 <div class="card border-0 shadow-sm">
                     <div class="card-header bg-white py-3">
                         <h6 class="mb-0 text-dark fw-bold"><i class="ti ti-list-check me-2"></i>Daily Breakdown for <span id="modalMonthYear" class="text-primary">-</span></h6>
-                        <small id="attTimeEditHint" class="text-muted d-none">Click <i class="ti ti-pencil"></i> to change In / Out time. Clear both times to make the day Absent.</small>
+                        <small id="attTimeEditHint" class="text-muted d-none">Click <i class="ti ti-pencil"></i> to change In / Out time. Clear both times to make the day Absent. Click <i class="ti ti-user-x"></i> on a Leave / Week Off / Holiday to count it as Absent, <i class="ti ti-arrow-back-up"></i> to undo.</small>
                         <small id="attTimeEditLockedMsg" class="text-danger fw-semibold d-none"></small>
                     </div>
                     <div class="card-body p-0">
@@ -982,7 +982,7 @@ if (isset($_GET['vw']) == 1) {
                                         <th class="text-center" style="width: 120px;">Status</th>
                                         <th class="text-center" style="width: 120px;">In Time</th>
                                         <th class="text-center" style="width: 120px;">Out Time</th>
-                                        <th class="text-center" style="width: 90px;">Edit</th>
+                                        <th class="text-center" style="width: 110px;">Edit</th>
                                     </tr>
                                 </thead>
                                 <tbody>

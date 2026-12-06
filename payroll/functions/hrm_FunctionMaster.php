@@ -4607,6 +4607,59 @@ function getEmployeeCountedPunchDates($conn, $employeeid, $projectid, $firstDay,
     return $dates;
 }
 
+// Table of days that admin changed from Leave / Week Off / Holiday to Absent (live file: payroll/sql/002_day_status_change.sql)
+function ensureDayStatusChangeTable($conn)
+{
+    static $done = false;
+    if ($done) {
+        return true;
+    }
+    $ok = $conn->query("CREATE TABLE IF NOT EXISTS hrm_EmployeeDayStatusChange (
+            ChangeID      INT(11)      NOT NULL AUTO_INCREMENT,
+            CompanyID     INT(11)      NOT NULL,
+            SubCompanyID  INT(11)      NOT NULL,
+            ProjectID     INT(11)      NOT NULL,
+            EmployeeID    INT(11)      NOT NULL,
+            ChangeDate    DATE         NOT NULL,
+            OldStatus     VARCHAR(20)  NOT NULL COMMENT 'leave / weekoff / holiday - what the day was',
+            NewStatus     VARCHAR(20)  NOT NULL DEFAULT 'absent',
+            Remark        VARCHAR(255) DEFAULT NULL,
+            created_by    VARCHAR(155) DEFAULT NULL,
+            created_at    DATETIME     DEFAULT NULL,
+            tedit         VARCHAR(155) DEFAULT NULL COMMENT 'filled on Undo; only rows with tedit NULL / empty count',
+            undo_by       VARCHAR(155) DEFAULT NULL,
+            undo_at       DATETIME     DEFAULT NULL,
+            PRIMARY KEY (ChangeID),
+            KEY idx_daystatus_emp_date (EmployeeID, ProjectID, ChangeDate)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci");
+    $done = (bool)$ok;
+    return $done;
+}
+
+// Days of one employee that admin marked Absent (date => old status). Empty if the table is not there yet.
+function getEmployeeDayStatusChanges($conn, $employeeid, $projectid, $firstDay, $lastDay)
+{
+    $changes = [];
+    try {
+        $stmt = $conn->prepare("SELECT ChangeDate, OldStatus FROM hrm_EmployeeDayStatusChange
+                                WHERE (tedit IS NULL OR tedit='') AND NewStatus='absent'
+                                  AND EmployeeID=? AND ProjectID=? AND ChangeDate BETWEEN ? AND ?");
+    } catch (Throwable $e) {
+        $stmt = false;
+    }
+    if (!$stmt) {
+        return $changes;
+    }
+    $stmt->bind_param("iiss", $employeeid, $projectid, $firstDay, $lastDay);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    while ($r = $res->fetch_assoc()) {
+        $changes[$r['ChangeDate']] = $r['OldStatus'];
+    }
+    $stmt->close();
+    return $changes;
+}
+
 // Holidays of the project (same list for every employee)
 function getPayrollHolidayDates($conn, $companyid, $subcompanyid, $projectid)
 {
@@ -4629,6 +4682,8 @@ function getPayrollHolidayDates($conn, $companyid, $subcompanyid, $projectid)
 // Order: leave > missing mark-out (absent) > worked hours (present / half / absent)
 //        > holiday > week off > absent, then the sandwich rule.
 // No present / half / leave day in the month: holidays and week offs are not paid (absent).
+// A day admin marked Absent in the popup (hrm_EmployeeDayStatusChange) is not leave / holiday /
+// week off for this employee: it is checked like a normal working day ("changed_from" keeps what it was).
 // Days outside the service period are "notjoined" / "left": not counted, not paid,
 // and never part of a sandwich.
 // $emp needs EmployeeID, InTime, DateOfJoining, DateOfResignation
@@ -4726,6 +4781,10 @@ function buildEmployeeMonthAttendance($conn, $companyid, $subcompanyid, $project
     }
     $stmt->close();
 
+    // ---------- DAYS ADMIN MARKED ABSENT (was Leave / Week Off / Holiday) ----------
+    // Such a day is a normal working day for this employee: no punch = Absent
+    $markedAbsent = getEmployeeDayStatusChanges($conn, $EmployeeID, $projectid, $firstDay, $lastDay);
+
     // ---------- MAIN LOOP ----------
     $counts = ["present" => 0, "half" => 0, "absent" => 0, "leave" => 0, "holiday" => 0, "weekoff" => 0, "sandwich" => 0, "extra_hours" => 0];
     $days = [];
@@ -4736,10 +4795,20 @@ function buildEmployeeMonthAttendance($conn, $companyid, $subcompanyid, $project
         $dow = date("N", $d);
         $isHoliday = in_array($date, $holidays);
         $isWeekoff = in_array($dow, $weekOffDays);
+        $isLeave = isset($leaveDates[$date]);
+        // what the day was before admin marked it Absent ("" = not marked, or nothing left to change)
+        $changedFrom = "";
+        if (isset($markedAbsent[$date])) {
+            $changedFrom = $isLeave ? "leave" : ($isHoliday ? "holiday" : ($isWeekoff ? "weekoff" : ""));
+            $isLeave = false;
+            $isHoliday = false;
+            $isWeekoff = false;
+        }
         $day = [
             "code" => "absent",
             "sandwich" => false,
             "no_attendance" => false,
+            "changed_from" => $changedFrom,
             "hours" => $attendance[$date] ?? 0,
             "in" => $attTimes[$date]['in'] ?? '-',
             "out" => $attTimes[$date]['out'] ?? '-',
@@ -4760,7 +4829,7 @@ function buildEmployeeMonthAttendance($conn, $companyid, $subcompanyid, $project
 
         $workedHours = $attendance[$date] ?? 0;
 
-        if (isset($leaveDates[$date])) {
+        if ($isLeave) {
             $counts["leave"]++;
             $day["code"] = "leave";
         } else if (isset($hasMissingMarkout[$date])) {
@@ -5163,6 +5232,94 @@ function isSalaryPaymentRequested($conn, $companyid, $subcompanyid, $projectid, 
     return $row ? (string)$row['requestno'] : "";
 }
 
+// ===================================================================
+// SALARY HOLD: admin holds one employee's salary of a month; Create Book (payment) skips it until released.
+// Table hrm_EmployeeSalaryHold (live file: payroll/sql/003_salary_hold.sql). Active hold = tedit NULL / empty.
+// ===================================================================
+function ensureSalaryHoldTable($conn)
+{
+    static $done = false;
+    if ($done) {
+        return true;
+    }
+    $ok = $conn->query("CREATE TABLE IF NOT EXISTS hrm_EmployeeSalaryHold (
+            HoldID         INT(11)      NOT NULL AUTO_INCREMENT,
+            CompanyID      INT(11)      NOT NULL,
+            SubCompanyID   INT(11)      NOT NULL,
+            ProjectID      INT(11)      NOT NULL,
+            EmployeeID     INT(11)      NOT NULL,
+            SalaryYear     INT(11)      NOT NULL,
+            SalaryMonth    INT(11)      NOT NULL,
+            HoldReason     VARCHAR(255) DEFAULT NULL,
+            held_by        VARCHAR(155) DEFAULT NULL,
+            held_at        DATETIME     DEFAULT NULL,
+            tedit          VARCHAR(155) DEFAULT NULL COMMENT 'filled on Release; only rows with tedit NULL / empty are on hold',
+            ReleaseRemark  VARCHAR(255) DEFAULT NULL,
+            released_by    VARCHAR(155) DEFAULT NULL,
+            released_at    DATETIME     DEFAULT NULL,
+            PRIMARY KEY (HoldID),
+            KEY idx_salaryhold_month (ProjectID, SalaryYear, SalaryMonth, EmployeeID)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci");
+    $done = (bool)$ok;
+    return $done;
+}
+
+// Salaries on hold for the month: EmployeeID => hold row. Empty if the table is not there yet.
+// $employeeid: only that employee
+function getSalaryHoldMap($conn, $companyid, $subcompanyid, $projectid, $year, $month, $employeeid = null)
+{
+    $map = [];
+    $yInt = intval($year);
+    $mInt = intval($month);
+    $cInt = intval($companyid);
+    $sInt = intval($subcompanyid);
+    $pInt = intval($projectid);
+    $sql = "SELECT HoldID, EmployeeID, HoldReason, held_by, held_at FROM hrm_EmployeeSalaryHold
+            WHERE (tedit IS NULL OR tedit='') AND CompanyID=? AND SubCompanyID=? AND ProjectID=? AND SalaryYear=? AND SalaryMonth=?";
+    if ($employeeid !== null) {
+        $sql .= " AND EmployeeID=?";
+    }
+    try {
+        $stmt = $conn->prepare($sql);
+    } catch (Throwable $e) {
+        $stmt = false;
+    }
+    if (!$stmt) {
+        return $map;
+    }
+    if ($employeeid !== null) {
+        $eInt = intval($employeeid);
+        $stmt->bind_param("iiiiii", $cInt, $sInt, $pInt, $yInt, $mInt, $eInt);
+    } else {
+        $stmt->bind_param("iiiii", $cInt, $sInt, $pInt, $yInt, $mInt);
+    }
+    $stmt->execute();
+    $res = $stmt->get_result();
+    while ($r = $res->fetch_assoc()) {
+        $map[intval($r['EmployeeID'])] = $r;
+    }
+    $stmt->close();
+    return $map;
+}
+
+// Hold badge / buttons shown next to the employee name in Salary Calculation.
+// $hold: row from getSalaryHoldMap or null; $canEdit: admin; $sentForPayment: salary already has a payment request
+function salaryHoldCellHtml($hold, $canEdit, $sentForPayment)
+{
+    $html = '<span class="sal-hold-wrap">';
+    if ($hold) {
+        $title = "Salary on hold" . (!empty($hold['HoldReason']) ? ": " . $hold['HoldReason'] : "") .
+            " (by " . ($hold['held_by'] ?? '') . (!empty($hold['held_at']) ? ", " . date('d-M-Y H:i', strtotime($hold['held_at'])) : "") . ")";
+        $html .= ' <span class="badge bg-warning text-dark" title="' . htmlspecialchars($title, ENT_QUOTES) . '"><i class="ti ti-player-pause me-1"></i>on hold</span>';
+        if ($canEdit) {
+            $html .= ' <button type="button" class="btn btn-sm btn-outline-success py-0 px-1 sal-hold-btn" data-mode="release" title="Release the salary (it can then be sent for payment)"><i class="ti ti-player-play"></i> Release</button>';
+        }
+    } else if ($canEdit && !$sentForPayment) {
+        $html .= ' <button type="button" class="btn btn-sm btn-outline-warning py-0 px-1 sal-hold-btn" data-mode="hold" title="Hold this salary: it will not be sent for payment until released"><i class="ti ti-player-pause"></i> Hold</button>';
+    }
+    return $html . '</span>';
+}
+
 // Logged-in user from the session, with the role taken from the login table (not from the browser).
 // Returns ["ok" => true/false, "loginname" => ..., "message" => ...]; ok only for admin (login role 0-2).
 function payrollAdminFromSession($authconn)
@@ -5191,6 +5348,38 @@ function payrollAdminFromSession($authconn)
         return ["ok" => false, "loginname" => $loginname, "message" => "Only admin can do this."];
     }
     return ["ok" => true, "loginname" => $loginname, "message" => ""];
+}
+
+// After a day change from the Salary Calculation popup (time edit / day status): refresh this employee's
+// saved attendance and return the note to add to the message ("" when nothing more to do).
+function savedAttendanceRefreshNote($conn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month)
+{
+    $savedStatus = "failed";
+    try {
+        $savedStatus = refreshSavedAttendanceForEmployee($conn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month);
+    } catch (Throwable $e) {
+        $savedStatus = "failed";
+    }
+    if ($savedStatus === "failed") {
+        return " Saved attendance could not be updated, click Save Attendance again.";
+    }
+    $yInt = intval($year);
+    $mInt = intval($month);
+    $yStr = (string)$year;
+    $mStr = (string)$month;
+    $salStmt = $conn->prepare("SELECT 1 FROM hrm_EmployeeCalculatedSalary
+                               WHERE EmployeeID=? AND CompanyID=? AND SubCompanyID=? AND ProjectID=?
+                                 AND (SalaryYear=? OR SalaryYear=?) AND (SalaryMonth=? OR SalaryMonth=?) LIMIT 1");
+    $note = "";
+    if ($salStmt) {
+        $salStmt->bind_param("iiiissss", $employeeid, $companyid, $subcompanyid, $projectid, $yStr, $yInt, $mStr, $mInt);
+        $salStmt->execute();
+        if ($salStmt->get_result()->fetch_assoc()) {
+            $note = " Salary is already saved for this month, click Save Salary again to update the amount.";
+        }
+        $salStmt->close();
+    }
+    return $note;
 }
 
 // After an attendance time change from Salary Calculation: put fresh day counts into this

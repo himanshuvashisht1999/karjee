@@ -1,0 +1,93 @@
+/* Report > Polyhouse Data - on top of css/karjee_pages.css */
+.pd-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.pd-tiles .proc-tile { padding: 7px 10px; gap: 6px; }
+.pd-tiles .proc-tile .lbl { font-size: 12.5px; line-height: 1.2; }
+.pd-tiles .proc-tile .val { font-size: 18px; white-space: nowrap; }
+.pd-tiles .proc-tile .tile-ic { width: 26px; height: 26px; font-size: 12px; }
+.pd-tiles .proc-tile.pd-t-orders { --t: #00574b; --t2: #00796b; }
+.pd-tiles .proc-tile.pd-t-trays { --t: #4a148c; --t2: #6a1b9a; }
+.pd-tiles .proc-tile.pd-t-total { --t: #0d3c78; --t2: #1565c0; }
+.pd-tiles .proc-tile.pd-t-disp { --t: #1b5e20; --t2: #2e7d32; }
+.pd-tiles .proc-tile.pd-t-pend { --t: #9a4a00; --t2: #c76a00; }
+.pd-tsub { font-size: 11px; font-weight: 600; opacity: .9; margin-top: 1px; }
+@media (max-width: 1100px) { .pd-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+.pd-table td, .pd-table th { white-space: nowrap; }
+.pd-table td.num, .pd-table th.num { text-align: right; }
+.pd-table .pd-sr { width: 48px; color: #374151; }
+.pd-table tbody tr.pd-row { cursor: pointer; }
+.pd-table tbody tr.pd-row:hover td { background: #f1f8f1; }
+.pd-table tbody tr.pd-row.open td { background: #e8f5e9; font-weight: 600; }
+.pd-table td.zero { color: #9ca3af; font-weight: 400; }
+.pd-table td.pd-disp { color: #1b5e20; font-weight: 700; }
+.pd-table td.pd-pend { color: #9a4a00; font-weight: 800; background: #fff8ee; }
+.pd-table td.pd-pend.zero { background: transparent; }
+.pd-table tbody tr.pd-row.open td.pd-pend { background: #fdebd0; }
+.pd-caret { display: inline-block; width: 14px; color: #1b5e20; transition: transform .15s ease; }
+tr.pd-row.open .pd-caret { transform: rotate(90deg); }
+.pd-small { color: #4b5563; font-size: 12px; }
+.pd-late { color: #c62828; font-weight: 700; }
+.pd-crop { font-weight: 700; color: #1b5e20; }
+.pd-tag { display: inline-block; font-size: 10.5px; font-weight: 700; border-radius: 999px; padding: 0 7px; margin-left: 5px; }
+.pd-tag.g { color: #6a1b9a; background: #f3e5f5; border: 1px solid #ce93d8; }
+.pd-type { display: inline-block; font-size: 10.5px; font-weight: 700; border-radius: 4px; padding: 0 5px; margin-left: 6px; color: #374151; background: #eef2ee; border: 1px solid #d1ddd2; }
+.pd-ost { display: inline-block; font-size: 10.5px; font-weight: 700; border-radius: 999px; padding: 0 7px; margin-left: 5px; color: #b71c1c; background: #fdecea; border: 1px solid #f5b5ae; }
+
+/* Dispatched % bar */
+.pd-bar { display: inline-flex; align-items: center; gap: 6px; }
+.pd-bar .track { width: 90px; height: 8px; background: #e5e7eb; border-radius: 99px; overflow: hidden; }
+.pd-bar .fill { display: block; height: 100%; background: #2e7d32; border-radius: 99px; }
+.pd-bar.part .fill { background: #ef8f00; }
+.pd-bar .pct { font-size: 12px; font-weight: 700; color: #1f2937; min-width: 34px; text-align: right; }
+
+/* "Counted as" chips */
+.pd-st { display: inline-block; font-size: 11.5px; font-weight: 700; border-radius: 999px; padding: 1px 9px; border: 1px solid; }
+.pd-st.done { color: #1b5e20; background: #e8f5e9; border-color: #a5d6a7; }
+.pd-st.part { color: #9a4a00; background: #fff4e0; border-color: #ffcc80; }
+.pd-st.off { color: #6b7280; background: #f3f4f6; border-color: #d1d5db; }
+
+/* Detail under a production order */
+.pd-table tbody tr.pd-detail > td { background: #f6fbf6; padding: 6px 12px 12px 40px !important; cursor: default; }
+.pd-sub { width: auto; min-width: 50%; border-collapse: collapse; background: #fff; border: 1px solid #cfe5cf; border-radius: 6px; font-size: 13px; color: #111827; }
+.pd-sub th { background: #eaf5ea; color: #14532d; font-weight: 700; padding: 5px 12px; border-bottom: 1px solid #cfe5cf; white-space: nowrap; }
+.pd-sub td { padding: 5px 12px; border-bottom: 1px solid #eef2ee; white-space: nowrap; }
+.pd-sub .num { text-align: right; }
+.pd-sub td.zero { color: #9ca3af; font-weight: 400; }
+.pd-sub tr.pd-osum td { background: #f4f9f4; font-weight: 700; }
+.pd-sub tr.pd-off td { color: #9ca3af; }
+.pd-sub tr.pd-off td .pd-st { opacity: .6; }
+
+.pd-table tfoot td { position: sticky; bottom: 0; background: #1b5e20 !important; color: #fff !important; font-weight: 700; white-space: nowrap; }
+.pd-table tfoot td.num { text-align: right; }
+.pd-note { padding: 8px 14px; font-size: 12.5px; color: #374151; border-top: 1px solid #e3ece4; }
+
+/* Tray status multi-select (tick boxes in a drop-down panel) */
+.pd-status-field { flex: 0 1 230px; min-width: 200px; }
+.pd-ms { position: relative; }
+.pd-ms-btn { text-align: left; cursor: pointer; background: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 26px !important; }
+.pd-ms-btn::after { content: "\25BE"; position: absolute; right: 10px; top: 50%; transform: translateY(-50%); color: #1b5e20; }
+.pd-ms-btn.some { border-color: #ef8f00 !important; font-weight: 600; }
+.pd-ms-panel { display: none; position: absolute; z-index: 1060; top: calc(100% + 4px); left: 0; width: 380px; max-width: 90vw;
+               background: #fff; border: 1px solid #a5d6a7; border-radius: 8px; box-shadow: 0 10px 28px rgba(0, 0, 0, .18); }
+.pd-ms.open .pd-ms-panel { display: block; }
+.pd-ms-tools { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid #e3ece4; background: #f4f9f4; border-radius: 8px 8px 0 0; }
+.pd-ms-list { max-height: 360px; overflow: auto; padding: 4px 0; }
+.pd-ms-list label { display: flex !important; align-items: center; gap: 8px; margin: 0; padding: 5px 12px; cursor: pointer; font-weight: 500 !important; font-size: 13px; }
+.pd-ms-list label:hover { background: #f1f8f1; }
+.pd-ms-list input { accent-color: #1b5e20; width: 15px; height: 15px; flex: 0 0 auto; }
+.pd-ms-list .nm { flex: 1 1 auto; color: #111827; }
+.pd-ms-list .ct { color: #4b5563; font-size: 11.5px; white-space: nowrap; }
+.pd-ms-list .dsp { font-size: 10.5px; font-weight: 700; color: #1b5e20; background: #e8f5e9; border: 1px solid #a5d6a7; border-radius: 999px; padding: 0 6px; margin-left: 4px; }
+
+/* Sown - germination failures = total plants */
+.pd-table td.pd-fail, .pd-sub td.pd-fail { color: #b71c1c; font-weight: 600; }
+.pd-table td.pd-fail.zero, .pd-sub td.pd-fail.zero { color: #9ca3af; font-weight: 400; }
+.pd-table td.pd-net { font-weight: 700; color: #0d3c78; }
+
+/* Keep the table narrow: long order numbers / plant names cut with "...", full text on hover;
+   number headers may wrap to two lines ("Germ. / failures") so the numbers set the width */
+.pd-table td.pd-so, .pd-table td.pd-plant { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.pd-table thead th.num { white-space: normal; min-width: 70px; line-height: 1.15; vertical-align: bottom; }
+.pd-table td.num, .pd-table th.num { padding-left: 6px !important; padding-right: 8px !important; }
+.pd-table .pd-sr { width: 40px; }
+.pd-bar .track { width: 46px; }

@@ -10446,7 +10446,11 @@ $(document).ready(function() {
         let soiId = $(this).data("soiid");
         let row = $(this).data("row") || getDispatchRowBySoiId(soiId);
         if (!row) return;
-        let invNo = $(this).data("invoiceno") || $(this).attr("data-invoiceno") || (row ? (row.dinvoiceno || row.soi_invoiceno || row.invoiceno || '') : '');
+        // Only a button that names an invoice (Edit Invoice) opens that invoice for editing.
+        // "Prepared Invoice" sends none: the server makes a new invoice when un-invoiced allocated plants
+        // remain, else opens the saved one. (Falling back to row.dinvoiceno opened the order's last,
+        // already dispatched invoice in Edit mode, e.g. KF/26-27/639 for KF-PS-00938.)
+        let invNo = $(this).data("invoiceno") || $(this).attr("data-invoiceno") || '';
         openPrepareDispatchInvoiceModal(row, soiId, invNo);
     });
 

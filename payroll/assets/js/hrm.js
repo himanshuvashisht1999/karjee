@@ -7196,12 +7196,13 @@ function showEmployeeDetails(row) {
                         // are not counted, so no edit there
                         let isOutsideService = (day.code === "notjoined" || day.code === "left");
                         let editCell = (canEditTime && day.code !== "leave" && !isOutsideService) ? attTimeEditButtonHtml() : "";
-                        // Leave / Week Off / Holiday -> Absent, or undo that (admin, until payment request)
-                        let dayLabels = { leave: "Leave", weekoff: "Week Off", holiday: "Holiday" };
-                        if (canEditTime && day.can_mark_absent) {
-                            editCell += ` <button type="button" class="btn btn-sm btn-outline-danger att-day-absent-btn" data-mode="absent" data-old="${dayLabels[day.code] || ""}" title="Count this ${dayLabels[day.code] || "day"} as Absent"><i class="ti ti-user-x"></i></button>`;
-                        } else if (canEditTime && day.changed_from) {
-                            editCell += ` <button type="button" class="btn btn-sm btn-outline-secondary att-day-absent-btn" data-mode="undo" data-old="${dayLabels[day.changed_from] || ""}" title="Undo: count as ${dayLabels[day.changed_from] || "before"} again"><i class="ti ti-arrow-back-up"></i></button>`;
+                        // Change the day's status (Present / Half Day / Absent / Leave / Week Off / Holiday),
+                        // or undo that (admin, until payment request)
+                        if (canEditTime && day.can_change_status) {
+                            editCell += ` <button type="button" class="btn btn-sm btn-outline-primary att-day-status-btn" data-current="${day.effective_code || ""}" data-changed="${day.is_changed ? 1 : 0}" title="Change status"><i class="ti ti-switch-horizontal"></i></button>`;
+                        }
+                        if (canEditTime && day.is_changed) {
+                            editCell += ` <button type="button" class="btn btn-sm btn-outline-secondary att-day-absent-btn" data-mode="undo" title="Undo: count by punches / leave / holiday again"><i class="ti ti-arrow-back-up"></i></button>`;
                         }
 
                         rowsHtml += `
@@ -7338,75 +7339,107 @@ $(document).on("click", "#modalAttTbl .att-time-save-btn", function () {
     });
 });
 
-// Leave / Week Off / Holiday -> Absent (mode "absent"), or undo it (mode "undo"), admin only
+// Statuses admin can set for a day (same list as payrollDayStatusOptions in PHP)
+const ATT_DAY_STATUS_OPTIONS = [
+    ["present", "Present"], ["half", "Half Day"], ["absent", "Absent"],
+    ["leave", "Leave"], ["weekoff", "Week Off"], ["holiday", "Holiday"]
+];
+
+// Change status of a day (mode "set") or undo the change (mode "undo"), admin only
+function attDaySendStatus($btn, $tr, mode, newStatus, remark) {
+    let row = window.attDetailCurrentRow || {};
+    let form_data = new FormData();
+    form_data.append("companyid", $("body").data("companyid"));
+    form_data.append("subcompanyid", $("body").data("subcompanyid"));
+    form_data.append("projectid", $("body").data("projectid"));
+    form_data.append("employeeid", row.EmployeeID);
+    form_data.append("daydate", $tr.attr("data-date"));
+    form_data.append("mode", mode);
+    form_data.append("newstatus", newStatus || "");
+    form_data.append("remark", remark || "");
+
+    $btn.prop("disabled", true);
+    $.ajax({
+        type: "POST",
+        url: $("body").data("routurl") + "modal/hrm_salarymodal.php?action=changeDayStatus",
+        data: form_data,
+        contentType: false,
+        processData: false,
+        cache: false,
+        dataType: "JSON",
+        success: function (res) {
+            if (res.status === "success") {
+                alertmessage("success", res.message);
+                attDetailReloadAfterChange(row);
+            } else {
+                $btn.prop("disabled", false);
+                alertmessage("error", res.message || "Could not save.");
+            }
+        },
+        error: function () {
+            $btn.prop("disabled", false);
+            alertmessage("error", "Could not save. Please try again.");
+        }
+    });
+}
+
+$(document).on("click", "#modalAttTbl .att-day-status-btn", function () {
+    let $btn = $(this);
+    let $tr = $btn.closest("tr");
+    let current = $btn.attr("data-current") || "";
+    let isChanged = $btn.attr("data-changed") === "1";
+    let dateText = $tr.find("td").first().text().trim();
+    let nowText = $tr.find("td").eq(2).text().trim();
+    let optHtml = '<option value="">-- Choose status --</option>' + ATT_DAY_STATUS_OPTIONS.map(function (o) {
+        // same status again is allowed only when it was not set by admin (e.g. worked holiday -> only Half Day)
+        let disabled = (o[0] === current && isChanged) ? " disabled" : "";
+        return `<option value="${o[0]}"${disabled}>${o[1]}${o[0] === current ? " (now)" : ""}</option>`;
+    }).join("");
+
+    Swal.fire({
+        // inside the popup, otherwise the popup keeps the focus and nothing can be typed
+        target: document.getElementById("attendanceDetailModal") || "body",
+        title: "Change status",
+        html: `<div class="text-start">
+                <div class="mb-2"><b>${dateText}</b> &middot; now: <b>${$("<div>").text(nowText).html()}</b></div>
+                <select id="attDayNewStatus" class="form-select mb-2">${optHtml}</select>
+                <input type="text" id="attDayStatusRemark" class="form-control" placeholder="Reason (optional)" maxlength="255">
+                <small class="text-muted d-block mt-2">Only salary counting changes. Punch times and leave records stay as they are. Leave chosen here is paid in salary but not taken from the leave balance.</small>
+               </div>`,
+        showCancelButton: true,
+        confirmButtonText: "Save",
+        focusConfirm: false,
+        preConfirm: function () {
+            let v = $("#attDayNewStatus").val();
+            if (!v) {
+                Swal.showValidationMessage("Choose the new status");
+                return false;
+            }
+            return { status: v, remark: ($("#attDayStatusRemark").val() || "").trim() };
+        }
+    }).then(function (result) {
+        if (result.isConfirmed && result.value) {
+            attDaySendStatus($btn, $tr, "set", result.value.status, result.value.remark);
+        }
+    });
+});
+
+// Undo a status change (button shown only on changed days)
 $(document).on("click", "#modalAttTbl .att-day-absent-btn", function () {
     let $btn = $(this);
     let $tr = $btn.closest("tr");
-    let mode = $btn.attr("data-mode");
-    let oldLabel = $btn.attr("data-old") || "day";
     let dateText = $tr.find("td").first().text().trim();
-    let row = window.attDetailCurrentRow || {};
-    // Show the box inside the popup, otherwise the popup keeps the focus and the reason cannot be typed
-    let swalTarget = document.getElementById("attendanceDetailModal") || "body";
-
-    let ask = (mode === "absent")
-        ? Swal.fire({
-            target: swalTarget,
-            title: "Mark Absent?",
-            html: `${oldLabel} on <b>${dateText}</b> will be counted as <b>Absent</b> (not paid).` +
-                (oldLabel === "Leave" ? "<br><small class='text-muted'>The leave stays approved, only salary counts it as Absent.</small>" : ""),
-            input: "text",
-            inputPlaceholder: "Reason (optional)",
-            icon: "warning",
-            showCancelButton: true,
-            confirmButtonText: "Mark Absent",
-            confirmButtonColor: "#dc3545"
-        })
-        : Swal.fire({
-            target: swalTarget,
-            title: "Undo?",
-            html: `<b>${dateText}</b> will be counted as ${oldLabel} again.`,
-            icon: "question",
-            showCancelButton: true,
-            confirmButtonText: "Undo"
-        });
-
-    ask.then(function (result) {
-        if (!result.isConfirmed) {
-            return;
+    Swal.fire({
+        target: document.getElementById("attendanceDetailModal") || "body",
+        title: "Undo?",
+        html: `<b>${dateText}</b> will be counted by punches / leave / holiday again.`,
+        icon: "question",
+        showCancelButton: true,
+        confirmButtonText: "Undo"
+    }).then(function (result) {
+        if (result.isConfirmed) {
+            attDaySendStatus($btn, $tr, "undo", "", "");
         }
-        let form_data = new FormData();
-        form_data.append("companyid", $("body").data("companyid"));
-        form_data.append("subcompanyid", $("body").data("subcompanyid"));
-        form_data.append("projectid", $("body").data("projectid"));
-        form_data.append("employeeid", row.EmployeeID);
-        form_data.append("daydate", $tr.attr("data-date"));
-        form_data.append("mode", mode);
-        form_data.append("remark", (mode === "absent" && typeof result.value === "string") ? result.value.trim() : "");
-
-        $btn.prop("disabled", true);
-        $.ajax({
-            type: "POST",
-            url: $("body").data("routurl") + "modal/hrm_salarymodal.php?action=changeDayStatus",
-            data: form_data,
-            contentType: false,
-            processData: false,
-            cache: false,
-            dataType: "JSON",
-            success: function (res) {
-                if (res.status === "success") {
-                    alertmessage("success", res.message);
-                    attDetailReloadAfterChange(row);
-                } else {
-                    $btn.prop("disabled", false);
-                    alertmessage("error", res.message || "Could not save.");
-                }
-            },
-            error: function () {
-                $btn.prop("disabled", false);
-                alertmessage("error", "Could not save. Please try again.");
-            }
-        });
     });
 });
 

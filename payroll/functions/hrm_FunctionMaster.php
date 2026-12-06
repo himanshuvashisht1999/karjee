@@ -4636,14 +4636,22 @@ function ensureDayStatusChangeTable($conn)
     return $done;
 }
 
-// Days of one employee that admin marked Absent (date => old status). Empty if the table is not there yet.
+// Statuses admin can set for a day from the Daily Breakdown popup
+function payrollDayStatusOptions()
+{
+    return ["present" => "Present", "half" => "Half Day", "absent" => "Absent", "leave" => "Leave", "weekoff" => "Week Off", "holiday" => "Holiday"];
+}
+
+// Days of one employee whose status admin changed (date => new status). Empty if the table is not there yet.
 function getEmployeeDayStatusChanges($conn, $employeeid, $projectid, $firstDay, $lastDay)
 {
     $changes = [];
+    $allowed = payrollDayStatusOptions();
     try {
-        $stmt = $conn->prepare("SELECT ChangeDate, OldStatus FROM hrm_EmployeeDayStatusChange
-                                WHERE (tedit IS NULL OR tedit='') AND NewStatus='absent'
-                                  AND EmployeeID=? AND ProjectID=? AND ChangeDate BETWEEN ? AND ?");
+        $stmt = $conn->prepare("SELECT ChangeDate, NewStatus FROM hrm_EmployeeDayStatusChange
+                                WHERE (tedit IS NULL OR tedit='')
+                                  AND EmployeeID=? AND ProjectID=? AND ChangeDate BETWEEN ? AND ?
+                                ORDER BY ChangeID");
     } catch (Throwable $e) {
         $stmt = false;
     }
@@ -4654,7 +4662,9 @@ function getEmployeeDayStatusChanges($conn, $employeeid, $projectid, $firstDay, 
     $stmt->execute();
     $res = $stmt->get_result();
     while ($r = $res->fetch_assoc()) {
-        $changes[$r['ChangeDate']] = $r['OldStatus'];
+        if (isset($allowed[$r['NewStatus']])) {
+            $changes[$r['ChangeDate']] = $r['NewStatus']; // latest change of the day wins
+        }
     }
     $stmt->close();
     return $changes;
@@ -4682,8 +4692,8 @@ function getPayrollHolidayDates($conn, $companyid, $subcompanyid, $projectid)
 // Order: leave > missing mark-out (absent) > worked hours (present / half / absent)
 //        > holiday > week off > absent, then the sandwich rule.
 // No present / half / leave day in the month: holidays and week offs are not paid (absent).
-// A day admin marked Absent in the popup (hrm_EmployeeDayStatusChange) is not leave / holiday /
-// week off for this employee: it is checked like a normal working day ("changed_from" keeps what it was).
+// A day whose status admin changed in the popup (hrm_EmployeeDayStatusChange) gets exactly that status
+// ("forced"; "changed_from" keeps what the rule gave), and is never made a sandwich / no-attendance absent.
 // Days outside the service period are "notjoined" / "left": not counted, not paid,
 // and never part of a sandwich.
 // $emp needs EmployeeID, InTime, DateOfJoining, DateOfResignation
@@ -4781,34 +4791,28 @@ function buildEmployeeMonthAttendance($conn, $companyid, $subcompanyid, $project
     }
     $stmt->close();
 
-    // ---------- DAYS ADMIN MARKED ABSENT (was Leave / Week Off / Holiday) ----------
-    // Such a day is a normal working day for this employee: no punch = Absent
-    $markedAbsent = getEmployeeDayStatusChanges($conn, $EmployeeID, $projectid, $firstDay, $lastDay);
+    // ---------- DAYS WHOSE STATUS ADMIN CHANGED IN THE POPUP ----------
+    // date => present / half / absent / leave / weekoff / holiday. Admin's choice wins over punches, leave,
+    // holiday and week off; such a day is never turned into a sandwich / no-attendance absent.
+    $forcedStatus = getEmployeeDayStatusChanges($conn, $EmployeeID, $projectid, $firstDay, $lastDay);
 
     // ---------- MAIN LOOP ----------
     $counts = ["present" => 0, "half" => 0, "absent" => 0, "leave" => 0, "holiday" => 0, "weekoff" => 0, "sandwich" => 0, "extra_hours" => 0];
     $days = [];
     $dayStatus = [];
+    $forcedDay = [];
 
     for ($d = strtotime($firstDay); $d <= strtotime($lastDay); $d = strtotime("+1 day", $d)) {
         $date = date("Y-m-d", $d);
         $dow = date("N", $d);
         $isHoliday = in_array($date, $holidays);
         $isWeekoff = in_array($dow, $weekOffDays);
-        $isLeave = isset($leaveDates[$date]);
-        // what the day was before admin marked it Absent ("" = not marked, or nothing left to change)
-        $changedFrom = "";
-        if (isset($markedAbsent[$date])) {
-            $changedFrom = $isLeave ? "leave" : ($isHoliday ? "holiday" : ($isWeekoff ? "weekoff" : ""));
-            $isLeave = false;
-            $isHoliday = false;
-            $isWeekoff = false;
-        }
         $day = [
             "code" => "absent",
             "sandwich" => false,
             "no_attendance" => false,
-            "changed_from" => $changedFrom,
+            "forced" => "",
+            "changed_from" => "",
             "hours" => $attendance[$date] ?? 0,
             "in" => $attTimes[$date]['in'] ?? '-',
             "out" => $attTimes[$date]['out'] ?? '-',
@@ -4829,56 +4833,70 @@ function buildEmployeeMonthAttendance($conn, $companyid, $subcompanyid, $project
 
         $workedHours = $attendance[$date] ?? 0;
 
-        if ($isLeave) {
-            $counts["leave"]++;
-            $day["code"] = "leave";
+        // status of the day by the rule (worked holiday / week off is also paid as holiday / week off)
+        $code = "absent";
+        $paidOffToo = false;
+        if (isset($leaveDates[$date])) {
+            $code = "leave";
         } else if (isset($hasMissingMarkout[$date])) {
             // if markout is missing than consider as absent
-            $counts["absent"]++;
-            $day["code"] = "absent";
+            $code = "absent";
         } else if ($workedHours > 0) {
             if ($workedHours >= $FULL_DAY_HOURS) {
-                $counts["present"]++;
-                $counts["extra_hours"] += max(0, $workedHours - $FULL_DAY_HOURS);
-                $day["code"] = "present";
+                $code = "present";
             } elseif ($workedHours >= $HALF_DAY_HOURS) {
-                $counts["half"]++;
-                $day["code"] = "half";
+                $code = "half";
             } else {
-                $counts["absent"]++;
-                $day["code"] = "absent";
+                $code = "absent";
             }
+            $paidOffToo = true;
+        } else if ($isHoliday) {
+            $code = "holiday";
+        } else if ($isWeekoff) {
+            $code = "weekoff";
+        }
+        if ($workedHours <= 0 && !isset($hasMissingMarkout[$date])) {
+            $day["in"] = '-';
+            $day["out"] = '-';
+        }
+
+        // admin changed this day: only that status counts
+        if (isset($forcedStatus[$date])) {
+            $day["forced"] = $forcedStatus[$date];
+            $day["changed_from"] = $code;
+            $code = $forcedStatus[$date];
+            $paidOffToo = false;
+            $forcedDay[$date] = true;
+            if (!in_array($code, ["present", "half"], true)) {
+                // not a working day now, so no late mark
+                $day["late_in"] = '';
+                unset($lateCheckIn[$date]);
+            }
+        }
+
+        $day["code"] = $code;
+        $counts[$code]++;
+        if ($code === "present" && $workedHours > $FULL_DAY_HOURS) {
+            $counts["extra_hours"] += $workedHours - $FULL_DAY_HOURS;
+        }
+        if ($paidOffToo) {
             if ($isHoliday) {
                 $counts["holiday"]++;
             }
             if ($isWeekoff) {
                 $counts["weekoff"]++;
             }
-        } else if ($isHoliday) {
-            $counts["holiday"]++;
-            $day["code"] = "holiday";
-            $day["in"] = '-';
-            $day["out"] = '-';
-        } else if ($isWeekoff) {
-            $counts["weekoff"]++;
-            $day["code"] = "weekoff";
-            $day["in"] = '-';
-            $day["out"] = '-';
-        } else {
-            $counts["absent"]++;
-            $day["code"] = "absent";
-            $day["in"] = '-';
-            $day["out"] = '-';
         }
 
-        $dayStatus[$date] = $day["code"];
+        $dayStatus[$date] = $code;
         $days[$date] = $day;
     }
 
     // ---------- SANDWICH RULE ----------
-    // holiday / week off with absent on both sides becomes absent (days outside service never count)
+    // holiday / week off with absent on both sides becomes absent (days outside service never count,
+    // a day admin set as holiday / week off stays paid)
     foreach ($dayStatus as $date => $status) {
-        if ($status == "holiday" || $status == "weekoff") {
+        if (($status == "holiday" || $status == "weekoff") && !isset($forcedDay[$date])) {
             $prev = date("Y-m-d", strtotime("-1 day", strtotime($date)));
             $next = date("Y-m-d", strtotime("+1 day", strtotime($date)));
             if (
@@ -4900,16 +4918,28 @@ function buildEmployeeMonthAttendance($conn, $companyid, $subcompanyid, $project
 
     // ---------- NO ATTENDANCE IN THE MONTH ----------
     // No present, half day or leave in the whole service period: week offs and holidays are not paid either
+    // (except days admin set as holiday / week off)
     $noAttendance = ($counts["present"] == 0 && $counts["half"] == 0 && $counts["leave"] == 0);
     if ($noAttendance) {
+        $keptHoliday = 0;
+        $keptWeekoff = 0;
         foreach ($days as $date => $day) {
-            if (($day["code"] == "holiday" || $day["code"] == "weekoff") && !$day["sandwich"]) {
+            if ($day["code"] != "holiday" && $day["code"] != "weekoff") {
+                continue;
+            }
+            if (isset($forcedDay[$date])) {
+                if ($day["code"] == "holiday") {
+                    $keptHoliday++;
+                } else {
+                    $keptWeekoff++;
+                }
+            } else if (!$day["sandwich"]) {
                 $days[$date]["no_attendance"] = true;
                 $counts["absent"]++;
             }
         }
-        $counts["holiday"] = 0;
-        $counts["weekoff"] = 0;
+        $counts["holiday"] = $keptHoliday;
+        $counts["weekoff"] = $keptWeekoff;
     }
 
     $lateDates = [];

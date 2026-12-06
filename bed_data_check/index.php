@@ -5,7 +5,7 @@ $bdv = function (string $rel): string {
     return '../' . $rel . '?v=' . (is_file($full) ? filemtime($full) : time());
 };
 ?>
-<link rel="stylesheet" href="<?php echo htmlspecialchars($bdv('procurement/css/procurement.css')); ?>">
+<link rel="stylesheet" href="<?php echo htmlspecialchars($bdv('css/karjee_pages.css')); ?>">
 <link rel="stylesheet" href="<?php echo htmlspecialchars($bdv('bed_data_check/css/bed_data_check.css')); ?>">
 
 <div class="proc-page" id="bdcPage">

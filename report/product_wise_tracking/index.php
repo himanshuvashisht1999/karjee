@@ -7,7 +7,7 @@ $osv = function (string $rel): string {
     return '../../' . $rel . '?v=' . (is_file($full) ? filemtime($full) : time());
 };
 ?>
-<link rel="stylesheet" href="<?php echo htmlspecialchars($osv('procurement/css/procurement.css')); ?>">
+<link rel="stylesheet" href="<?php echo htmlspecialchars($osv('css/karjee_pages.css')); ?>">
 <link rel="stylesheet" href="<?php echo htmlspecialchars($osv('report/product_wise_tracking/css/product_wise_tracking.css')); ?>">
 
 <div class="proc-page" id="osPage">

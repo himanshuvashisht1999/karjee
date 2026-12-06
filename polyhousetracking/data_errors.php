@@ -7,7 +7,7 @@ $srv = function (string $rel): string {
     return '../' . $rel . '?v=' . (is_file($full) ? filemtime($full) : time());
 };
 ?>
-<link rel="stylesheet" href="<?php echo htmlspecialchars($srv('procurement/css/procurement.css')); ?>">
+<link rel="stylesheet" href="<?php echo htmlspecialchars($srv('css/karjee_pages.css')); ?>">
 <style>
     #dePage .de-tiles .proc-tile { cursor: pointer; }
     #dePage .de-tiles .proc-tile.on { border-color: #2e7d32; box-shadow: 0 0 0 2px #c8e6c9; }

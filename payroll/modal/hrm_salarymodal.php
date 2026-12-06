@@ -2764,13 +2764,17 @@ if($action == "fetchEmployeeArrearList"){
             $status = "Absent (No attendance in month)";
             $statusClass = "danger";
         }
-        // Admin marked this Leave / Week Off / Holiday day as Absent
-        $changedFrom = $day['changed_from'] ?? '';
-        if ($changedFrom !== '' && isset($statusMap[$changedFrom])) {
-            $status .= " (was " . $statusMap[$changedFrom][0] . ")";
+        // Admin changed the status of this day
+        $isChanged = ($day['forced'] ?? '') !== '';
+        $changedFrom = $isChanged ? ($day['changed_from'] ?? '') : '';
+        if ($isChanged) {
+            $status .= ($changedFrom !== '' && $changedFrom !== $day['code'] && isset($statusMap[$changedFrom]))
+                ? " (was " . $statusMap[$changedFrom][0] . ")"
+                : " (set by admin)";
         }
-        // Leave / Week Off / Holiday that is still paid: admin can mark it Absent
-        $canMarkAbsent = in_array($day['code'], ["leave", "weekoff", "holiday"], true) && !$day['sandwich'] && empty($day['no_attendance']);
+        // Status that is counted for salary (sandwich / no-attendance days count as absent)
+        $effectiveCode = ($day['sandwich'] || !empty($day['no_attendance'])) ? "absent" : $day['code'];
+        $inService = ($day['code'] !== "notjoined" && $day['code'] !== "left");
 
         $isLate = false;
         $lateByStr = '';
@@ -2795,7 +2799,9 @@ if($action == "fetchEmployeeArrearList"){
             "status" => $status,
             "statusclass" => $statusClass,
             "changed_from" => $changedFrom,
-            "can_mark_absent" => $canMarkAbsent,
+            "is_changed" => $isChanged,
+            "effective_code" => $effectiveCode,
+            "can_change_status" => $inService,
             "intime" => $day['in'],
             "in_time" => $day['in'],
             "outtime" => $day['out'],
@@ -3134,6 +3140,22 @@ if($action == "fetchEmployeeArrearList"){
         exit;
     }
 
+    // A status set by admin for this day is removed: the day follows the new time now
+    try {
+        $tcNote = "Time changed";
+        $tcStmt = $hrmconn->prepare("UPDATE hrm_EmployeeDayStatusChange SET tedit=?, undo_by=?, undo_at=?
+                                     WHERE (tedit IS NULL OR tedit='') AND EmployeeID=? AND ProjectID=? AND ChangeDate=?");
+        if ($tcStmt) {
+            $tcStmt->bind_param("sssiis", $tcNote, $loginname, $now, $employeeid, $projectid, $attdate);
+            if ($tcStmt->execute() && $tcStmt->affected_rows > 0) {
+                $msg .= " The status set for this day was removed, it now follows the time.";
+            }
+            $tcStmt->close();
+        }
+    } catch (Throwable $e) {
+        // table not there yet: nothing to remove
+    }
+
     // Saved attendance of this month (if any) gets the new day counts, late deduction choice kept
     $msg .= savedAttendanceRefreshNote($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month);
 
@@ -3143,9 +3165,9 @@ if($action == "fetchEmployeeArrearList"){
     ]);
     exit;
 } else if ($action == "changeDayStatus") {
-    // Admin marks one Leave / Week Off / Holiday day of an employee as Absent (mode=absent),
-    // or takes that back (mode=undo), from the Salary Calculation Daily Breakdown popup.
-    // The leave stays Approved in hrm_EmployeeLeaves; only salary counting changes.
+    // Admin changes the status of one day of an employee (mode=set + newstatus: present / half / absent /
+    // leave / weekoff / holiday), or takes the change back (mode=undo), from the Daily Breakdown popup.
+    // Punches and leave records are not touched; only salary counting changes.
     $adm = payrollAdminFromSession($authconn);
     if (!$adm["ok"]) {
         echo json_encode(["status" => "error", "message" => $adm["message"] === "Only admin can do this." ? "Only admin can change the day status." : $adm["message"]]);
@@ -3159,10 +3181,18 @@ if($action == "fetchEmployeeArrearList"){
     $employeeid = intval($_POST['employeeid'] ?? 0);
     $daydate = trim($_POST['daydate'] ?? '');
     $mode = trim($_POST['mode'] ?? '');
+    $newStatus = trim($_POST['newstatus'] ?? '');
     $remark = mb_substr(trim($_POST['remark'] ?? ''), 0, 255);
+    if ($mode === "absent") {
+        // older page (only "Mark Absent" button)
+        $mode = "set";
+        $newStatus = "absent";
+    }
+    $options = payrollDayStatusOptions();
 
     $dt = DateTime::createFromFormat('Y-m-d', $daydate);
-    if (!$companyid || !$projectid || !$employeeid || !$dt || $dt->format('Y-m-d') !== $daydate || !in_array($mode, ["absent", "undo"], true)) {
+    if (!$companyid || !$projectid || !$employeeid || !$dt || $dt->format('Y-m-d') !== $daydate || !in_array($mode, ["set", "undo"], true)
+        || ($mode === "set" && !isset($options[$newStatus]))) {
         echo json_encode(["status" => "error", "message" => "Missing details."]);
         exit;
     }
@@ -3193,9 +3223,9 @@ if($action == "fetchEmployeeArrearList"){
     }
 
     $now = date('Y-m-d H:i:s');
-    $labels = ["leave" => "Leave", "weekoff" => "Week Off", "holiday" => "Holiday"];
+    $dateShow = $dt->format('d-M-Y');
 
-    if ($mode === "absent") {
+    if ($mode === "set") {
         // Status of the day right now, by the same rule as the salary
         $monthAtt = buildEmployeeMonthAttendance($hrmconn, $companyid, $subcompanyid, $projectid, $empRow, $mFirst, $mLast);
         $day = $monthAtt['days'][$daydate] ?? null;
@@ -3203,22 +3233,45 @@ if($action == "fetchEmployeeArrearList"){
             echo json_encode(["status" => "error", "message" => "This day is outside the employee's service period, it is not counted."]);
             exit;
         }
-        if (!isset($labels[$day['code']]) || $day['sandwich'] || !empty($day['no_attendance'])) {
-            echo json_encode(["status" => "error", "message" => "Only a Leave, Week Off or Holiday day can be marked Absent. This day is already counted as worked or absent."]);
+        $nowCode = ($day['sandwich'] || !empty($day['no_attendance'])) ? "absent" : $day['code'];
+        if ($nowCode === $newStatus && ($day['forced'] ?? '') !== '') {
+            echo json_encode(["status" => "error", "message" => "This day is already " . $options[$newStatus] . "."]);
             exit;
         }
-        $oldStatus = $day['code'];
-        $ins = $hrmconn->prepare("INSERT INTO hrm_EmployeeDayStatusChange
-                (CompanyID, SubCompanyID, ProjectID, EmployeeID, ChangeDate, OldStatus, NewStatus, Remark, created_by, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'absent', ?, ?, ?)");
-        $remarkVal = $remark !== '' ? $remark : null;
-        $ins->bind_param("iiiisssss", $companyid, $subcompanyid, $projectid, $employeeid, $daydate, $oldStatus, $remarkVal, $loginname, $now);
-        if (!$ins->execute()) {
-            echo json_encode(["status" => "error", "message" => "Could not save. " . $ins->error]);
+        // status by the rule (before any earlier change), kept for history
+        $ruleCode = ($day['forced'] ?? '') !== '' ? ($day['changed_from'] ?? $nowCode) : $nowCode;
+
+        $hrmconn->begin_transaction();
+        try {
+            // an earlier change of the same day is replaced (kept as history)
+            $replaced = "Replaced";
+            $rep = $hrmconn->prepare("UPDATE hrm_EmployeeDayStatusChange SET tedit=?, undo_by=?, undo_at=?
+                                      WHERE (tedit IS NULL OR tedit='') AND EmployeeID=? AND ProjectID=? AND ChangeDate=?");
+            $rep->bind_param("sssiis", $replaced, $loginname, $now, $employeeid, $projectid, $daydate);
+            if (!$rep->execute()) {
+                throw new Exception($rep->error);
+            }
+            $rep->close();
+
+            $ins = $hrmconn->prepare("INSERT INTO hrm_EmployeeDayStatusChange
+                    (CompanyID, SubCompanyID, ProjectID, EmployeeID, ChangeDate, OldStatus, NewStatus, Remark, created_by, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            $remarkVal = $remark !== '' ? $remark : null;
+            $ins->bind_param("iiiissssss", $companyid, $subcompanyid, $projectid, $employeeid, $daydate, $ruleCode, $newStatus, $remarkVal, $loginname, $now);
+            if (!$ins->execute()) {
+                throw new Exception($ins->error);
+            }
+            $ins->close();
+            $hrmconn->commit();
+        } catch (Throwable $e) {
+            $hrmconn->rollback();
+            echo json_encode(["status" => "error", "message" => "Could not save. " . $e->getMessage()]);
             exit;
         }
-        $ins->close();
-        $msg = $labels[$oldStatus] . " on " . $dt->format('d-M-Y') . " is now Absent.";
+        $msg = $dateShow . " is now " . $options[$newStatus] . ".";
+        if ($newStatus === "leave") {
+            $msg .= " (Counted as paid leave in salary only, leave balance is not changed.)";
+        }
     } else {
         $undoNote = "Undo";
         $upd = $hrmconn->prepare("UPDATE hrm_EmployeeDayStatusChange SET tedit=?, undo_by=?, undo_at=?
@@ -3231,10 +3284,10 @@ if($action == "fetchEmployeeArrearList"){
         $undone = $upd->affected_rows;
         $upd->close();
         if ($undone < 1) {
-            echo json_encode(["status" => "error", "message" => "This day was not marked Absent."]);
+            echo json_encode(["status" => "error", "message" => "The status of this day was not changed."]);
             exit;
         }
-        $msg = "Undo done. " . $dt->format('d-M-Y') . " is counted as before.";
+        $msg = "Undo done. " . $dateShow . " is counted by punches / leave / holiday again.";
     }
 
     // Saved attendance of this month (if any) gets the new day counts, late deduction choice kept

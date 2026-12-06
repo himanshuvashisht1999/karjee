@@ -6,7 +6,7 @@ $srv = function (string $rel): string {
     return '../' . $rel . '?v=' . (is_file($full) ? filemtime($full) : time());
 };
 ?>
-<link rel="stylesheet" href="<?php echo htmlspecialchars($srv('procurement/css/procurement.css')); ?>">
+<link rel="stylesheet" href="<?php echo htmlspecialchars($srv('css/karjee_pages.css')); ?>">
 <link rel="stylesheet" href="<?php echo htmlspecialchars($srv('sticker_reprint/css/sticker_reprint.css')); ?>">
 
 <div class="proc-page" id="dqPage">

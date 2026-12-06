@@ -1,0 +1,82 @@
+/* Farmer Orders & Dispatch - on top of procurement/css/procurement.css */
+.fo-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.fo-tiles .proc-tile { padding: 7px 10px; gap: 6px; }
+.fo-tiles .proc-tile .lbl { font-size: 12.5px; line-height: 1.2; }
+.fo-tiles .proc-tile .val { font-size: 18px; white-space: nowrap; }
+.fo-tiles .proc-tile .tile-ic { width: 26px; height: 26px; font-size: 12px; }
+.fo-tiles .proc-tile.fo-t-disp { --t: #1b5e20; --t2: #2e7d32; }
+.fo-tiles .proc-tile.fo-t-pend { --t: #9a4a00; --t2: #c76a00; }
+.fo-tiles .proc-tile:nth-child(2) { --t: #0d3c78; --t2: #1565c0; }
+.fo-tiles .proc-tile:nth-child(1) { --t: #00574b; --t2: #00796b; }
+.fo-tsub { font-size: 11px; font-weight: 600; opacity: .9; margin-top: 1px; }
+@media (max-width: 900px) { .fo-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+.fo-sumbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.fo-sumbar .btn-group .btn { font-weight: 600; color: #1b5e20; border: 1px solid #a5d6a7; background: #fff; padding: 2px 12px; }
+.fo-sumbar .btn-group .btn.active { background: #1b5e20; border-color: #1b5e20; color: #fff; }
+
+.fo-table td, .fo-table th { white-space: nowrap; }
+.fo-table td.num, .fo-table th.num { text-align: right; }
+.fo-table .fo-sr { width: 48px; color: #374151; }
+.fo-table tbody tr.fo-row { cursor: pointer; }
+.fo-table tbody tr.fo-row:hover td { background: #f1f8f1; }
+.fo-table tbody tr.fo-row.open td { background: #e8f5e9; font-weight: 600; }
+.fo-table td.zero { color: #9ca3af; font-weight: 400; }
+.fo-table td.fo-disp { color: #1b5e20; font-weight: 700; }
+.fo-table td.fo-pend { color: #9a4a00; font-weight: 800; background: #fff8ee; }
+.fo-table td.fo-pend.zero { background: transparent; }
+.fo-table tbody tr.fo-row.open td.fo-pend { background: #fdebd0; }
+.fo-caret { display: inline-block; width: 14px; color: #1b5e20; transition: transform .15s ease; }
+tr.fo-row.open .fo-caret { transform: rotate(90deg); }
+.fo-name { font-weight: 600; color: #111827; }
+.fo-small { color: #4b5563; font-size: 12px; }
+.fo-loading { display: block; font-size: 11px; font-weight: 600; color: #0d3c78; }
+.fo-extra { display: block; font-size: 11px; font-weight: 600; color: #6a1b9a; }
+.fo-late { color: #c62828; font-weight: 700; }
+
+/* Dispatch progress */
+.fo-bar { display: inline-flex; align-items: center; gap: 6px; }
+.fo-bar .track { width: 90px; height: 8px; background: #e5e7eb; border-radius: 99px; overflow: hidden; }
+.fo-bar .fill { display: block; height: 100%; background: #2e7d32; border-radius: 99px; }
+.fo-bar.part .fill { background: #ef8f00; }
+.fo-bar .pct { font-size: 12px; font-weight: 700; color: #1f2937; min-width: 34px; text-align: right; }
+
+/* Status chips */
+.fo-st { display: inline-block; font-size: 11.5px; font-weight: 700; border-radius: 999px; padding: 1px 9px; border: 1px solid; }
+.fo-st.done { color: #1b5e20; background: #e8f5e9; border-color: #a5d6a7; }
+.fo-st.part { color: #9a4a00; background: #fff4e0; border-color: #ffcc80; }
+.fo-st.none { color: #b71c1c; background: #fdecea; border-color: #f5b5ae; }
+.fo-tag { display: inline-block; font-size: 10.5px; font-weight: 700; border-radius: 999px; padding: 0 7px; margin-left: 5px; }
+.fo-tag.g { color: #6a1b9a; background: #f3e5f5; border: 1px solid #ce93d8; }
+.fo-tag.ap { color: #0d3c78; background: #e3f0fc; border: 1px solid #bbdefb; }
+.fo-tag.x { color: #6a1b9a; background: #f3e5f5; border: 1px dashed #ce93d8; }
+.fo-crop { font-weight: 700; color: #1b5e20; }
+
+/* Detail under a row */
+.fo-table tbody tr.fo-detail > td { background: #f6fbf6; padding: 6px 12px 12px 40px !important; cursor: default; }
+.fo-sub { width: auto; min-width: 70%; border-collapse: collapse; background: #fff; border: 1px solid #cfe5cf; border-radius: 6px; font-size: 13px; color: #111827; }
+.fo-sub th { background: #eaf5ea; color: #14532d; font-weight: 700; padding: 5px 12px; border-bottom: 1px solid #cfe5cf; white-space: nowrap; }
+.fo-sub td { padding: 5px 12px; border-bottom: 1px solid #eef2ee; white-space: nowrap; }
+.fo-sub .num { text-align: right; }
+.fo-sub tr.fo-ofirst td { border-top: 2px solid #cfe5cf; }
+.fo-sub tr.fo-osum td { background: #f4f9f4; font-weight: 700; }
+.fo-sub td.fo-ono { font-weight: 700; color: #0d3c78; }
+.fo-sub td.fo-pend { color: #9a4a00; font-weight: 800; }
+.fo-sub td.fo-disp { color: #1b5e20; font-weight: 700; }
+.fo-sub td.zero { color: #9ca3af; font-weight: 400; }
+
+.fo-table tfoot td { position: sticky; bottom: 0; background: #1b5e20 !important; color: #fff !important; font-weight: 700; white-space: nowrap; }
+.fo-table tfoot td.num { text-align: right; }
+.fo-note { padding: 8px 14px; font-size: 12.5px; color: #374151; border-top: 1px solid #e3ece4; }
+/* Long names: cut with ... (full text on hover) so the table fits the screen */
+.fo-table .fo-name, .fo-table .fo-dist { display: inline-block; vertical-align: bottom; overflow: hidden; text-overflow: ellipsis; }
+.fo-table .fo-name { max-width: 240px; }
+.fo-table .fo-dist { max-width: 140px; }
+.fo-sub .fo-name, .fo-sub .fo-dist { max-width: none; }
+
+
+/* Order dates: last 3 months by default, only admins can change them */
+.fo-admin-tag { display: inline-block; font-size: 10px; font-weight: 700; color: #6a1b9a; background: #f3e5f5; border: 1px solid #ce93d8; border-radius: 999px; padding: 0 6px; margin-left: 4px; vertical-align: 1px; }
+.pf-field .form-control:disabled { background: #f3f4f6 !important; color: #374151 !important; cursor: not-allowed; opacity: 1; }
+.fo-period-field { flex: 0 1 150px; min-width: 130px; }
+.fo-range { color: #1f2937; }

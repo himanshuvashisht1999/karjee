@@ -6922,7 +6922,32 @@ if ($action == "GetActiveFinalDispatchDates") {
         FROM krf_sales_order_items soi
         INNER JOIN krf_readystock_allocation rsa ON (
             ((rsa.psono = soi.psono AND soi.psono != '') OR (rsa.clientid = soi.clientid AND (soi.psono IS NULL OR soi.psono = '')))
-            AND (rsa.productid = soi.product_id OR rsa.productname = soi.product_name)
+            AND (
+                -- This line's own consumed row points to the allocated batch. Also finds a batch of another
+                -- variety allocated to the line (SAMARTH stock for a SOLMEL line: KF-PS-00938).
+                (soi.psono != '' AND EXISTS (
+                    SELECT 1 FROM krf_productionorder_consumed pocx
+                    WHERE pocx.psono = soi.psono
+                      AND (pocx.soi_id = soi.id OR (pocx.soi_id IS NULL AND pocx.product_id = soi.product_id))
+                      AND NULLIF(TRIM(pocx.allocated_stockorderno), '') IS NOT NULL
+                      AND TRIM(pocx.allocated_stockorderno) = rsa.allocate_stockorder_no
+                      AND IFNULL(pocx.tedit, '') = ''
+                      AND LOWER(IFNULL(pocx.status, '')) NOT IN ('cancelled', 'cancel')
+                ))
+                OR (
+                    (rsa.productid = soi.product_id OR rsa.productname = soi.product_name)
+                    -- ...but not a batch another line of this order holds: every line of the product
+                    -- showed the same allocation (KF-PS-00947: 4 x 432, KF-PS-01765: 1,000 on unallocated lines)
+                    AND NOT (soi.psono != '' AND EXISTS (
+                        SELECT 1 FROM krf_productionorder_consumed pocy
+                        WHERE pocy.psono = soi.psono
+                          AND pocy.soi_id IS NOT NULL AND pocy.soi_id != soi.id
+                          AND TRIM(pocy.allocated_stockorderno) = rsa.allocate_stockorder_no
+                          AND IFNULL(pocy.tedit, '') = ''
+                          AND LOWER(IFNULL(pocy.status, '')) IN ('allocated', 'readytoload', 'readytodispatch', 'loaded')
+                    ))
+                )
+            )
             AND (rsa.tedit IS NULL OR rsa.tedit = '' OR rsa.tedit = '0')
             AND LOWER(IFNULL(rsa.status, '')) IN ('allocated', 'readytoload', 'readytodispatch')
         )
@@ -6966,13 +6991,16 @@ if ($action == "GetActiveFinalDispatchDates") {
         $item['formatted_delivery_date'] = !empty($item['deliverydate']) ? date('d-M-Y', strtotime($item['deliverydate'])) : '-';
 
         // Fetch consumed info strictly for THIS item's product / stock order from krf_productionorder_consumed
+        // (rows tied to another line of the same order via soi_id are that line's batches, not this one's)
+        $curSoiIdForPoc = intval($item['id'] ?? 0);
         $pocStmt = $krfconn->prepare("
-            SELECT original_stockorder_no, original_orderqty, allocate_healthyplant, allocate_unhealthyplant, 
-                   isshifted, percentextrashifting, extraqtyforshifting, consumed_qty, stockorderno, 
+            SELECT original_stockorder_no, original_orderqty, allocate_healthyplant, allocate_unhealthyplant,
+                   isshifted, percentextrashifting, extraqtyforshifting, consumed_qty, stockorderno,
                    allocated_stockorderno, allocated_psono, product_name, product_id, status, remark
-            FROM krf_productionorder_consumed 
+            FROM krf_productionorder_consumed
             WHERE ((psono = ? AND ? != '') OR (sono = ? AND ? != ''))
               AND (product_id = ? OR (? != '' AND (stockorderno = ? OR allocated_stockorderno = ?)))
+              AND (soi_id IS NULL OR soi_id = {$curSoiIdForPoc})
               AND LOWER(IFNULL(confirmstatus, '')) != 'cancelled'
               AND LOWER(IFNULL(status, '')) NOT IN ('cancelled', 'cancel')
               AND IFNULL(tedit, '') = ''
@@ -7026,8 +7054,44 @@ if ($action == "GetActiveFinalDispatchDates") {
         $rsaAllAllocStockNos = [];
 
         // STRICT MATCH: If psono is available, match by psono ONLY! If not, fallback to clientid.
-        $rsaWhere = !empty($effectivePsono) 
-            ? "psono = ? AND (productid = ? OR productname = ?)"
+        // Same rule as the item list above: batches this line's own consumed rows point to (also a batch
+        // of another variety, e.g. SAMARTH stock for a SOLMEL line), else product match minus batches
+        // that another line of this order holds.
+        $rsaOwnBatchSql = '';
+        $rsaOtherLineSql = '';
+        if (!empty($effectivePsono)) {
+            $escStkList = function($list) use ($krfconn) {
+                return implode(',', array_map(function($s) use ($krfconn) { return "'" . mysqli_real_escape_string($krfconn, $s) . "'"; }, $list));
+            };
+            $ownPocBatches = array_values(array_unique(array_filter(array_map('trim', $allAllocatedStockNos))));
+            if (!empty($ownPocBatches)) {
+                $rsaOwnBatchSql = "allocate_stockorder_no IN (" . $escStkList($ownPocBatches) . ") OR ";
+            }
+            $otherLineBatches = [];
+            $olStmt = $krfconn->prepare("
+                SELECT DISTINCT TRIM(allocated_stockorderno) AS stk
+                FROM krf_productionorder_consumed
+                WHERE psono = ?
+                  AND soi_id IS NOT NULL AND soi_id != ?
+                  AND NULLIF(TRIM(allocated_stockorderno), '') IS NOT NULL
+                  AND IFNULL(tedit, '') = ''
+                  AND LOWER(IFNULL(status, '')) IN ('allocated', 'readytoload', 'readytodispatch', 'loaded')
+            ");
+            if ($olStmt) {
+                $olStmt->bind_param("si", $effectivePsono, $curSoiIdForPoc);
+                $olStmt->execute();
+                $olRes = $olStmt->get_result();
+                while ($olRow = $olRes->fetch_assoc()) {
+                    $otherLineBatches[] = $olRow['stk'];
+                }
+                $olStmt->close();
+            }
+            if (!empty($otherLineBatches)) {
+                $rsaOtherLineSql = " AND IFNULL(allocate_stockorder_no, '') NOT IN (" . $escStkList($otherLineBatches) . ")";
+            }
+        }
+        $rsaWhere = !empty($effectivePsono)
+            ? "psono = ? AND ({$rsaOwnBatchSql}((productid = ? OR productname = ?){$rsaOtherLineSql}))"
             : "clientid = ? AND (productid = ? OR productname = ?)";
         $rsaParam1 = !empty($effectivePsono) ? $effectivePsono : $clientId;
 
@@ -7232,6 +7296,7 @@ if ($action == "GetActiveFinalDispatchDates") {
               AND productid != 'BOX_PACKING'
               AND is_box_packing = 0
               AND LOWER(IFNULL(status, '')) != 'cancelled'
+              AND IFNULL(tedit, '') IN ('', '0')
               {$excludeInvClause}
         ";
         $dispQtyStmt = $krfconn->prepare($dispQtySql);
@@ -7380,11 +7445,14 @@ if ($action == "GetActiveFinalDispatchDates") {
                 $extraPlants = intval($savedDispatchedItem['shiftingqty']);
                 $item['shiftingqty'] = $extraPlants;
             }
-            if (!empty($savedDispatchedItem['deliverydate'])) {
+            // Batch and delivery date come from the saved invoice only when that invoice is being edited.
+            // A new invoice for newly allocated plants keeps the current allocation's batch: the old
+            // invoice's batch (e.g. RSO-090800 for KF-PS-00938) would be saved and its trays auto-marked Loaded.
+            if ($isEditItem && !empty($savedDispatchedItem['deliverydate'])) {
                 $item['deliverydate'] = $savedDispatchedItem['deliverydate'];
                 $item['formatted_delivery_date'] = date('d-M-Y', strtotime($savedDispatchedItem['deliverydate']));
             }
-            if (!empty($savedDispatchedItem['stockorder_no'])) {
+            if ($isEditItem && !empty($savedDispatchedItem['stockorder_no'])) {
                 $allocatedStockNo = trim($savedDispatchedItem['stockorder_no']);
                 $item['allocated_stockorder_no'] = $allocatedStockNo;
             }

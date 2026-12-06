@@ -677,9 +677,8 @@ function exportAdvanceDetailsToExcel(tblid, name) {
     let empTitle = $("#advDetailModalEmpName").text().replace(/[^a-zA-Z0-9]/g, '_');
     let filename = name ? `${name}.xlsx` : `Advance_Details_${empTitle}.xlsx`;
     if (typeof XLSX !== 'undefined') {
-        let $clone = $("#" + tblid).clone();
-        $clone.find(".noexport").remove();
-        let wb = XLSX.utils.table_to_book($clone[0]);
+        // plain text only: no links, no Action column
+        let wb = XLSX.utils.table_to_book(cleanTableForExcel(document.getElementById(tblid)));
         XLSX.writeFile(wb, filename);
     } else if (typeof exportSalaryToExcel === 'function') {
         exportSalaryToExcel(tblid);

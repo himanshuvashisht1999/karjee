@@ -1591,6 +1591,9 @@ if($action == "fetchEmployeeArrearList"){
                     if(count($caltdsal)>0){
                         $calculatedstatus="calculated";
                         $calst = "<span class='badge badge-pill badge-success'>calculated</span>";
+                        if (trim((string)($caltdsal[0]['requestno'] ?? '')) !== '') {
+                            $calst = "<span class='badge bg-dark' title='Salary already sent for payment (Request No. " . htmlspecialchars($caltdsal[0]['requestno'], ENT_QUOTES) . "). It will not change.'>sent for payment</span>";
+                        }
                     }
                     // employee salary details
                     $empsl=fetchEmployeeSalaryData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $eemkey['EmployeeID'], $salaryyearmonth);
@@ -1635,6 +1638,11 @@ if($action == "fetchEmployeeArrearList"){
                         $empSalary=fetchEmployeeAdvanceMasterData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $eemkey['EmployeeID']);
                         
                         $AdvdeductionPerMonth = min($empSalary[0]['NetAdvance'],$empSalary[0]['DeductionPerMonth']);
+                        // salary already saved for this month: the advance balance already has this month's
+                        // deduction taken out, so keep the advance that was saved (recalculation must not change it)
+                        if (count($caltdsal) > 0) {
+                            $AdvdeductionPerMonth = floatval($caltdsal[0]['AdvanceDeduction'] ?? 0);
+                        }
 
                         // employee deduction
                         $empddct=getEmployeeDeductionsComponents($hrmconn, $companyid, $subcompanyid, $projectid, $eemkey['EmployeeID']);                            
@@ -1741,6 +1749,9 @@ if($action == "fetchEmployeeArrearList"){
             if (count($caltdsal) > 0) {
                 $calculatedstatus = "calculated";
                 $calst = "<span class='badge badge-pill badge-success'>calculated</span>";
+                if (trim((string)($caltdsal[0]['requestno'] ?? '')) !== '') {
+                    $calst = "<span class='badge bg-dark' title='Salary already sent for payment (Request No. " . htmlspecialchars($caltdsal[0]['requestno'], ENT_QUOTES) . "). It will not change.'>sent for payment</span>";
+                }
             }
 
             // employee salary details
@@ -1784,6 +1795,10 @@ if($action == "fetchEmployeeArrearList"){
 
                 $empSalary = fetchEmployeeAdvanceMasterData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $eemkey['EmployeeID']);
                 $AdvdeductionPerMonth = min($empSalary[0]['NetAdvance'] ?? 0, $empSalary[0]['DeductionPerMonth'] ?? 0);
+                // salary already saved for this month: keep the advance that was saved (see above)
+                if (count($caltdsal) > 0) {
+                    $AdvdeductionPerMonth = floatval($caltdsal[0]['AdvanceDeduction'] ?? 0);
+                }
 
                 $empddct = getEmployeeDeductionsComponents($hrmconn, $companyid, $subcompanyid, $projectid, $eemkey['EmployeeID']);                            
                 if (count($empddct) > 0) {
@@ -1955,6 +1970,18 @@ if($action == "fetchEmployeeArrearList"){
                 $empname = trim($eemkey['FirstName'] . ' ' . $eemkey['MiddleName'] . ' ' . $eemkey['LastName']);
                 if(empty($currentEmpName)) $currentEmpName = $empname;
                 $isAttReq = strtolower(trim($eemkey['isAttendanceRequired'] ?? 'yes'));
+
+                // salary already sent for payment: never change it (saving again / recalculation skips it)
+                $paidReqNo = isSalaryPaymentRequested($hrmconn, $companyid, $subcompanyid, $projectid, $currentEmpId, $attyear, $attmonth);
+                if ($paidReqNo !== '') {
+                    $SalaryResultMsg[] = [
+                        'status' => 'skipped',
+                        'message' => 'Already sent for payment (Request No. ' . $paidReqNo . '), not changed',
+                        'employeeid' => $currentEmpId,
+                        'employeename' => $currentEmpName
+                    ];
+                    continue;
+                }
 
                 $empatt = fetchEmployeeCalculatedAttendance($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth, "EmployeeID", $currentEmpId);
                 if(empty($empatt)){
@@ -2201,6 +2228,17 @@ if($action == "fetchEmployeeArrearList"){
                         try {
                             insertEmployeeAdvanceSummary($hrmconn, '', $projectid, $currentEmpId, date('Y-m-d'), $AdvanceDeduction, '', '', '', $description, 'Debit', 'AdjustSalary', '', $MonthYearSalary, '', $salId);
                         } catch(Exception $ex) {}
+                    } else {
+                        // saved again with no advance (e.g. recalculated to 0 days): take back the advance
+                        // deduction an earlier save of this salary made, so the advance balance is right
+                        $delAdv = $hrmconn->prepare("DELETE FROM hrm_EmployeeAdvanceSummary WHERE projectid = ? AND EmployeeID = ? AND MonthYearSalary = ? AND PaymentType = 'AdjustSalary' AND SalaryID = ?");
+                        if ($delAdv) {
+                            $projectidStr = (string)$projectid;
+                            $empIdStr = (string)$currentEmpId;
+                            $delAdv->bind_param("sssi", $projectidStr, $empIdStr, $MonthYearSalary, $salId);
+                            $delAdv->execute();
+                            $delAdv->close();
+                        }
                     }
 
                     if ($isAttReq === 'no') {
@@ -2707,6 +2745,9 @@ if($action == "fetchEmployeeArrearList"){
         if ($day['sandwich']) {
             $status = "Absent (Sandwich)";
             $statusClass = "danger";
+        } else if (!empty($day['no_attendance'])) {
+            $status = "Absent (No attendance in month)";
+            $statusClass = "danger";
         }
 
         $isLate = false;
@@ -2751,7 +2792,8 @@ if($action == "fetchEmployeeArrearList"){
         "doj" => $win['doj'] !== '' ? date("d-M-Y", strtotime($win['doj'])) : '',
         "dor" => $win['dor'] !== '' ? date("d-M-Y", strtotime($win['dor'])) : '',
         "early_punch" => $win['early_punch'],
-        "late_punch" => $win['late_punch']
+        "late_punch" => $win['late_punch'],
+        "no_attendance" => $monthAtt['no_attendance']
     ];
 
     echo json_encode([
@@ -2763,6 +2805,127 @@ if($action == "fetchEmployeeArrearList"){
         "daily" => $dailyData,
         "service" => $service,
         "payment_requestno" => isSalaryPaymentRequested($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month)
+    ]);
+    exit;
+} else if ($action == "recalculateSalaryMonth") {
+    // Admin: salary of the month is already saved and must be calculated again.
+    // mode=check -> numbers for the confirm popup.
+    // mode=run   -> saved attendance of every employee whose salary is NOT yet sent for payment is refreshed
+    //               from the attendance logs (late deduction applied / waived choice is kept).
+    //               The page then shows the salary again; admin checks it and clicks Save Salary.
+    // Employees whose salary is already sent for payment (requestno) are never changed.
+    $adm = payrollAdminFromSession($authconn);
+    if (!$adm['ok']) {
+        echo json_encode(["status" => "error", "message" => $adm['message']]);
+        exit;
+    }
+
+    $companyid = intval($_POST['companyid'] ?? 0);
+    $subcompanyid = intval($_POST['subcompanyid'] ?? 0);
+    $projectid = intval($_POST['projectid'] ?? 0);
+    $mode = trim($_POST['mode'] ?? 'check');
+    $ymParts = explode("-", trim($_POST['yearmonth'] ?? ''));
+    $yInt = intval($ymParts[0] ?? 0);
+    $mInt = intval($ymParts[1] ?? 0);
+    if (!$companyid || !$projectid || $yInt < 2000 || $mInt < 1 || $mInt > 12) {
+        echo json_encode(["status" => "error", "message" => "Please choose the salary month again."]);
+        exit;
+    }
+    $monthName = date('M Y', mktime(0, 0, 0, $mInt, 1, $yInt));
+    $yStr = (string)$yInt;
+    $mStr = str_pad($mInt, 2, "0", STR_PAD_LEFT);
+    $cStr = (string)$companyid;
+    $scStr = (string)$subcompanyid;
+    $pStr = (string)$projectid;
+
+    // saved salary of the month, and which of it is already sent for payment
+    $savedCount = 0;
+    $locked = [];   // EmployeeID => request no
+    $st = $hrmconn->prepare("SELECT EmployeeID, requestno FROM hrm_EmployeeCalculatedSalary
+                             WHERE CompanyID=? AND SubCompanyID=? AND ProjectID=? AND SalaryYear=? AND SalaryMonth=?");
+    $st->bind_param("sssii", $cStr, $scStr, $pStr, $yInt, $mInt);
+    $st->execute();
+    $rs = $st->get_result();
+    while ($r = $rs->fetch_assoc()) {
+        $savedCount++;
+        if (trim((string)$r['requestno']) !== '') {
+            $locked[intval($r['EmployeeID'])] = $r['requestno'];
+        }
+    }
+    $st->close();
+
+    if ($savedCount === 0) {
+        echo json_encode(["status" => "error", "message" => "Salary of " . $monthName . " is not saved yet. Use Save Attendance, View Salary and Save Salary."]);
+        exit;
+    }
+
+    if ($mode === "check") {
+        $lockedList = [];
+        if (count($locked) > 0) {
+            $ids = implode(",", array_map('intval', array_keys($locked)));
+            $nm = $hrmconn->query("SELECT EmployeeID, TRIM(CONCAT(IFNULL(FirstName,''), ' ', IFNULL(LastName,''))) AS nm FROM hrm_EmployeesMaster WHERE EmployeeID IN ($ids) AND projectid=" . $projectid);
+            $names = [];
+            while ($nm && ($n = $nm->fetch_assoc())) {
+                $names[intval($n['EmployeeID'])] = $n['nm'];
+            }
+            foreach ($locked as $eid => $req) {
+                $lockedList[] = $eid . " - " . ($names[$eid] ?? '') . " (Request No. " . $req . ")";
+            }
+        }
+        echo json_encode([
+            "status" => "success",
+            "month" => $monthName,
+            "saved" => $savedCount,
+            "locked" => count($locked),
+            "open" => $savedCount - count($locked),
+            "locked_list" => $lockedList
+        ]);
+        exit;
+    }
+
+    if ($mode !== "run") {
+        echo json_encode(["status" => "error", "message" => "Unknown request."]);
+        exit;
+    }
+
+    // employees with saved attendance this month
+    $attEmp = [];
+    $st = $hrmconn->prepare("SELECT DISTINCT EmployeeID FROM hrm_EmployeeCalculateAttendance
+                             WHERE CompanyID=? AND SubCompanyID=? AND ProjectID=?
+                               AND (AttendanceYear=? OR AttendanceYear=?) AND (AttendanceMonth=? OR AttendanceMonth=?)");
+    $st->bind_param("iiissss", $companyid, $subcompanyid, $projectid, $yStr, $yInt, $mStr, $mInt);
+    $st->execute();
+    $rs = $st->get_result();
+    while ($r = $rs->fetch_assoc()) {
+        $attEmp[] = intval($r['EmployeeID']);
+    }
+    $st->close();
+
+    // whole month calculated once from the logs, then each employee's saved attendance is refreshed
+    $freshAll = json_decode(calculateMonthlyAttendance_forSalary($hrmconn, $companyid, $subcompanyid, $projectid, $yInt, $mStr, true), true);
+    $updated = 0;
+    $skippedLocked = 0;
+    $failed = [];
+    foreach ($attEmp as $eid) {
+        if (isset($locked[$eid])) {
+            $skippedLocked++;
+            continue;
+        }
+        $r = refreshSavedAttendanceForEmployee($hrmconn, $companyid, $subcompanyid, $projectid, $eid, $yInt, $mInt, $freshAll);
+        if ($r === "updated") {
+            $updated++;
+        } else if ($r === "failed") {
+            $failed[] = $eid;
+        }
+    }
+
+    echo json_encode([
+        "status" => "success",
+        "month" => $monthName,
+        "updated" => $updated,
+        "skipped_locked" => $skippedLocked,
+        "failed" => $failed,
+        "message" => "Attendance taken again from the logs for " . $updated . " employee(s)."
     ]);
     exit;
 } else if ($action == "updateDailyAttendanceTime") {

@@ -388,6 +388,13 @@ if (isset($_GET['vw']) == 1) {
                         <i class="ti ti-file-report me-1"></i> Get Reports
                     </button>
                 </div>
+                <!-- shown only when this month's salary is already saved (admin) -->
+                <div class="col-auto d-none" id="recalcSalaryBtnWrap">
+                    <button class="btn btn-outline-danger hrm-workflow-btn" id="recalcSalaryBtn"
+                        title="Salary is already saved for this month. Take attendance again from the logs and calculate the salary again.">
+                        <i class="ti ti-refresh me-1"></i> Recalculate Salary
+                    </button>
+                </div>
             </div>
         </div>
     </div>
@@ -1479,6 +1486,7 @@ if (isset($_GET['vw']) == 1) {
                     // Proceed with fetching attendance calculation data
                     fetcheEmployeeCalculatedAttendance(dropId, tblId);
                     setActiveWorkflowStep(1);
+                    refreshRecalcSalaryBtn(dropId);
                 } else {
                     // Warning: Pending approvals exist -> Hide layouts and show warning
                     let pendingAtt = res ? (res.pendingAttendance || 0) : 0;
@@ -1533,9 +1541,98 @@ if (isset($_GET['vw']) == 1) {
                 // Fallback to standard behavior if check fails
                 fetcheEmployeeCalculatedAttendance(dropId, tblId);
                 setActiveWorkflowStep(1);
+                refreshRecalcSalaryBtn(dropId);
             }
         });
     }
+
+    // ---- Recalculate Salary (admin): month's salary is already saved and must be calculated again ----
+    // Shown only when the chosen month already has saved salary.
+    function recalcSalaryPost(dropId, mode) {
+        return $.ajax({
+            type: "POST",
+            url: ($("body").data("routurl") || "") + "modal/hrm_salarymodal.php?action=recalculateSalaryMonth",
+            data: {
+                companyid: $("body").data("companyid"),
+                subcompanyid: $("body").data("subcompanyid"),
+                projectid: $("body").data("projectid"),
+                yearmonth: $("#" + dropId).val(),
+                mode: mode
+            },
+            dataType: "JSON"
+        });
+    }
+
+    window.refreshRecalcSalaryBtn = function (dropId) {
+        dropId = dropId || "AttendanceYearMonth";
+        $("#recalcSalaryBtnWrap").addClass("d-none");
+        if (!$("#" + dropId).val()) return;
+        recalcSalaryPost(dropId, "check").done(function (res) {
+            if (res && res.status === "success" && parseInt(res.saved, 10) > 0) {
+                $("#recalcSalaryBtnWrap").removeClass("d-none");
+            }
+        });
+    };
+
+    $(document).on("click", "#recalcSalaryBtn", function () {
+        const dropId = "AttendanceYearMonth";
+        const $btn = $(this);
+        recalcSalaryPost(dropId, "check").done(function (res) {
+            if (!res || res.status !== "success") {
+                Swal.fire("Cannot recalculate", (res && res.message) || "Something went wrong", "warning");
+                return;
+            }
+            const esc = t => $("<div>").text(t).html();
+            let lockedHtml = "";
+            if (parseInt(res.locked, 10) > 0) {
+                lockedHtml = `<div class="alert alert-secondary p-2 fs-13 mt-2 mb-0 text-start">
+                        <b>${res.locked} employee(s) already sent for payment will NOT change:</b><br>${res.locked_list.map(esc).join("<br>")}
+                    </div>`;
+            }
+            if (parseInt(res.open, 10) === 0) {
+                Swal.fire({ icon: "info", title: "Nothing to recalculate", html: `Salary of <b>${esc(res.month)}</b> is already sent for payment for every employee.` + lockedHtml });
+                return;
+            }
+            Swal.fire({
+                icon: "warning",
+                title: "Recalculate salary of " + esc(res.month) + "?",
+                html: `<div class="text-start fs-14">
+                        Salary is already saved for <b>${res.saved}</b> employee(s).<br>
+                        Attendance will be taken again from the attendance logs (late deduction choice is kept),
+                        then the new salary is shown. <b>Check it and click Save Salary</b> to save the new salary.
+                    </div>` + lockedHtml,
+                showCancelButton: true,
+                confirmButtonText: "Yes, Recalculate",
+                cancelButtonText: "Cancel",
+                confirmButtonColor: "#ea580c"
+            }).then(function (r) {
+                if (!r.isConfirmed) return;
+                $btn.prop("disabled", true);
+                Swal.fire({ title: "Recalculating...", text: "Taking attendance again from the logs.", allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+                recalcSalaryPost(dropId, "run").done(function (out) {
+                    $btn.prop("disabled", false);
+                    if (!out || out.status !== "success") {
+                        Swal.fire("Not recalculated", (out && out.message) || "Something went wrong", "error");
+                        return;
+                    }
+                    let failHtml = (out.failed && out.failed.length) ? `<br><span class="text-danger">Could not refresh: ${out.failed.map(esc).join(", ")}</span>` : "";
+                    showCalculatedSalary(dropId, { skipSavedPopup: true });
+                    setActiveWorkflowStep(3);
+                    Swal.fire({
+                        icon: "success",
+                        title: "Attendance refreshed",
+                        html: `${esc(out.message)}${parseInt(out.skipped_locked, 10) > 0 ? "<br>" + out.skipped_locked + " sent for payment, not changed." : ""}${failHtml}
+                               <br><br><b>Now check the salary below and click Save Salary.</b>`
+                    });
+                }).fail(function () {
+                    $btn.prop("disabled", false);
+                    Swal.fire("Not recalculated", "Server error. Please try again.", "error");
+                });
+            });
+        }).fail(function () {
+            Swal.fire("Cannot recalculate", "Server error. Please try again.", "error");
+        });
+    });
 
     // Step indicator manager
     function setActiveWorkflowStep(stepNum) {

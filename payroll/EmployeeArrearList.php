@@ -1157,7 +1157,8 @@ function exportModalHistoryToExcel() {
     var tbl = document.getElementById('modalHistoryTbl');
     if (!tbl) return;
     if (typeof XLSX !== 'undefined') {
-        var wb = XLSX.utils.table_to_book(tbl, { sheet: "Employee Arrear History" });
+        // plain text only: no links, no Action column
+        var wb = XLSX.utils.table_to_book(cleanTableForExcel(tbl), { sheet: "Employee Arrear History" });
         XLSX.writeFile(wb, 'Employee_Arrear_History_' + currentYear + '.xlsx');
     }
 }

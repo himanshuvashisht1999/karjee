@@ -4305,6 +4305,13 @@ function saveCalculatedAttendance(
             $SubCompanyID = $subcompanyid;
             $ProjectID = $projectid;
 
+            // salary of this month already sent for payment: its attendance must not change any more
+            $paidReqNo = isSalaryPaymentRequested($conn, $companyid, $subcompanyid, $projectid, $EmployeeID, $year, $month);
+            if ($paidReqNo !== '') {
+                $response[] = ["EmployeeID" => $EmployeeID, "status" => "locked", 'message' => 'Salary already sent for payment (Request No. ' . $paidReqNo . '), attendance not changed'];
+                continue;
+            }
+
             $Comments = "Salary Calculated on " . date("Y-m-d") . " by " . $loginname;
             $LateArrivals = floatval($row["LateArrivals"] ?? 0);
             $LateDeductionDays = floatval($row["LateDeductionDays"] ?? 0);
@@ -4621,6 +4628,7 @@ function getPayrollHolidayDates($conn, $companyid, $subcompanyid, $projectid)
 // ONE EMPLOYEE, ONE MONTH: status of every day for Salary Calculation (main table AND popup).
 // Order: leave > missing mark-out (absent) > worked hours (present / half / absent)
 //        > holiday > week off > absent, then the sandwich rule.
+// No present / half / leave day in the month: holidays and week offs are not paid (absent).
 // Days outside the service period are "notjoined" / "left": not counted, not paid,
 // and never part of a sandwich.
 // $emp needs EmployeeID, InTime, DateOfJoining, DateOfResignation
@@ -4731,6 +4739,7 @@ function buildEmployeeMonthAttendance($conn, $companyid, $subcompanyid, $project
         $day = [
             "code" => "absent",
             "sandwich" => false,
+            "no_attendance" => false,
             "hours" => $attendance[$date] ?? 0,
             "in" => $attTimes[$date]['in'] ?? '-',
             "out" => $attTimes[$date]['out'] ?? '-',
@@ -4820,6 +4829,20 @@ function buildEmployeeMonthAttendance($conn, $companyid, $subcompanyid, $project
         }
     }
 
+    // ---------- NO ATTENDANCE IN THE MONTH ----------
+    // No present, half day or leave in the whole service period: week offs and holidays are not paid either
+    $noAttendance = ($counts["present"] == 0 && $counts["half"] == 0 && $counts["leave"] == 0);
+    if ($noAttendance) {
+        foreach ($days as $date => $day) {
+            if (($day["code"] == "holiday" || $day["code"] == "weekoff") && !$day["sandwich"]) {
+                $days[$date]["no_attendance"] = true;
+                $counts["absent"]++;
+            }
+        }
+        $counts["holiday"] = 0;
+        $counts["weekoff"] = 0;
+    }
+
     $lateDates = [];
     foreach ($lateCheckIn as $date => $t) {
         $lateDates[$date] = date('d-M-Y', strtotime($date));
@@ -4830,6 +4853,7 @@ function buildEmployeeMonthAttendance($conn, $companyid, $subcompanyid, $project
         "window" => $window,
         "days" => $days,
         "counts" => $counts,
+        "no_attendance" => $noAttendance,
         "late_dates" => $lateDates,
         "scheduled_in" => $scheduledInTime,
         "full_hours" => $FULL_DAY_HOURS,
@@ -5139,11 +5163,43 @@ function isSalaryPaymentRequested($conn, $companyid, $subcompanyid, $projectid, 
     return $row ? (string)$row['requestno'] : "";
 }
 
+// Logged-in user from the session, with the role taken from the login table (not from the browser).
+// Returns ["ok" => true/false, "loginname" => ..., "message" => ...]; ok only for admin (login role 0-2).
+function payrollAdminFromSession($authconn)
+{
+    if (session_status() === PHP_SESSION_NONE) {
+        session_start();
+    }
+    $sessLoginId = $_SESSION['loginid'] ?? '';
+    if (empty($_SESSION['sessionid']) || $_SESSION['sessionid'] !== session_id() || $sessLoginId === '') {
+        return ["ok" => false, "loginname" => "", "message" => "Please login again."];
+    }
+    $loginroleid = 99;
+    $loginname = $sessLoginId;
+    $lgStmt = $authconn->prepare("SELECT loginroleid, loginname FROM login_user_master WHERE loginid=? AND (tedit IS NULL OR tedit='') LIMIT 1");
+    if ($lgStmt) {
+        $lgStmt->bind_param("s", $sessLoginId);
+        $lgStmt->execute();
+        $lgRow = $lgStmt->get_result()->fetch_assoc();
+        $lgStmt->close();
+        if ($lgRow) {
+            $loginroleid = intval($lgRow['loginroleid']);
+            $loginname = $lgRow['loginname'] ?: $sessLoginId;
+        }
+    }
+    if ($loginroleid > 2) {
+        return ["ok" => false, "loginname" => $loginname, "message" => "Only admin can do this."];
+    }
+    return ["ok" => true, "loginname" => $loginname, "message" => ""];
+}
+
 // After an attendance time change from Salary Calculation: put fresh day counts into this
 // employee's saved attendance (hrm_EmployeeCalculateAttendance) for the month, so nobody has to
 // save attendance again. The saved late deduction choice (applied / waived) is kept.
 // Returns "none" (nothing saved yet), "updated" or "failed".
-function refreshSavedAttendanceForEmployee($conn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month)
+// $freshAll: optional, the month's calculateMonthlyAttendance_forSalary(..., true) result already decoded
+// (pass it when refreshing many employees, so the month is calculated only once)
+function refreshSavedAttendanceForEmployee($conn, $companyid, $subcompanyid, $projectid, $employeeid, $year, $month, $freshAll = null)
 {
     $yInt = intval($year);
     $mInt = intval($month);
@@ -5169,7 +5225,7 @@ function refreshSavedAttendanceForEmployee($conn, $companyid, $subcompanyid, $pr
     }
 
     // Fresh numbers straight from the attendance logs
-    $all = json_decode(calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, $projectid, $yInt, $mStr, true), true);
+    $all = is_array($freshAll) ? $freshAll : json_decode(calculateMonthlyAttendance_forSalary($conn, $companyid, $subcompanyid, $projectid, $yInt, $mStr, true), true);
     $fresh = null;
     foreach ((array)$all as $r) {
         if (intval($r['EmployeeID'] ?? 0) === intval($employeeid)) {

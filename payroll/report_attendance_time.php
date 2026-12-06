@@ -121,7 +121,7 @@ if (isset($_GET['vw']) == 1) {
         $('.emp-name-badge').hide();
         const table = document.getElementById("tblTimeReport");
         if (!table) return;
-        const clone = table.cloneNode(true);
+        const clone = cleanTableForExcel(table); // plain text only, no links
         const badges = clone.querySelectorAll('.emp-name-badge');
         badges.forEach(badge => badge.remove());
 

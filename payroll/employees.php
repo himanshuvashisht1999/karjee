@@ -1228,6 +1228,40 @@ document.addEventListener('DOMContentLoaded', function() {
 	</div>
 </div>
 <!-- /Delete Modal -->
+<!-- Change resignation / undo resignation (admin, from the Action column of a resigned employee) -->
+<div class="modal fade" id="empResignEditModal" tabindex="-1" aria-labelledby="empResignEditTitle" aria-hidden="true">
+	<div class="modal-dialog modal-dialog-centered">
+		<div class="modal-content">
+			<div class="modal-header">
+				<div>
+					<h5 class="modal-title mb-0" id="empResignEditTitle">Resignation Details</h5>
+					<small class="text-muted" id="empResignEditWho"></small>
+				</div>
+				<button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+			</div>
+			<div class="modal-body">
+				<div class="mb-2">
+					<label class="form-label fw-semibold">Resignation Date <sup class="text-danger">*</sup></label>
+					<input type="date" class="form-control" id="empResignEditDate" />
+				</div>
+				<div>
+					<label class="form-label fw-semibold">Remark <sup class="text-danger">*</sup></label>
+					<textarea id="empResignEditRemark" rows="3" class="form-control"></textarea>
+				</div>
+				<div class="small text-muted mt-2">
+					Marked as resigned by mistake? Click <b>Undo Resignation</b>: the employee becomes Active again and login access is turned back on.
+				</div>
+			</div>
+			<div class="modal-footer justify-content-between">
+				<button type="button" class="btn btn-outline-danger" id="empResignUndoBtn"><i class="ti ti-arrow-back-up me-1"></i>Undo Resignation</button>
+				<div>
+					<button type="button" class="btn btn-light me-2" data-bs-dismiss="modal">Cancel</button>
+					<button type="button" class="btn btn-primary" id="empResignSaveBtn"><i class="ti ti-device-floppy me-1"></i>Save</button>
+				</div>
+			</div>
+		</div>
+	</div>
+</div>
 <!-- Edit one field of an employee (opened from the pencil icons in the Employee List) -->
 <div class="modal fade" id="empFieldEditModal" tabindex="-1" aria-labelledby="empFieldEditTitle" aria-hidden="true">
 	<div class="modal-dialog modal-dialog-centered">
@@ -1673,5 +1707,85 @@ document.addEventListener('DOMContentLoaded', function() {
 			}
 		}
 		);
+	});
+
+	// ---- Change resignation / undo resignation (admin) ----
+	let empResignCtx = null; // { empId, name }
+
+	$(document).on("click", ".emp-resign-edit", function () {
+		const emp = $(this).closest("tr").data("empData") || {};
+		const dor = (emp.DateOfResignation && emp.DateOfResignation !== "0000-00-00") ? String(emp.DateOfResignation).substring(0, 10) : "";
+		empResignCtx = { empId: emp.EmployeeID, name: emp.FullName || "" };
+		$("#empResignEditWho").text(emp.EmployeeID + " - " + (emp.FullName || ""));
+		$("#empResignEditDate").val(dor);
+		$("#empResignEditRemark").val(emp.remark || "");
+		$("#empResignSaveBtn, #empResignUndoBtn").prop("disabled", false);
+		$("#empResignEditModal").modal("show");
+	});
+
+	function empResignSend(mode, $btn) {
+		const form_data = new FormData();
+		form_data.append("companyid", $("body").data("companyid"));
+		form_data.append("subcompanyid", $("body").data("subcompanyid"));
+		form_data.append("projectid", $("body").data("projectid"));
+		form_data.append("employeeid", empResignCtx.empId);
+		form_data.append("mode", mode);
+		form_data.append("dor", $("#empResignEditDate").val());
+		form_data.append("remark", $("#empResignEditRemark").val().trim());
+		const oldHtml = $btn.html();
+		$("#empResignSaveBtn, #empResignUndoBtn").prop("disabled", true);
+		$btn.html('<span class="spinner-border spinner-border-sm me-1"></span>Please wait...');
+		$.ajax({
+			type: "POST",
+			url: $("body").data("routurl") + "modal/hrm_modal.php?action=updateEmployeeResignation",
+			data: form_data,
+			contentType: false,
+			processData: false,
+			cache: false,
+			dataType: "JSON",
+			success: function (res) {
+				$btn.html(oldHtml);
+				$("#empResignSaveBtn, #empResignUndoBtn").prop("disabled", false);
+				if (res && res.status === "success") {
+					$("#empResignEditModal").modal("hide");
+					Swal.fire({ icon: "success", title: "Done", text: res.message }).then(() => location.reload());
+				} else {
+					Swal.fire("Not saved", (res && res.message) || "Something went wrong", "error");
+				}
+			},
+			error: function () {
+				$btn.html(oldHtml);
+				$("#empResignSaveBtn, #empResignUndoBtn").prop("disabled", false);
+				Swal.fire("Not saved", "Server error. Please try again.", "error");
+			}
+		});
+	}
+
+	$(document).on("click", "#empResignSaveBtn", function () {
+		if (!empResignCtx) return;
+		if (!$("#empResignEditDate").val()) {
+			Swal.fire("Warning", "Please select resignation date", "warning");
+			return;
+		}
+		if (!$("#empResignEditRemark").val().trim()) {
+			Swal.fire("Warning", "Please enter resignation remark", "warning");
+			return;
+		}
+		empResignSend("save", $(this));
+	});
+
+	$(document).on("click", "#empResignUndoBtn", function () {
+		if (!empResignCtx) return;
+		const $btn = $(this);
+		Swal.fire({
+			icon: "warning",
+			title: "Undo resignation?",
+			html: "<b>" + $("<div>").text(empResignCtx.empId + " - " + empResignCtx.name).html() + "</b> will become Active again and login access will be turned back on.",
+			showCancelButton: true,
+			confirmButtonText: "Yes, make Active",
+			cancelButtonText: "No"
+		}).then(function (r) {
+			if (r.isConfirmed) empResignSend("undo", $btn);
+		});
 	});
 </script>

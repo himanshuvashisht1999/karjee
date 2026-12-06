@@ -1,3 +1,38 @@
+// Copy of a screen table for Excel export: plain text only (the table on screen is not changed).
+// - links (<a>) become plain text, so Excel gets no hyperlinks
+// - tick boxes, radio buttons and buttons are left out; a typed value / chosen option is kept as text
+// - Action columns (.noexport / .no-export) are left out
+// - employee name cell (td.employeename): only the name link text, status badges next to it are dropped
+function cleanTableForExcel(table) {
+    const clone = table.cloneNode(true);
+    const plain = s => String(s || "").replace(/\s+/g, " ").trim();
+
+    // cloneNode does not copy the chosen option of a select, so read it from the screen table (before anything is removed)
+    const screenSelects = table.querySelectorAll("select");
+    clone.querySelectorAll("select").forEach((el, i) => {
+        const src = screenSelects[i];
+        const opt = src && src.selectedIndex >= 0 ? src.options[src.selectedIndex] : null;
+        el.replaceWith(document.createTextNode(opt ? plain(opt.text) : ""));
+    });
+
+    clone.querySelectorAll(".noexport, .no-export, button, script").forEach(el => el.remove());
+    clone.querySelectorAll("input").forEach(el => {
+        const type = (el.getAttribute("type") || "text").toLowerCase();
+        if (["checkbox", "radio", "hidden", "button", "submit", "reset", "file", "image"].includes(type)) {
+            el.remove();
+        } else {
+            el.replaceWith(document.createTextNode(el.value || ""));
+        }
+    });
+    clone.querySelectorAll("textarea").forEach(el => el.replaceWith(document.createTextNode(el.value || "")));
+    clone.querySelectorAll("td.employeename").forEach(td => {
+        const a = td.querySelector("a");
+        if (a) td.textContent = plain(a.textContent);
+    });
+    clone.querySelectorAll("a").forEach(a => a.replaceWith(document.createTextNode(plain(a.textContent))));
+    return clone;
+}
+
 async function gridtoexcel_withfilter_chunk(tblid, filename, orientationtype, callback, filter = true, frozen = true) {
     const table = document.getElementById(tblid);
     const workbook = new ExcelJS.Workbook();

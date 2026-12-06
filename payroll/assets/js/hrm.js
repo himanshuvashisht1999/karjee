@@ -979,8 +979,12 @@ function empBuildRow(emp, sno) {
             ? `<span class="badge bg-danger">Resigned</span>`
             : `<span class="badge bg-secondary">${empEsc(emp.Status || "-")}</span>`;
 
+    // login role 0-2 (admin): resigned employee gets a button to change the resignation or undo it
+    const isAdminLogin = parseInt($("body").data("loginroleid"), 10) < 3;
     const actionHtml = isResigned
-        ? `<span class="badge bg-danger">Resigned</span>`
+        ? (isAdminLogin
+            ? `<button class="btn btn-sm btn-outline-danger emp-resign-edit" title="Change resignation date / remark, or undo the resignation"><i class="ti ti-edit me-1"></i>Resignation</button>`
+            : `<span class="badge bg-danger">Resigned</span>`)
         : `<button class="btn btn-sm btn-primary" onclick="gotoCompletebasicdetails(${parseInt(emp.EmployeeID, 10)})">Edit / View</button>
            <i class="btn ti ti-trash text-danger deletemodal" style="font-size: 22px;" title="Remove"></i>`;
 
@@ -5516,9 +5520,11 @@ function updateCalculatedAttendanceSummary() {
 }
 
 // Excel Export
+// Excel gets plain text only: no links, no tick boxes / buttons, no Action column,
+// and the employee name cell has only "ID - Name" (cleanTableForExcel in export_grid_excel.js)
 function exportSalaryToExcel(exporttblid) {
     let table = document.getElementById(exporttblid);
-    let wb = XLSX.utils.table_to_book(table);
+    let wb = XLSX.utils.table_to_book(cleanTableForExcel(table));
     XLSX.writeFile(wb, "Salary_Report.xlsx");
 }
 
@@ -5613,16 +5619,17 @@ function saveCalculatedAttendance(yearmonthbtndropid, viewcalculatedAtttblid) {
             }
 
             let result = res.result ?? [];
-            let inserted = 0, updated = 0;
+            let inserted = 0, updated = 0, locked = 0;
 
-            // Count insert/update results
+            // Count insert/update results (locked = salary already sent for payment, attendance kept as it is)
             result.forEach(r => {
                 if (r.status === "inserted") inserted++;
                 if (r.status === "updated") updated++;
+                if (r.status === "locked") locked++;
             });
 
             let totalSaved = inserted + updated;
-            let failed = Math.max(0, tblRowCount - totalSaved);
+            let failed = Math.max(0, tblRowCount - totalSaved - locked);
 
             // Create categorized color-coded HTML message
             let badgesHtml = "";
@@ -5631,6 +5638,9 @@ function saveCalculatedAttendance(yearmonthbtndropid, viewcalculatedAtttblid) {
             }
             if (updated > 0) {
                 badgesHtml += `<span class="badge bg-primary p-2 fs-13 shadow-sm" style="font-size: 0.85rem;"><i class="ti ti-refresh me-1"></i> ${updated} Existing Employee(s) Attendance Updated</span> `;
+            }
+            if (locked > 0) {
+                badgesHtml += `<span class="badge bg-dark p-2 fs-13 shadow-sm" style="font-size: 0.85rem;"><i class="ti ti-lock me-1"></i> ${locked} Sent for Payment (not changed)</span> `;
             }
             if (failed > 0) {
                 badgesHtml += `<span class="badge bg-danger p-2 fs-13 shadow-sm" style="font-size: 0.85rem;"><i class="ti ti-alert-triangle me-1"></i> ${failed} Failed</span> `;
@@ -5969,7 +5979,9 @@ $(document).on("keyup input change blur", "#Salarycalculateddatatbl .advdeductio
     calculateSalaryAuditSummary();
 });
 
-function showCalculatedSalary(yearmonthbtndropid) {
+// opts.skipSavedPopup: true after "Recalculate Salary" (no "already calculated, view report?" popup)
+function showCalculatedSalary(yearmonthbtndropid, opts) {
+    opts = opts || {};
     CalculatedSalaryData(yearmonthbtndropid, function (res) {
         let companyid = $("body").data("companyid");
         let subcompanyid = $("body").data("subcompanyid");
@@ -5993,7 +6005,7 @@ function showCalculatedSalary(yearmonthbtndropid) {
                             calcc++;
                         }
                     });
-                    if (calcc === 0) {
+                    if (calcc === 0 && !opts.skipSavedPopup) {
                         Swal.fire({
                             title: "Salary has been already calculated",
                             text: "Do you want to view the report?",
@@ -6103,9 +6115,12 @@ function saveCalculatedSalary(yearmonthbtndropid, CalculatedSalarytblid) {
             }
             if (res && res.length > 0) {
                 let errorDetails = [];
+                let skippedDetails = [];   // already sent for payment: kept as it is
                 for (let i = 0; i < res.length; i++) {
                     if (res[i].status == "success" || res[i].status == "Success" || res[i].status == 1) {
                         sccsscount++;
+                    } else if (res[i].status == "skipped") {
+                        skippedDetails.push((res[i].employeename || 'Employee') + ": " + (res[i].message || "Not changed"));
                     } else {
                         errorDetails.push((res[i].employeename || 'Employee') + ": " + (res[i].message || "Error"));
                     }
@@ -6114,15 +6129,22 @@ function saveCalculatedSalary(yearmonthbtndropid, CalculatedSalarytblid) {
                     if (typeof setActiveWorkflowStep === 'function') {
                         setActiveWorkflowStep(4);
                     }
+                    if (typeof refreshRecalcSalaryBtn === 'function') {
+                        refreshRecalcSalaryBtn(yearmonthbtndropid);
+                    }
 
                     let summaryText = `Successfully processed salary for ${sccsscount} employee(s).`;
+                    if (skippedDetails.length > 0) {
+                        summaryText += `<br><small class="text-secondary">${skippedDetails.length} already sent for payment, not changed:<br>${skippedDetails.join('<br>')}</small>`;
+                    }
                     if (errorDetails.length > 0) {
                         summaryText += `<br><small class="text-danger">${errorDetails.join('<br>')}</small>`;
                     }
+                    const allDone = (errorDetails.length === 0);
                     Swal.fire({
-                        title: sccsscount === trlenghtsltbl ? "Salary Saved Successfully" : "Salary Partially Saved",
+                        title: allDone ? "Salary Saved Successfully" : "Salary Partially Saved",
                         html: summaryText + "<br><br>Do you want to view the report?",
-                        icon: sccsscount === trlenghtsltbl ? "success" : "warning",
+                        icon: allDone ? "success" : "warning",
                         showCancelButton: true,
                         confirmButtonColor: "#3085d6",
                         cancelButtonColor: "#6c757d",
@@ -6133,6 +6155,12 @@ function saveCalculatedSalary(yearmonthbtndropid, CalculatedSalarytblid) {
                             let dropyearmonthval = $("#" + yearmonthbtndropid).length ? $("#" + yearmonthbtndropid).val() : yearmonthbtndropid;
                             getSalaryReports(dropyearmonthval);
                         }
+                    });
+                } else if (skippedDetails.length > 0 && errorDetails.length === 0) {
+                    Swal.fire({
+                        title: "Nothing changed",
+                        html: "Salary of these employees is already sent for payment, so it was not changed:<br><small>" + skippedDetails.join('<br>') + "</small>",
+                        icon: "info"
                     });
                 } else {
                     let errText = errorDetails.length > 0 ? errorDetails.join('<br>') : "Failed to Save Salary. Please check error logs.";
@@ -6979,6 +7007,9 @@ function showEmployeeDetails(row) {
                 }
                 if (svc.late_punch) {
                     svcNotes.push(`Punch found after the resignation date (<b>${svc.dor}</b>), so days are counted till <b>${svc.to}</b>. Please check the resignation date in Employee master.`);
+                }
+                if (svc.no_attendance) {
+                    svcNotes.push(`No present, half day or leave this month, so week offs and holidays are not paid.`);
                 }
                 $("#attServiceNote").html(svcNotes.map(function (t) { return `<div><i class="ti ti-info-circle me-1"></i>${t}</div>`; }).join("")).toggleClass("d-none", svcNotes.length === 0);
 

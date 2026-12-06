@@ -1110,6 +1110,151 @@ if ($action == "EmployeeRegistration") {
             "message" => $e->getMessage()
         ]);
     }
+} else if ($action == "updateEmployeeResignation") {
+    // Admin (login role 0-2) changes the resignation date / remark of a resigned employee (mode=save),
+    // or undoes a resignation made by mistake (mode=undo): employee and login become active again.
+    if (session_status() === PHP_SESSION_NONE) {
+        session_start();
+    }
+    $sessLoginId = $_SESSION['loginid'] ?? '';
+    if (empty($_SESSION['sessionid']) || $_SESSION['sessionid'] !== session_id() || $sessLoginId === '') {
+        echo json_encode(["status" => "error", "message" => "Please login again."]);
+        exit;
+    }
+
+    // Take the role from the login table, not from the browser
+    $loginroleid = 99;
+    $loginname = $sessLoginId;
+    $lgStmt = $authconn->prepare("SELECT loginroleid, loginname FROM login_user_master WHERE loginid=? AND (tedit IS NULL OR tedit='') LIMIT 1");
+    if ($lgStmt) {
+        $lgStmt->bind_param("s", $sessLoginId);
+        $lgStmt->execute();
+        $lgRow = $lgStmt->get_result()->fetch_assoc();
+        $lgStmt->close();
+        if ($lgRow) {
+            $loginroleid = intval($lgRow['loginroleid']);
+            $loginname = $lgRow['loginname'] ?: $sessLoginId;
+        }
+    }
+    if ($loginroleid > 2) {
+        echo json_encode(["status" => "error", "message" => "Only admin can change a resignation."]);
+        exit;
+    }
+
+    $projectid = intval($_POST['projectid'] ?? 0);
+    $employeeid = intval($_POST['employeeid'] ?? 0);
+    $mode = trim($_POST['mode'] ?? '');
+    $newDor = trim($_POST['dor'] ?? '');
+    $newRemark = trim($_POST['remark'] ?? '');
+
+    if (!in_array($mode, ["save", "undo"], true) || !$projectid || !$employeeid) {
+        echo json_encode(["status" => "error", "message" => "Missing details. Please refresh the page and try again."]);
+        exit;
+    }
+
+    $stmt = $hrmconn->prepare("SELECT EmployeeID, Status, DateOfJoining, DateOfResignation, remark, loginid FROM hrm_EmployeesMaster WHERE EmployeeID=? AND projectid=? LIMIT 1");
+    $stmt->bind_param("ii", $employeeid, $projectid);
+    $stmt->execute();
+    $emp = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!$emp || strtolower(trim($emp['Status'] ?? '')) !== 'resigned') {
+        echo json_encode(["status" => "error", "message" => "This employee is not in the resigned list. Please refresh the page."]);
+        exit;
+    }
+
+    $oldDor = payrollValidDate($emp['DateOfResignation'] ?? '');
+    $doj = payrollValidDate($emp['DateOfJoining'] ?? '');
+    $checkFrom = "";   // salary months from here on must not be sent for payment yet
+
+    if ($mode === "save") {
+        $dt = DateTime::createFromFormat('Y-m-d', $newDor);
+        if (!$dt || $dt->format('Y-m-d') !== $newDor) {
+            echo json_encode(["status" => "error", "message" => "Please select a valid resignation date."]);
+            exit;
+        }
+        if ($newRemark === '') {
+            echo json_encode(["status" => "error", "message" => "Please enter the resignation remark."]);
+            exit;
+        }
+        if ($doj !== '' && $newDor < $doj) {
+            echo json_encode(["status" => "error", "message" => "Resignation date cannot be before the joining date (" . date('d/m/Y', strtotime($doj)) . ")."]);
+            exit;
+        }
+        if ($newDor !== $oldDor) {
+            $checkFrom = ($oldDor !== '' && $oldDor < $newDor) ? $oldDor : $newDor;
+        }
+    } else {
+        $checkFrom = $oldDor;
+    }
+
+    // Salary already sent for payment for that month or later: the resignation must not change any more
+    if ($checkFrom !== '') {
+        $fromYm = intval(date('Y', strtotime($checkFrom))) * 100 + intval(date('n', strtotime($checkFrom)));
+        $projectidStr = (string)$projectid;
+        $payStmt = $hrmconn->prepare("SELECT SalaryYear, SalaryMonth, requestno FROM hrm_EmployeeCalculatedSalary
+                                      WHERE EmployeeID=? AND ProjectID=? AND requestno IS NOT NULL AND requestno<>''
+                                        AND (SalaryYear * 100 + SalaryMonth) >= ?
+                                      ORDER BY SalaryYear, SalaryMonth LIMIT 1");
+        $payStmt->bind_param("isi", $employeeid, $projectidStr, $fromYm);
+        $payStmt->execute();
+        $payRow = $payStmt->get_result()->fetch_assoc();
+        $payStmt->close();
+        if ($payRow) {
+            $monthName = date('M Y', mktime(0, 0, 0, intval($payRow['SalaryMonth']), 1, intval($payRow['SalaryYear'])));
+            $what = ($mode === "undo") ? "the resignation cannot be undone" : "the resignation date cannot be changed";
+            echo json_encode(["status" => "error", "message" => "Salary of " . $monthName . " is already sent for payment (Request No. " . $payRow['requestno'] . "), so " . $what . ". You can still change the remark."]);
+            exit;
+        }
+    }
+
+    $updatedate = date('Y-m-d H:i:s');
+
+    if ($mode === "save") {
+        $stmt = $hrmconn->prepare("UPDATE hrm_EmployeesMaster SET DateOfResignation=?, remark=?, updated_at=? WHERE EmployeeID=? AND projectid=?");
+        $stmt->bind_param("sssii", $newDor, $newRemark, $updatedate, $employeeid, $projectid);
+        if (!$stmt->execute()) {
+            echo json_encode(["status" => "error", "message" => "Could not save. Please try again."]);
+            exit;
+        }
+        $stmt->close();
+        echo json_encode(["status" => "success", "message" => "Resignation details saved."]);
+        exit;
+    }
+
+    // mode = undo: employee back to Active, login access back on (only if the resignation had turned it off)
+    $note = "Resignation cancelled on " . date('d/m/Y') . " by " . $loginname
+        . " (was resigned on " . ($oldDor !== '' ? date('d/m/Y', strtotime($oldDor)) : '-')
+        . (trim($emp['remark'] ?? '') !== '' ? ": " . trim($emp['remark']) : "") . ")";
+    $emploginid = trim((string)($emp['loginid'] ?? ''));
+
+    $hrmconn->begin_transaction();
+    $authconn->begin_transaction();
+    try {
+        $stmt = $hrmconn->prepare("UPDATE hrm_EmployeesMaster SET Status='Active', DateOfResignation=NULL, remark=?, tedit=NULL, updated_at=? WHERE EmployeeID=? AND projectid=?");
+        $stmt->bind_param("ssii", $note, $updatedate, $employeeid, $projectid);
+        if (!$stmt->execute()) {
+            throw new Exception("Could not update the employee.");
+        }
+        $stmt->close();
+
+        if ($emploginid !== '') {
+            $stmt = $authconn->prepare("UPDATE login_user_master SET isActive='yes', tedit=NULL WHERE loginid=? AND tedit='Resigned'");
+            $stmt->bind_param("s", $emploginid);
+            if (!$stmt->execute()) {
+                throw new Exception("Could not turn the login back on.");
+            }
+            $stmt->close();
+        }
+
+        $hrmconn->commit();
+        $authconn->commit();
+        echo json_encode(["status" => "success", "message" => "Resignation undone. Employee is Active again and login access is back on."]);
+    } catch (Exception $e) {
+        $hrmconn->rollback();
+        $authconn->rollback();
+        echo json_encode(["status" => "error", "message" => $e->getMessage()]);
+    }
+    exit;
 } else if ($action == "fetchEmployeeData_callback") {
     // Ensure all expected POST parameters exist before using them
     $companyid = isset($_POST['companyid']) ? $_POST['companyid'] : null;

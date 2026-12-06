@@ -671,10 +671,8 @@ include('header.php');
 
     function exportEmployeeExcel(titleText = "Employee Attendance Report") {
         const table = document.getElementById("empAttendanceviewtbl");
-        // Clone table
-        const clone = table.cloneNode(true);
-        // Remove no-export columns
-        clone.querySelectorAll(".no-export").forEach(el => el.remove());
+        // Plain-text copy: no links, no buttons, no no-export columns
+        const clone = cleanTableForExcel(table);
         // Convert to worksheet
         const ws = XLSX.utils.table_to_sheet(clone);
         // Add title

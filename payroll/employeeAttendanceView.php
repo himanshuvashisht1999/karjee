@@ -393,10 +393,8 @@ if (isset($_GET['vw']) == 1) {
             return;
         }
 
-        // Clone table
-        const clone = table.cloneNode(true);
-        // Remove no-export columns
-        clone.querySelectorAll(".no-export").forEach(el => el.remove());
+        // Plain-text copy: no links (map pins), no buttons, no no-export columns
+        const clone = cleanTableForExcel(table);
         // Convert table to worksheet (ONLY ONCE)
         const ws = XLSX.utils.table_to_sheet(clone, { origin: "A3" });
         // Add title at top

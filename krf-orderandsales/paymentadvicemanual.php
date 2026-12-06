@@ -2286,11 +2286,20 @@ if (isset($_GET['dz'])) {
     updateSelectedTotal();
   });
 
+  // Money received (Cash / Cheque / UPI) can be more than the selected orders' balance:
+  // the extra is saved as advance for the farmer. Not for Credit (₹0) or Credit Note.
+  function canKeepExtraAsAdvance() {
+    const src = $('input[name="sourceofpayment"]:checked').val() || '';
+    return src !== 'credit' && src !== 'creditnote';
+  }
+
   // Handle Individual Amount Change
   $(document).on('input', '.order-received-amount', function () {
     const totalToAllocate = parseFloat($("#amount").val()) || 0;
-    const index = $(this).attr('id').split('_')[1];
-    
+    // id is order_amount_<n>: split('_')[1] gave "amount", so this box was counted as an "other" order
+    // and anything above half the received amount was cut down
+    const index = String($(this).attr('id')).replace('order_amount_', '');
+
     // Calculate total of OTHER orders
     let otherSum = 0;
     $('.order-checkbox:checked').each(function () {
@@ -2300,8 +2309,19 @@ if (isset($_GET['dz'])) {
       }
     });
 
-    const currentVal = parseFloat($(this).val()) || 0;
+    let currentVal = parseFloat($(this).val()) || 0;
     const maxAllowedForThis = totalToAllocate - otherSum;
+
+    // An order takes at most its own balance; whatever is left over goes to advance
+    const orderBal = parseFloat($(this).data('balance'));
+    const $capHint = $(`#order_cap_hint_${index}`);
+    if (canKeepExtraAsAdvance() && !isNaN(orderBal) && currentVal > orderBal + 0.001) {
+      $(this).val(orderBal.toFixed(2));
+      currentVal = orderBal;
+      $capHint.html(`<i class="fa fa-info-circle mr-1"></i>This order's balance is ₹${orderBal.toFixed(2)}. The extra amount will be saved as advance for this farmer.`).removeClass('d-none');
+    } else {
+      $capHint.addClass('d-none').html('');
+    }
 
     if (currentVal > maxAllowedForThis) {
       const orderTotalForInput = parseFloat($(`#provisionalordercheck_${index}`).data('total')) || 0;
@@ -2364,7 +2384,16 @@ if (isset($_GET['dz'])) {
     });
 
     $('#selected_total_display').text(sum.toFixed(2));
-    
+
+    // Left over from the received amount -> saved as advance for the farmer
+    const extraAdv = Math.round((totalReceived - sum) * 100) / 100;
+    if (canKeepExtraAsAdvance() && $('.order-checkbox:checked').length > 0 && extraAdv > 0.009) {
+      $('#extra_advance_amount').text(extraAdv.toFixed(2));
+      $('#extra_advance_wrap').removeClass('d-none');
+    } else {
+      $('#extra_advance_wrap').addClass('d-none');
+    }
+
     if (sum > totalReceived) {
       $('#selected_total_display').addClass('text-danger').removeClass('text-success');
       return false;
@@ -2381,12 +2410,20 @@ if (isset($_GET['dz'])) {
     let sumConfirmed = 0;
     let totalReceived = parseFloat($("#amount").val()) || 0;
     const isCreditSel = $('input[name="sourceofpayment"]:checked').val() === 'credit';
+    const keepAdvance = canKeepExtraAsAdvance();
 
     $('.order-checkbox:checked').each(function () {
       const index = $(this).attr('id').split('_')[1];
       const psono = $(this).data('psono');
       const amtInput = $(`#order_amount_${index}`);
-      const amt = parseFloat(amtInput.val()) || 0;
+      let amt = parseFloat(amtInput.val()) || 0;
+
+      // Never more than the order's own balance; the rest becomes advance
+      const orderBal = parseFloat(amtInput.data('balance'));
+      if (keepAdvance && !isNaN(orderBal) && amt > orderBal + 0.001) {
+        amt = orderBal;
+        amtInput.val(orderBal.toFixed(2));
+      }
 
       if (isCreditSel) {
         // Credit (pay later): every selected order gets ₹0
@@ -2417,7 +2454,42 @@ if (isset($_GET['dz'])) {
       return;
     }
 
-    if (!isCreditSel && Math.abs(sumConfirmed - totalReceived) > 0.01) {
+    sumConfirmed = Math.round(sumConfirmed * 100) / 100;
+    const extraAdvance = Math.round((totalReceived - sumConfirmed) * 100) / 100;
+
+    if (!isCreditSel && keepAdvance && extraAdvance < -0.01) {
+      Swal.fire("Amount Too High", `The amount for the selected orders (₹${sumConfirmed.toFixed(2)}) is more than the amount received (₹${totalReceived.toFixed(2)}). Please lower it.`, "error");
+      return;
+    }
+
+    if (!isCreditSel && keepAdvance && extraAdvance > 0.01) {
+      // More money received than the selected orders need: save the extra as advance for the farmer
+      const farmerName = $('<div>').text($('#clientname').val() || 'this farmer').html();
+      Swal.fire({
+        title: "Save Extra Amount as Advance?",
+        html: `
+          <div class="text-left font-weight-normal" style="font-size: 0.95rem; color: #1e293b;">
+            <p class="mb-1"><b>Amount Received:</b> <span class="text-dark font-weight-bold">₹${totalReceived.toFixed(2)}</span></p>
+            <p class="mb-1"><b>Against Selected Order(s):</b> <span class="text-primary font-weight-bold">₹${sumConfirmed.toFixed(2)}</span></p>
+            <p class="mb-1"><b>Extra Amount:</b> <span class="text-success font-weight-bold">₹${extraAdvance.toFixed(2)}</span></p>
+            <hr class="my-2">
+            <p class="mb-0 mt-2 text-dark">The extra <b>₹${extraAdvance.toFixed(2)}</b> will be saved as <b>advance</b> for <b>${farmerName}</b>. It can be used for a later order.</p>
+          </div>
+        `,
+        icon: "question",
+        showCancelButton: true,
+        confirmButtonText: "Yes, Save as Advance",
+        cancelButtonText: "Go Back",
+        confirmButtonColor: "#1e3c72"
+      }).then(function (r) {
+        if (!r.isConfirmed) return;
+        selectedOrders.push({ psono: '', amount: extraAdvance, is_advance: 1 });
+        finishOrderSelection(selectedOrders);
+      });
+      return;
+    }
+
+    if (!isCreditSel && !keepAdvance && Math.abs(sumConfirmed - totalReceived) > 0.01) {
       if ($('.order-checkbox:checked').length === 1) {
         // Single order selected: auto-sync total voucher amount to confirmed allocation
         $('#amount').val(sumConfirmed.toFixed(2)).trigger('input');
@@ -2441,6 +2513,11 @@ if (isset($_GET['dz'])) {
       }
     }
 
+    finishOrderSelection(selectedOrders);
+  });
+
+  // Puts the confirmed order list (and the extra-advance row, if any) into the form and submits it
+  function finishOrderSelection(selectedOrders) {
     // Detail remarks if box packing was specified
     let boxBreakdownRemarks = [];
     $('.order-checkbox:checked').each(function () {
@@ -2481,17 +2558,17 @@ if (isset($_GET['dz'])) {
     }
     $('#multi_order_data').val(orderDataJson);
 
-    // Update main display
-    $('#invoiceno').val(selectedOrders.map(o => o.psono).join(', '));
+    // Update main display (the advance row has no order number)
+    $('#invoiceno').val(selectedOrders.filter(o => o.psono).map(o => o.psono).join(', '));
 
     window.orderSelectionConfirmed = true;
     $('#pamotherModal').modal('hide');
     $('#savepaymentdatabtn').show();
     $("#fetchthedata").hide();
-    
+
     // Auto-submit the form after mapping
     $("#advancePaymentForm").submit();
-  });
+  }
 
   $(document).ready(function () {
     var clienttemp = '<?php echo $clientname; ?>';
@@ -2522,6 +2599,7 @@ if (isset($_GET['dz'])) {
           if (Array.isArray(orders) && orders.length > 0) {
             let sumPending = 0;
             orders.forEach(o => {
+              if (o.is_advance) return; // extra kept as advance is not order pending
               let tot = parseFloat(o.total_amount || 0);
               let pd = parseFloat(o.paid_amount || 0);
               if (tot > 0) sumPending += Math.max(0, tot - pd);
@@ -2889,11 +2967,21 @@ if (isset($_GET['dz'])) {
       const targetPso = $('#invoiceno').val() || '<?php echo $psono; ?>';
       const creditPendingTxt = $('#creditSalePendingText').text();
       const confirmTitle = isCreditNote ? "Confirm Credit Note Payment" : (isCreditSale ? "Give on Credit?" : "Confirm Payment");
+      // Extra amount kept as advance (row with is_advance from the order selection popup)
+      let extraAdvanceAmt = 0;
+      try {
+        const modRows = JSON.parse($('#multi_order_data').val() || '[]');
+        if (Array.isArray(modRows)) {
+          modRows.forEach(o => { if (o && o.is_advance) extraAdvanceAmt += parseFloat(o.amount) || 0; });
+        }
+      } catch (e) { extraAdvanceAmt = 0; }
       const confirmText = isCreditNote
         ? `Are you sure you want to apply Credit Note ${$("#creditnote_no").val()} (₹${Number(amount).toFixed(2)}) against Provisional Order #${targetPso} for confirmation and fulfillment?`
         : (isCreditSale
           ? `₹0 will be recorded now for Order #${targetPso}. The full amount ${creditPendingTxt} stays pending and the client pays later. The invoice can then be saved and plants dispatched.`
-          : "Are you sure you want to submit this payment?");
+          : (extraAdvanceAmt > 0.009
+            ? `₹${(Number(amount) - extraAdvanceAmt).toFixed(2)} will be saved against Order #${targetPso} and the extra ₹${extraAdvanceAmt.toFixed(2)} as advance for ${clientname}. Submit this payment?`
+            : "Are you sure you want to submit this payment?"));
 
       Swal.fire({
         title: confirmTitle,
@@ -3146,9 +3234,11 @@ if (isset($_GET['dz'])) {
               </span>
             </div>
           `);
-          let alertNotice = isCn 
-            ? 'Select the provisional order to apply Credit Note ₹' + totalToAllocate.toFixed(2) + ' for fulfillment and confirmation.' 
-            : 'Select orders and enter the amount for each. The sum cannot exceed ₹' + totalToAllocate.toFixed(2);
+          let alertNotice = isCn
+            ? 'Select the provisional order to apply Credit Note ₹' + totalToAllocate.toFixed(2) + ' for fulfillment and confirmation.'
+            : (canKeepExtraAsAdvance()
+              ? 'Select orders and enter the amount for each (up to the order balance). Any amount left from ₹' + totalToAllocate.toFixed(2) + ' will be saved as advance for this farmer.'
+              : 'Select orders and enter the amount for each. The sum cannot exceed ₹' + totalToAllocate.toFixed(2));
           let content = '<div class="alert alert-info border-left-primary py-2 mb-3">' + alertNotice + '</div>';
 
           content += '<div class="list-group">';
@@ -3343,9 +3433,11 @@ if (isset($_GET['dz'])) {
                                    value="0.00"
                                    max="${netBalance.toFixed(2)}"
                                    step="0.01"
+                                   data-balance="${netBalance.toFixed(2)}"
                                    data-plant="${itemsPlantAmount.toFixed(2)}"
                                    data-box="${boxPackingAmount.toFixed(2)}">
                         </div>
+                        <div class="small text-info font-weight-bold mt-1 d-none" id="order_cap_hint_${i}"></div>
                         ${boxPackingControlHtml}
                     </div>
                     <div class="d-flex w-100 justify-content-between mt-2 align-items-center">
@@ -3361,6 +3453,10 @@ if (isset($_GET['dz'])) {
                 <div class="font-weight-bold">
                    <span class="text-dark mr-2">Allocated:</span>
                    <span id="selected_total_display" class="h5 mb-0 text-success">₹0.00</span>
+                   <span id="extra_advance_wrap" class="ml-4 d-none">
+                     <span class="text-dark mr-2">Extra as Advance:</span>
+                     <span class="h5 mb-0 text-info">₹<span id="extra_advance_amount">0.00</span></span>
+                   </span>
                 </div>
                 <button type="button" class="btn btn-primary" id="confirmOrderSelection">
                   <i class="fa fa-check-circle mr-1"></i> Confirm Selection

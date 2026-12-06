@@ -578,6 +578,41 @@ if($action=="GetClientCreditNotes"){
 		}
 	}
 
+	// Extra amount above the selected orders' balance, kept as advance for the farmer.
+	// The order selection popup sends it as a row with no order number and is_advance = 1.
+	// It is worked out again here (amount received - order rows) so the rows always add up.
+	// Never for Credit (₹0) or Credit Note.
+	$extraAdvanceAmt = 0;
+	$extraAdvanceOrderNos = [];
+	if (is_array($orders) && !empty($orders)) {
+		$hasAdvanceRow = false;
+		$orderRows = [];
+		$orderRowsSum = 0;
+		foreach ($orders as $o) {
+			if (!empty($o['is_advance']) && trim((string)($o['psono'] ?? '')) === '') {
+				$hasAdvanceRow = true;
+				continue;
+			}
+			$orderRows[] = $o;
+			$orderRowsSum += floatval($o['amount'] ?? 0);
+			if (!empty($o['psono'])) {
+				$extraAdvanceOrderNos[] = $o['psono'];
+			}
+		}
+		if ($hasAdvanceRow && !$isCreditSale && !$isCreditNote && !empty($orderRows)) {
+			$extraAdvanceAmt = round($amount - $orderRowsSum, 2);
+		}
+		$orders = $orderRows;
+		if ($extraAdvanceAmt > 0.009) {
+			// Saved first, so the order rows stay last (the reply below uses the last order)
+			array_unshift($orders, ['psono' => '', 'amount' => $extraAdvanceAmt, 'is_advance' => 1]);
+		} else {
+			$extraAdvanceAmt = 0;
+		}
+	}
+	$realOrderCount = count($orders) - ($extraAdvanceAmt > 0 ? 1 : 0);
+	$extraAdvanceSaved = false;
+
 	// 1. Specific validation for required fields
 	if (empty(trim($clientName))) {
 		echo json_encode(["status" => "error", "message" => "Client Name is missing."]);
@@ -739,6 +774,7 @@ if($action=="GetClientCreditNotes"){
 	foreach ($orders as $orderItem) {
 		$current_psono = $orderItem['psono'] ?? '';
 		$current_amount = floatval($orderItem['amount'] ?? 0);
+		$isExtraAdvance = !empty($orderItem['is_advance']) && $current_psono === '';
 		if ($current_amount <= 0 && count($orders) === 1) {
 			$current_amount = floatval($amount);
 		}
@@ -776,8 +812,11 @@ if($action=="GetClientCreditNotes"){
 			$item_otherdiscount = floatval($orderItem['special_discount']);
 		} else if (isset($orderItem['otherdiscount']) && is_numeric($orderItem['otherdiscount'])) {
 			$item_otherdiscount = floatval($orderItem['otherdiscount']);
-		} else if ($passed_special_discount > 0 && count($orders) === 1) {
+		} else if ($passed_special_discount > 0 && $realOrderCount === 1) {
 			$item_otherdiscount = $passed_special_discount;
+		}
+		if ($isExtraAdvance) {
+			$item_otherdiscount = 0; // the extra advance never carries a discount
 		}
 
 		// Resolve clientid, clientName, clientmobileno if empty or '0'
@@ -798,7 +837,9 @@ if($action=="GetClientCreditNotes"){
 
 		// Calculate target invoice amount (balance due)
 		$target_invoice_amount = 0;
-		if (isset($orderItem['invoice_amount']) && is_numeric($orderItem['invoice_amount'])) {
+		if ($isExtraAdvance) {
+			// no order -> no balance to match
+		} else if (isset($orderItem['invoice_amount']) && is_numeric($orderItem['invoice_amount'])) {
 			$target_invoice_amount = floatval($orderItem['invoice_amount']);
 		} else if ($passed_invoice_amount > 0) {
 			$target_invoice_amount = $passed_invoice_amount;
@@ -937,6 +978,18 @@ if($action=="GetClientCreditNotes"){
 			}
 		}
 
+		// The extra advance row: saved like a normal client advance (no order, purpose advancepayment)
+		$row_purpose = $purpose;
+		if ($isExtraAdvance) {
+			$row_purpose = 'advancepayment';
+			$inv_advanceamount = $current_amount;
+			$inv_roundoffamount = 0.00;
+			$inv_otherdiscount = 0.00;
+			// "Rs." not the rupee sign: this table is latin1 and stores the sign as "?"
+			$advNote = "Advance: extra Rs. " . number_format($current_amount, 2) . " received with payment for Order #" . implode(', ', $extraAdvanceOrderNos);
+			$inv_remarks = trim($remarks) === '' ? $advNote : ($advNote . ' | ' . trim($remarks));
+		}
+
 		// Check if otherdiscount column exists in advance_payment_transactions
 		static $aptColChecked = false;
 		if (!$aptColChecked) {
@@ -970,7 +1023,7 @@ if($action=="GetClientCreditNotes"){
 					$inv_roundoffamount,
 					$utrnumber,
 					$paymentdate,
-					$purpose,
+					$row_purpose,
 					$source,
 					$receivedtoaccountid,
 					$inv_remarks,
@@ -999,7 +1052,7 @@ if($action=="GetClientCreditNotes"){
 				$inv_otherdiscount,
 				$utrnumber,
 				$paymentdate,
-				$purpose,
+				$row_purpose,
 				$source,
 				$receivedtoaccountid,
 				$inv_remarks,
@@ -1015,6 +1068,9 @@ if($action=="GetClientCreditNotes"){
 		if ($stmt->execute()) {
 			$last_psono = $current_psono;
 			$success_count++;
+			if ($isExtraAdvance) {
+				$extraAdvanceSaved = true;
+			}
 			$insertedAptId = $stmt->insert_id ?: $krfconn->insert_id;
 
 			if ($isCreditSale) {
@@ -1187,9 +1243,14 @@ if($action=="GetClientCreditNotes"){
 		} else if (isset($inv_otherdiscount) && $inv_otherdiscount > 0) {
 			$extraNote = " (Other Discount: ₹ " . number_format($inv_otherdiscount, 2) . ")";
 		}
+		$orderRowsSaved = $success_count - ($extraAdvanceSaved ? 1 : 0);
+		$advanceNote = $extraAdvanceSaved
+			? " Extra ₹ " . number_format($extraAdvanceAmt, 2) . " saved as advance for {$clientName}."
+			: "";
 		echo json_encode([
 			"status" => "success",
-			"message" => "Payment advice logged as Unverified{$extraNote} for $success_count order(s). WhatsApp alert sent to Accounts Department (ACDP) for verification.",
+			"message" => "Payment advice logged as Unverified{$extraNote} for $orderRowsSaved order(s).{$advanceNote} WhatsApp alert sent to Accounts Department (ACDP) for verification.",
+			"extra_advance" => $extraAdvanceSaved ? $extraAdvanceAmt : 0,
 			"psono" => $last_psono,
 			"sono" => "",
 			"verification" => "unverified",

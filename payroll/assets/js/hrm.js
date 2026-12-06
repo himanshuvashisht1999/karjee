@@ -5788,15 +5788,18 @@ function calculateReportSummary() {
     let totalEPF = 0;
     let totalESIC = 0;
     let totalITax = 0;
+    let totalAdv = 0;
     let totalOther = 0;
     let totalNetPayable = 0;
     let totalEmployerEPF = 0;
     let totalEmployerESIC = 0;
     let visibleCount = 0;
 
+    // columns: 0 S.No, 1 Name, 2 Days, 3 Basic, 4 HRA, 5 Conv, 6 Allow, 7 Arrear, 8 EPF, 9 ESIC,
+    //          10 ITax, 11 Adv. Deduct, 12 Other, 13 Net, 14 Action
     $("#empPayslipsalry_tbl tbody tr:visible").each(function () {
         let tds = $(this).find("td");
-        if (tds.length < 13) return;
+        if (tds.length < 14) return;
 
         let days = parseFloat(tds.eq(2).text().trim()) || 0;
         let basic = parseFloat(tds.eq(3).text().trim()) || 0;
@@ -5807,8 +5810,9 @@ function calculateReportSummary() {
         let epf = parseFloat(tds.eq(8).text().trim()) || 0;
         let esic = parseFloat(tds.eq(9).text().trim()) || 0;
         let itax = parseFloat(tds.eq(10).text().trim()) || 0;
-        let other = parseFloat(tds.eq(11).text().trim()) || 0;
-        let net = parseFloat(tds.eq(12).text().trim()) || 0;
+        let adv = parseFloat(tds.eq(11).text().trim()) || 0;
+        let other = parseFloat(tds.eq(12).text().trim()) || 0;
+        let net = parseFloat(tds.eq(13).text().trim()) || 0;
         let erEpf = parseFloat($(this).attr("data-employer-epf")) || 0;
         let erEsic = parseFloat($(this).attr("data-employer-esic")) || 0;
 
@@ -5825,6 +5829,7 @@ function calculateReportSummary() {
         totalEPF += epf;
         totalESIC += esic;
         totalITax += itax;
+        totalAdv += adv;
         totalOther += other;
         totalNetPayable += net;
         totalEmployerEPF += erEpf;
@@ -5844,6 +5849,7 @@ function calculateReportSummary() {
     $("#rpt_sumTotalEPF").text('₹' + totalEPF.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
     $("#rpt_sumTotalESIC").text('₹' + totalESIC.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
     $("#rpt_sumTotalITax").text('₹' + totalITax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+    $("#rpt_sumTotalAdv").text('₹' + totalAdv.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
     $("#rpt_sumTotalOther").text('₹' + totalOther.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
     $("#rpt_sumTotalNetPayable").text('₹' + totalNetPayable.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
@@ -5868,6 +5874,7 @@ function calculateReportSummary() {
             <td>${totalEPF.toFixed(2)}</td>
             <td>${totalESIC.toFixed(2)}</td>
             <td>${totalITax.toFixed(2)}</td>
+            <td style="background-color:#fef9c3;">${totalAdv.toFixed(2)}</td>
             <td>${totalOther.toFixed(2)}</td>
             <td class="bg-primary text-white">${totalNetPayable.toFixed(2)}</td>
             <td></td>
@@ -6206,7 +6213,7 @@ function getSalaryReports(yearmonthbtndropid) {
                 let empId = res[i].EmployeeID || res[i].EmployeeId || '';
                 let empDashUrl = `${routurl}empPanel/index.php?k=${key}&empid=${empId}&accessby=adminu`;
                 let empCombinedLink = `<a href="${empDashUrl}" target="_blank" class="text-decoration-none" title="Click to open Employee Dashboard"><span class="fw-bold text-danger me-1">${empId}</span> - ${res[i].EmployeeName}</a>`;
-                sslhtml += `<tr data-slid='${res[i].SalaryID}' data-employer-epf='${res[i].EmployerEPF || 0}' data-employer-esic='${res[i].EmployerESIC || 0}'><td>${j}</td><td style="text-align:left;">${empCombinedLink}</td><td>${res[i].CalculatedPresentDays}</td><td>${res[i].BasicSalary}</td><td>${res[i].HRA}</td><td>${res[i].Conveyance}</td><td>${res[i].Allowances}</td><td class="fw-semibold text-primary">${parseFloat(res[i].ArrearAmount || 0).toFixed(2)}</td><td>${res[i].EPFDeduction}</td><td>${res[i].ESICDeduction}</td><td>${res[i].IncomeTaxDeduction}</td><td>${res[i].otherDeduction}</td><td>${res[i].NetSalary}</td><td class="downloadPaySlip noexport" style="cursor:pointer" onclick="EmployeeSalarySlipCreat(${res[i].SalaryID});"><i class="fa fa-download" style="color:red; font-size:20px;"></i></td></tr>`;
+                sslhtml += `<tr data-slid='${res[i].SalaryID}' data-employer-epf='${res[i].EmployerEPF || 0}' data-employer-esic='${res[i].EmployerESIC || 0}'><td>${j}</td><td style="text-align:left;">${empCombinedLink}</td><td>${res[i].CalculatedPresentDays}</td><td>${res[i].BasicSalary}</td><td>${res[i].HRA}</td><td>${res[i].Conveyance}</td><td>${res[i].Allowances}</td><td class="fw-semibold text-primary">${parseFloat(res[i].ArrearAmount || 0).toFixed(2)}</td><td>${res[i].EPFDeduction}</td><td>${res[i].ESICDeduction}</td><td>${res[i].IncomeTaxDeduction}</td><td class="advdeduction" style="background-color:#fefce8;">${parseFloat(res[i].AdvanceDeduction || 0).toFixed(2)}</td><td>${res[i].otherDeduction}</td><td>${res[i].NetSalary}</td><td class="downloadPaySlip noexport" style="cursor:pointer" onclick="EmployeeSalarySlipCreat(${res[i].SalaryID});"><i class="fa fa-download" style="color:red; font-size:20px;"></i></td></tr>`;
                 j++;
             }
             if (sslhtml) {
@@ -6216,7 +6223,7 @@ function getSalaryReports(yearmonthbtndropid) {
                     calculateReportSummary();
                 }
             } else {
-                $("#empPayslipsalry_tbl tbody").html("<tr><td colspan='14'>No data available for the month of " + yearmonthtext + "</td></tr>");
+                $("#empPayslipsalry_tbl tbody").html("<tr><td colspan='15'>No data available for the month of " + yearmonthtext + "</td></tr>");
                 if (typeof calculateReportSummary === "function") {
                     calculateReportSummary();
                 }
@@ -6233,7 +6240,7 @@ function getSalaryReports(yearmonthbtndropid) {
                 $("#DownloadEPfChalanexcel").addClass("d-none");
             }
         } else {
-            $("#empPayslipsalry_tbl tbody").html("<tr><td colspan='14' class='text-center'>No data available for the month of " + yearmonthtext + "</td></tr>");
+            $("#empPayslipsalry_tbl tbody").html("<tr><td colspan='15' class='text-center'>No data available for the month of " + yearmonthtext + "</td></tr>");
         }
     });
 }

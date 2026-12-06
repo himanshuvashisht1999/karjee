@@ -795,6 +795,10 @@ if (isset($_GET['vw']) == 1) {
                                         <span class="fw-bold" id="rpt_sumTotalITax">₹0.00</span>
                                     </div>
                                     <div class="col-6 d-flex justify-content-between">
+                                        <span class="text-muted">Advance:</span>
+                                        <span class="fw-bold" id="rpt_sumTotalAdv">₹0.00</span>
+                                    </div>
+                                    <div class="col-6 d-flex justify-content-between">
                                         <span class="text-muted">Other:</span>
                                         <span class="fw-bold" id="rpt_sumTotalOther">₹0.00</span>
                                     </div>
@@ -851,6 +855,7 @@ if (isset($_GET['vw']) == 1) {
                             <th>EPF</th>
                             <th>ESIC</th>
                             <th>ITax</th>
+                            <th style="background-color: #fef9c3;">Adv. Deduct</th>
                             <th>Other</th>
                             <th class="bg-primary text-white">Net</th>
                             <th class="noexport">Action</th>

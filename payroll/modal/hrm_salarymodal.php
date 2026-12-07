@@ -1561,8 +1561,11 @@ if($action == "fetchEmployeeArrearList"){
     $salHoldMap = getSalaryHoldMap($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth);
     $salHoldAdmin = payrollAdminFromSession($authconn);
     $canHoldSalary = !empty($salHoldAdmin["ok"]);
+    // left before this month (attendance saved before the resignation was entered): not listed,
+    // unless that salary is already sent for payment
+    $leftBeforeMonth = getEmployeesLeftBeforeMonth($hrmconn, $projectid, $attyear, $attmonth);
     $daysinmonth=0;
-    $workingdaysinmonth =0;    
+    $workingdaysinmonth =0;
     $CalculatedPresentDays=0;
     $emplt="";
     $sno=1;
@@ -1570,6 +1573,10 @@ if($action == "fetchEmployeeArrearList"){
     if(count($empatt)>0){
         foreach ($empatt as $calatkey) {
             $processedEmpIds[] = $calatkey['EmployeeID'];
+            if (isset($leftBeforeMonth[intval($calatkey['EmployeeID'])])
+                && isSalaryPaymentRequested($hrmconn, $companyid, $subcompanyid, $projectid, $calatkey['EmployeeID'], $attyear, $attmonth) === '') {
+                continue;
+            }
             // TotalDaysInMonth,WorkingDaysInMonth,WeekOffDays,TotalPayableDays
             $daysinmonth = intval($calatkey['TotalDaysInMonth'] ?? 0);
             if ($daysinmonth <= 0) {
@@ -1912,9 +1919,14 @@ if($action == "fetchEmployeeArrearList"){
     $calculatessalary = getEmployeeCalculatedSalary($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth, 'pendingforbook', "");
     // Salaries on hold are listed, but cannot be selected for Create Book
     $holdMap = getSalaryHoldMap($hrmconn, $companyid, $subcompanyid, $projectid, $attyear, $attmonth);
+    // resigned before this month: that salary is not paid (not listed)
+    $leftBeforeMonth = getEmployeesLeftBeforeMonth($hrmconn, $projectid, $attyear, $attmonth);
     $calsallist=array();
     if(count($calculatessalary)>0){
         foreach ($calculatessalary as $calsalkey) {
+            if (isset($leftBeforeMonth[intval($calsalkey['EmployeeID'])])) {
+                continue;
+            }
             $emplist = fetchEmployeeData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $calsalkey['EmployeeID']);
             if(count($emplist)>0){
                 foreach ($emplist as $eemkey) {
@@ -1986,6 +1998,18 @@ if($action == "fetchEmployeeArrearList"){
                     $SalaryResultMsg[] = [
                         'status' => 'skipped',
                         'message' => 'Already sent for payment (Request No. ' . $paidReqNo . '), not changed',
+                        'employeeid' => $currentEmpId,
+                        'employeename' => $currentEmpName
+                    ];
+                    continue;
+                }
+
+                // resigned before this month: no salary for this month
+                $leftOn = payrollValidDate($eemkey['DateOfResignation'] ?? '');
+                if ($leftOn !== '' && $leftOn < sprintf('%04d-%02d-01', intval($attyear), intval($attmonth))) {
+                    $SalaryResultMsg[] = [
+                        'status' => 'skipped',
+                        'message' => 'Left on ' . date('d/m/Y', strtotime($leftOn)) . ', before this month, not saved',
                         'employeeid' => $currentEmpId,
                         'employeename' => $currentEmpName
                     ];
@@ -2314,6 +2338,12 @@ if($action == "fetchEmployeeArrearList"){
             $heldNow = getSalaryHoldMap($hrmconn, $companyid, $subcompanyid, $projectid, $sstkey['salaryyear'], $sstkey['salarymonth'], $sstkey['employeeid']);
             if (count($heldNow) > 0) {
                 $rrmsg[] = array('status'=>'hold', 'message'=>'<br/>Salary of employee '.intval($sstkey['employeeid']).' is on hold, not sent for payment.');
+                continue;
+            }
+            // Resigned before this month: no salary for this month
+            $leftNow = getEmployeesLeftBeforeMonth($hrmconn, $projectid, $sstkey['salaryyear'], $sstkey['salarymonth']);
+            if (isset($leftNow[intval($sstkey['employeeid'])])) {
+                $rrmsg[] = array('status'=>'hold', 'message'=>'<br/>Employee '.intval($sstkey['employeeid']).' left on '.date('d/m/Y', strtotime($leftNow[intval($sstkey['employeeid'])])).', before this month, so this salary is not sent for payment.');
                 continue;
             }
             $emplist = fetchEmployeeData($hrmconn, $companyid, $subcompanyid, $projectid, "EmployeeID", $sstkey['employeeid']);
@@ -2889,6 +2919,25 @@ if($action == "fetchEmployeeArrearList"){
         exit;
     }
 
+    // resigned before this month but attendance / salary of this month saved (saved before the
+    // resignation was entered) and not sent for payment: recalculation removes it
+    $leftMap = getEmployeesLeftBeforeMonth($hrmconn, $projectid, $yInt, $mInt);
+    $leftSaved = [];   // EmployeeID => "9 - Name (left 31/10/2026)"
+    if (count($leftMap) > 0) {
+        $ids = implode(",", array_map('intval', array_keys($leftMap)));
+        $lq = $hrmconn->query("SELECT e.EmployeeID, TRIM(CONCAT(IFNULL(e.FirstName,''), ' ', IFNULL(e.LastName,''))) AS nm
+                               FROM hrm_EmployeesMaster e
+                               WHERE e.projectid=" . $projectid . " AND e.EmployeeID IN ($ids)
+                                 AND (EXISTS (SELECT 1 FROM hrm_EmployeeCalculateAttendance a WHERE a.EmployeeID=e.EmployeeID AND a.ProjectID='" . $pStr . "' AND a.AttendanceYear=" . $yInt . " AND a.AttendanceMonth=" . $mInt . ")
+                                   OR EXISTS (SELECT 1 FROM hrm_EmployeeCalculatedSalary s WHERE s.EmployeeID=e.EmployeeID AND s.ProjectID='" . $pStr . "' AND s.SalaryYear=" . $yInt . " AND s.SalaryMonth=" . $mInt . "))");
+        while ($lq && ($l = $lq->fetch_assoc())) {
+            $lid = intval($l['EmployeeID']);
+            if (!isset($locked[$lid])) {
+                $leftSaved[$lid] = $lid . " - " . $l['nm'] . " (left " . date('d/m/Y', strtotime($leftMap[$lid])) . ")";
+            }
+        }
+    }
+
     if ($mode === "check") {
         $lockedList = [];
         if (count($locked) > 0) {
@@ -2908,7 +2957,8 @@ if($action == "fetchEmployeeArrearList"){
             "saved" => $savedCount,
             "locked" => count($locked),
             "open" => $savedCount - count($locked),
-            "locked_list" => $lockedList
+            "locked_list" => $lockedList,
+            "left_list" => array_values($leftSaved)
         ]);
         exit;
     }
@@ -2936,9 +2986,24 @@ if($action == "fetchEmployeeArrearList"){
     $updated = 0;
     $skippedLocked = 0;
     $failed = [];
+
+    // left before this month: remove that saved attendance / salary instead of refreshing it
+    $removedLeft = [];
+    foreach ($leftSaved as $lid => $label) {
+        $rm = removeUnpaidSalaryAfterLeaving($hrmconn, $projectid, $lid, $leftMap[$lid], $yInt, $mInt);
+        if (count($rm["removed"]) > 0) {
+            $removedLeft[] = $label;
+        } else {
+            $failed[] = $lid;
+        }
+    }
+
     foreach ($attEmp as $eid) {
         if (isset($locked[$eid])) {
             $skippedLocked++;
+            continue;
+        }
+        if (isset($leftSaved[$eid])) {
             continue;
         }
         $r = refreshSavedAttendanceForEmployee($hrmconn, $companyid, $subcompanyid, $projectid, $eid, $yInt, $mInt, $freshAll);
@@ -2955,6 +3020,7 @@ if($action == "fetchEmployeeArrearList"){
         "updated" => $updated,
         "skipped_locked" => $skippedLocked,
         "failed" => $failed,
+        "removed_left" => $removedLeft,
         "message" => "Attendance taken again from the logs for " . $updated . " employee(s)."
     ]);
     exit;

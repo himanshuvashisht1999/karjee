@@ -5350,6 +5350,141 @@ function isSalaryPaymentRequested($conn, $companyid, $subcompanyid, $projectid, 
 }
 
 // ===================================================================
+// EMPLOYEES WHO LEFT BEFORE A MONTH (resignation date before the 1st of that month).
+// Their salary of that month is not listed, saved or sent for payment. Attendance / salary of such a
+// month that was saved before the resignation was entered is removed while not sent for payment.
+// ===================================================================
+
+// EmployeeID => resignation date (Y-m-d), for employees whose resignation date is before the 1st of this month
+function getEmployeesLeftBeforeMonth($conn, $projectid, $year, $month)
+{
+    $out = [];
+    $first = sprintf('%04d-%02d-01', intval($year), intval($month));
+    $pid = intval($projectid);
+    $stmt = $conn->prepare("SELECT EmployeeID, DateOfResignation FROM hrm_EmployeesMaster
+                            WHERE projectid=? AND DateOfResignation IS NOT NULL
+                              AND DateOfResignation > '1900-01-01' AND DateOfResignation < ?");
+    if (!$stmt) {
+        return $out;
+    }
+    $stmt->bind_param("is", $pid, $first);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    while ($r = $res->fetch_assoc()) {
+        $out[intval($r['EmployeeID'])] = substr((string)$r['DateOfResignation'], 0, 10);
+    }
+    $stmt->close();
+    return $out;
+}
+
+// Removes this employee's saved attendance and salary of the months AFTER the resignation month,
+// only where that salary is not sent for payment (requestno empty), with its PF / ESI / other deduction
+// rows and its advance deduction (so the advance balance comes back).
+// $onlyYear + $onlyMonth: only that month. Returns ["removed" => ["Nov 2026", ...], "error" => ""].
+function removeUnpaidSalaryAfterLeaving($conn, $projectid, $employeeid, $dor, $onlyYear = null, $onlyMonth = null)
+{
+    $out = ["removed" => [], "error" => ""];
+    $dor = payrollValidDate($dor);
+    $eid = intval($employeeid);
+    $pid = intval($projectid);
+    if ($dor === '' || !$eid || !$pid) {
+        return $out;
+    }
+    $dorYm = intval(substr($dor, 0, 4)) * 100 + intval(substr($dor, 5, 2));
+    $onlyYm = ($onlyYear && $onlyMonth) ? intval($onlyYear) * 100 + intval($onlyMonth) : 0;
+    $pStr = (string)$pid;
+
+    $months = [];   // ym => ["sal" => [SalaryID...], "att" => [AttendanceID...], "paid" => bool]
+    $st = $conn->prepare("SELECT SalaryID, (SalaryYear * 100 + SalaryMonth) AS ym, IFNULL(requestno, '') AS requestno
+                          FROM hrm_EmployeeCalculatedSalary
+                          WHERE EmployeeID=? AND ProjectID=? AND (SalaryYear * 100 + SalaryMonth) > ?");
+    if (!$st) {
+        $out["error"] = "Could not read the saved salary.";
+        return $out;
+    }
+    $st->bind_param("isi", $eid, $pStr, $dorYm);
+    $st->execute();
+    $rs = $st->get_result();
+    while ($r = $rs->fetch_assoc()) {
+        $ym = intval($r['ym']);
+        if (!isset($months[$ym])) {
+            $months[$ym] = ["sal" => [], "att" => [], "paid" => false];
+        }
+        $months[$ym]["sal"][] = intval($r['SalaryID']);
+        if (trim($r['requestno']) !== '') {
+            $months[$ym]["paid"] = true;
+        }
+    }
+    $st->close();
+
+    $st = $conn->prepare("SELECT AttendanceID, (AttendanceYear * 100 + AttendanceMonth) AS ym
+                          FROM hrm_EmployeeCalculateAttendance
+                          WHERE EmployeeID=? AND ProjectID=? AND (AttendanceYear * 100 + AttendanceMonth) > ?");
+    if (!$st) {
+        $out["error"] = "Could not read the saved attendance.";
+        return $out;
+    }
+    $st->bind_param("isi", $eid, $pStr, $dorYm);
+    $st->execute();
+    $rs = $st->get_result();
+    while ($r = $rs->fetch_assoc()) {
+        $ym = intval($r['ym']);
+        if (!isset($months[$ym])) {
+            $months[$ym] = ["sal" => [], "att" => [], "paid" => false];
+        }
+        $months[$ym]["att"][] = intval($r['AttendanceID']);
+    }
+    $st->close();
+
+    ksort($months);
+    foreach ($months as $ym => $m) {
+        if ($m["paid"] || ($onlyYm && $ym !== $onlyYm)) {
+            continue;   // sent for payment: never touched
+        }
+        $y = intval($ym / 100);
+        $mo = $ym % 100;
+        $monthYear = sprintf('%04d-%02d', $y, $mo);
+        $conn->begin_transaction();
+        try {
+            if (count($m["sal"]) > 0) {
+                $ids = implode(",", array_map('intval', $m["sal"]));
+                foreach (["hrm_EmployeeDeductionsTransactions", "hrm_EmployeeEPFTransactions", "hrm_EmployeeESICTransactions"] as $tbl) {
+                    if (!$conn->query("DELETE FROM `$tbl` WHERE EmployeeId=" . $eid . " AND DeductedFromSalaryId IN ($ids)")) {
+                        throw new Exception($tbl);
+                    }
+                }
+                $del = $conn->prepare("DELETE FROM hrm_EmployeeAdvanceSummary
+                                       WHERE projectid=? AND EmployeeID=? AND MonthYearSalary=? AND PaymentType='AdjustSalary'
+                                         AND TransactionType='Debit' AND SalaryID IN ($ids)");
+                if (!$del) {
+                    throw new Exception("hrm_EmployeeAdvanceSummary");
+                }
+                $del->bind_param("sis", $pStr, $eid, $monthYear);
+                if (!$del->execute()) {
+                    throw new Exception("hrm_EmployeeAdvanceSummary");
+                }
+                $del->close();
+                if (!$conn->query("DELETE FROM hrm_EmployeeCalculatedSalary WHERE EmployeeID=" . $eid . " AND SalaryID IN ($ids) AND (requestno IS NULL OR requestno='')")) {
+                    throw new Exception("hrm_EmployeeCalculatedSalary");
+                }
+            }
+            if (count($m["att"]) > 0) {
+                $ids = implode(",", array_map('intval', $m["att"]));
+                if (!$conn->query("DELETE FROM hrm_EmployeeCalculateAttendance WHERE EmployeeID=" . $eid . " AND AttendanceID IN ($ids)")) {
+                    throw new Exception("hrm_EmployeeCalculateAttendance");
+                }
+            }
+            $conn->commit();
+            $out["removed"][] = date('M Y', mktime(0, 0, 0, $mo, 1, $y));
+        } catch (Exception $e) {
+            $conn->rollback();
+            $out["error"] = "Could not remove the saved salary of " . date('M Y', mktime(0, 0, 0, $mo, 1, $y)) . ".";
+        }
+    }
+    return $out;
+}
+
+// ===================================================================
 // SALARY HOLD: admin holds one employee's salary of a month; Create Book (payment) skips it until released.
 // Table hrm_EmployeeSalaryHold (live file: payroll/sql/003_salary_hold.sql). Active hold = tedit NULL / empty.
 // ===================================================================

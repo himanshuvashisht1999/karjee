@@ -1594,6 +1594,11 @@ if (isset($_GET['vw']) == 1) {
                         <b>${res.locked} employee(s) already sent for payment will NOT change:</b><br>${res.locked_list.map(esc).join("<br>")}
                     </div>`;
             }
+            if (res.left_list && res.left_list.length) {
+                lockedHtml += `<div class="alert alert-warning p-2 fs-13 mt-2 mb-0 text-start">
+                        <b>${res.left_list.length} employee(s) left before ${esc(res.month)}. Their saved salary of this month will be removed:</b><br>${res.left_list.map(esc).join("<br>")}
+                    </div>`;
+            }
             if (parseInt(res.open, 10) === 0) {
                 Swal.fire({ icon: "info", title: "Nothing to recalculate", html: `Salary of <b>${esc(res.month)}</b> is already sent for payment for every employee.` + lockedHtml });
                 return;
@@ -1621,6 +1626,9 @@ if (isset($_GET['vw']) == 1) {
                         return;
                     }
                     let failHtml = (out.failed && out.failed.length) ? `<br><span class="text-danger">Could not refresh: ${out.failed.map(esc).join(", ")}</span>` : "";
+                    if (out.removed_left && out.removed_left.length) {
+                        failHtml += `<br>Removed (left before this month): ${out.removed_left.map(esc).join(", ")}`;
+                    }
                     showCalculatedSalary(dropId, { skipSavedPopup: true });
                     setActiveWorkflowStep(3);
                     Swal.fire({

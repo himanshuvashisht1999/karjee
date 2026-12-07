@@ -1095,9 +1095,13 @@ if ($action == "EmployeeRegistration") {
         $authconn->commit();
         $hrmconn->commit();
 
+        // attendance / salary of months after the resignation month, saved earlier and not sent for payment: removed
+        $rmLeft = removeUnpaidSalaryAfterLeaving($hrmconn, $projectid, $employeeid, $dor);
         echo json_encode([
             "status" => "success",
             "message" => "Employee resigned and login access disabled"
+                . (count($rmLeft["removed"]) > 0 ? ". Saved salary of " . implode(", ", $rmLeft["removed"]) . " (after the resignation month) removed." : "")
+                . ($rmLeft["error"] !== "" ? " " . $rmLeft["error"] : "")
         ]);
 
     } catch (Exception $e) {
@@ -1217,7 +1221,11 @@ if ($action == "EmployeeRegistration") {
             exit;
         }
         $stmt->close();
-        echo json_encode(["status" => "success", "message" => "Resignation details saved."]);
+        // attendance / salary of months after the (new) resignation month, not sent for payment: removed
+        $rmLeft = removeUnpaidSalaryAfterLeaving($hrmconn, $projectid, $employeeid, $newDor);
+        echo json_encode(["status" => "success", "message" => "Resignation details saved."
+            . (count($rmLeft["removed"]) > 0 ? " Saved salary of " . implode(", ", $rmLeft["removed"]) . " (after the resignation month) removed." : "")
+            . ($rmLeft["error"] !== "" ? " " . $rmLeft["error"] : "")]);
         exit;
     }
 

@@ -2894,10 +2894,18 @@ function savetodb_EmpDeductions(containerDivId, btnid) {
     let deductionid = [];
     $("input[name='deductioncomponent']").each(function () {
         let status = $(this).is(":checked") ? "Active" : "Deactive";
-        deductionid.push({
+        let item = {
             id: $(this).val(),
             status: status
-        });
+        };
+        // employee's own rate (Salary page ✎); without it the server uses the master's default rate
+        if ($(this).data("empval") !== undefined && $(this).data("empval") !== null && $(this).data("empval") !== "") {
+            item.empval = $(this).data("empval");
+            item.empbase = $(this).data("empbase");
+            item.comval = $(this).data("comval");
+            item.combase = $(this).data("combase");
+        }
+        deductionid.push(item);
     });
 
     // send JSON string
@@ -2915,6 +2923,7 @@ function savetodb_EmpDeductions(containerDivId, btnid) {
                 // console.log(res);
                 if (res.status == "Success" || res.status == "success") {
                     alertmessage('success', res.message);
+                    if (typeof statMarkSaved === "function") statMarkSaved();
                     $("#nextButton").trigger("click");
                     // window.location.reload();
                 } else {

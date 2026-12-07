@@ -1485,7 +1485,12 @@ if ($action == "EmployeeRegistration") {
     $subcompanyid = isset($_POST['subcompanyid']) ? $_POST['subcompanyid'] : null;
     $projectid = isset($_POST['projectid']) ? $_POST['projectid'] : null;
     $employeeid = isset($_POST['employeeid']) ? $_POST['employeeid'] : null;
-    $eeempddt = getEmployeeDeductionsComponents($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid);
+    if (($_POST['withinactive'] ?? '') === '1') {
+        // Salary page: switches on and off, with the employee's own rates
+        $eeempddt = getEmployeeDeductionRatesAll($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid);
+    } else {
+        $eeempddt = getEmployeeDeductionsComponents($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid);
+    }
     echo json_encode($eeempddt);
 } else if ($action == "hrm_EmployeeEarningWithSalaryDetails") {
     $companyid = isset($_POST['companyid']) ? $_POST['companyid'] : null;
@@ -1591,6 +1596,133 @@ if ($action == "EmployeeRegistration") {
     $shortbyvalue = $_POST['shortbyvalue'];
     $ddst = getPayrollDeductionsMasterList($hrmconn, $companyid, $shortby, $shortbyvalue);
     echo json_encode($ddst);
+} else if ($action == "statutoryRatesList") {
+    // Settings > Statutory Rates: default rates (master) + how many employees follow them
+    $companyid = $_POST['companyid'] ?? '';
+    $adm = payrollAdminFromSession($authconn);
+    if (empty($adm['ok'])) {
+        echo json_encode(['status' => 'Error', 'message' => $adm['message'], 'data' => []]);
+        exit;
+    }
+    $list = [];
+    foreach (getPayrollDeductionsMasterList($hrmconn, $companyid) as $m) {
+        $same = 0;
+        $own = 0;
+        $on = 0;
+        $st = $hrmconn->prepare("SELECT
+                SUM(EmployeeDeductionValue = CAST(? AS DECIMAL(10,2)) AND IFNULL(EmployeeDeductionBase,'') = ? AND EmployerDeductionValue = CAST(? AS DECIMAL(10,2)) AND IFNULL(EmployerDeductionBase,'') = ?) AS same_rate,
+                COUNT(*) AS total_rows,
+                SUM(tedit IS NULL OR tedit = '') AS switched_on
+            FROM hrm_EmployeeDeductionsComponents WHERE companyid = ? AND DeductionId = ?");
+        if ($st) {
+            $eb = (string)($m['EmployeeDeductionBase'] ?? '');
+            $cb = (string)($m['EmployerDeductionBase'] ?? '');
+            $ev = (string)$m['EmployeeDeductionValue'];
+            $cv = (string)$m['EmployerDeductionValue'];
+            $st->bind_param("ssssii", $ev, $eb, $cv, $cb, $companyid, $m['DeductionId']);
+            $st->execute();
+            $cnt = $st->get_result()->fetch_assoc();
+            $st->close();
+            $same = intval($cnt['same_rate'] ?? 0);
+            $own = intval($cnt['total_rows'] ?? 0) - $same;
+            $on = intval($cnt['switched_on'] ?? 0);
+        }
+        $list[] = [
+            'DeductionId' => $m['DeductionId'],
+            'DeductionName' => $m['DeductionName'],
+            'sortname' => $m['sortname'],
+            'EmployeeDeductionType' => $m['EmployeeDeductionType'],
+            'EmployeeDeductionValue' => $m['EmployeeDeductionValue'],
+            'EmployeeDeductionBase' => $m['EmployeeDeductionBase'],
+            'EmployerDeductionType' => $m['EmployerDeductionType'],
+            'EmployerDeductionValue' => $m['EmployerDeductionValue'],
+            'EmployerDeductionBase' => $m['EmployerDeductionBase'],
+            'same_rate' => $same,
+            'own_rate' => $own,
+            'switched_on' => $on,
+        ];
+    }
+    echo json_encode(['status' => 'Success', 'data' => $list]);
+} else if ($action == "saveStatutoryRate") {
+    // Change a default rate in hrm_PayrollDeductionsMaster; optionally also every employee who still
+    // has the old default (employees with their own rate are never touched). Saved / paid salary
+    // does not change; the new rate is used the next time salary is calculated.
+    $companyid = $_POST['companyid'] ?? '';
+    $deductionId = intval($_POST['deductionid'] ?? 0);
+    $applyEmp = ($_POST['applytoemployees'] ?? '') === '1';
+    $adm = payrollAdminFromSession($authconn);
+    if (empty($adm['ok'])) {
+        echo json_encode(['status' => 'Error', 'message' => $adm['message']]);
+        exit;
+    }
+    $mrow = getPayrollDeductionsMasterList($hrmconn, $companyid, "DeductionId", $deductionId);
+    if (count($mrow) === 0) {
+        echo json_encode(['status' => 'Error', 'message' => 'Deduction not found.']);
+        exit;
+    }
+    $m = $mrow[0];
+    $empChk = statutoryRateCheck($_POST['empval'] ?? '', $m['EmployeeDeductionType'], "Employee share");
+    $comChk = statutoryRateCheck($_POST['comval'] ?? '', $m['EmployerDeductionType'], "Company share");
+    if (!$empChk[0] || !$comChk[0] || $empChk[1] === null || $comChk[1] === null) {
+        $msg = !$empChk[0] ? $empChk[1] : (!$comChk[0] ? $comChk[1] : "Enter both employee and company share.");
+        echo json_encode(['status' => 'Error', 'message' => $msg]);
+        exit;
+    }
+    $oldEB = (string)($m['EmployeeDeductionBase'] ?? '');
+    $oldCB = (string)($m['EmployerDeductionBase'] ?? '');
+    $newEV = $empChk[1];
+    $newCV = $comChk[1];
+    $newEB = statutoryBaseCheck($_POST['empbase'] ?? '', $oldEB);
+    $newCB = statutoryBaseCheck($_POST['combase'] ?? '', $oldCB);
+    $oldEV = floatval($m['EmployeeDeductionValue']);
+    $oldCV = floatval($m['EmployerDeductionValue']);
+    if ($newEV == $oldEV && $newEB === $oldEB && $newCV == $oldCV && $newCB === $oldCB) {
+        echo json_encode(['status' => 'Error', 'message' => 'Nothing changed.']);
+        exit;
+    }
+    $hrmconn->begin_transaction();
+    try {
+        $up = $hrmconn->prepare("UPDATE hrm_PayrollDeductionsMaster
+            SET EmployeeDeductionValue = ?, EmployeeDeductionBase = ?, EmployerDeductionValue = ?, EmployerDeductionBase = ?
+            WHERE companyid = ? AND DeductionId = ? AND (tedit IS NULL OR tedit = '')");
+        if (!$up) {
+            throw new Exception("Could not save the rate.");
+        }
+        $up->bind_param("dsdsii", $newEV, $newEB, $newCV, $newCB, $companyid, $deductionId);
+        if (!$up->execute()) {
+            throw new Exception("Could not save the rate.");
+        }
+        $up->close();
+        $empCount = 0;
+        if ($applyEmp) {
+            $ue = $hrmconn->prepare("UPDATE hrm_EmployeeDeductionsComponents
+                SET EmployeeDeductionValue = ?, EmployeeDeductionBase = ?, EmployerDeductionValue = ?, EmployerDeductionBase = ?
+                WHERE companyid = ? AND DeductionId = ?
+                  AND EmployeeDeductionValue = CAST(? AS DECIMAL(10,2)) AND IFNULL(EmployeeDeductionBase,'') = ?
+                  AND EmployerDeductionValue = CAST(? AS DECIMAL(10,2)) AND IFNULL(EmployerDeductionBase,'') = ?");
+            if (!$ue) {
+                throw new Exception("Could not update the employees.");
+            }
+            $oldEVs = (string)$m['EmployeeDeductionValue'];
+            $oldCVs = (string)$m['EmployerDeductionValue'];
+            $ue->bind_param("dsdsiissss", $newEV, $newEB, $newCV, $newCB, $companyid, $deductionId, $oldEVs, $oldEB, $oldCVs, $oldCB);
+            if (!$ue->execute()) {
+                throw new Exception("Could not update the employees.");
+            }
+            $empCount = $ue->affected_rows;
+            $ue->close();
+        }
+        $hrmconn->commit();
+        $msg = $m['DeductionName'] . " default rate saved.";
+        $msg .= $applyEmp
+            ? " " . $empCount . " employee(s) who had the old default now have the new rate."
+            : " Existing employees keep their rate; new employees get the new rate.";
+        $msg .= " Salary already saved changes only after Recalculate Salary.";
+        echo json_encode(['status' => 'Success', 'message' => $msg]);
+    } catch (Exception $e) {
+        $hrmconn->rollback();
+        echo json_encode(['status' => 'Error', 'message' => $e->getMessage()]);
+    }
 } else if ($action == "hrm_earningcomponentGlobal") {
     $shortby = $_POST['shortby'];
     $shortbyvalue = $_POST['shortbyvalue'];
@@ -1620,9 +1752,26 @@ if ($action == "EmployeeRegistration") {
     // die();
     if (count($deductionid) > 0) {
         $dddata = [];
+        $rateError = "";
         for ($i = 0; $i < count($deductionid); $i++) {
             $ccmdd = getPayrollDeductionsMasterList($hrmconn, $companyid, "DeductionId", $deductionid[$i]['id']);
             foreach ($ccmdd as $mmckey) {
+                // employee's own rate (✎ on the Salary page); not sent = the master's default rate
+                $dName = $mmckey['DeductionName'];
+                $empChk = statutoryRateCheck($deductionid[$i]['empval'] ?? '', $mmckey['EmployeeDeductionType'], $dName . " employee share");
+                $comChk = statutoryRateCheck($deductionid[$i]['comval'] ?? '', $mmckey['EmployerDeductionType'], $dName . " company share");
+                if (!$empChk[0] || !$comChk[0]) {
+                    $rateError = !$empChk[0] ? $empChk[1] : $comChk[1];
+                    break 2;
+                }
+                if ($empChk[1] !== null) {
+                    $mmckey['EmployeeDeductionValue'] = $empChk[1];
+                    $mmckey['EmployeeDeductionBase'] = statutoryBaseCheck($deductionid[$i]['empbase'] ?? '', $mmckey['EmployeeDeductionBase']);
+                }
+                if ($comChk[1] !== null) {
+                    $mmckey['EmployerDeductionValue'] = $comChk[1];
+                    $mmckey['EmployerDeductionBase'] = statutoryBaseCheck($deductionid[$i]['combase'] ?? '', $mmckey['EmployerDeductionBase']);
+                }
                 $dddata[] = [
                     "companyid" => $companyid,
                     "subcompanyid" => $subcompanyid,
@@ -1644,6 +1793,10 @@ if ($action == "EmployeeRegistration") {
                     "activestatus" => $deductionid[$i]['status']
                 ];
             }
+        }
+        if ($rateError !== "") {
+            echo json_encode(array('status' => 'Error', 'message' => $rateError));
+            exit;
         }
         $rrsst = insertOrUpdateEmployeeDeductions($hrmconn, $companyid, $subcompanyid, $projectid, $employeeid, $dddata);
         echo json_encode($rrsst);

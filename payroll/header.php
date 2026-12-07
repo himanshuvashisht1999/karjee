@@ -111,7 +111,7 @@ $dashboard_pages = ['index.php', 'employee-dashboard.php'];
 $admin_master_pages = ['employees.php', 'employeeIncrement.php', 'holidayMaster.php', 'leaveTypeMaster.php', 'employeeLeaveApproval.php', 'employeeAttendanceApproval.php', 'employeesLoginPassowrd.php','EmployeeAdvanceList.php', 'EmployeeAdvanceHistory.php', 'EmployeeArrearList.php', 'EmployeeArrearHistory.php', 'employeeWeekOffApproval.php', 'employeeAttendanceRequirement.php', 'attendanceNotRequiredList.php'];
 $employee_pages = ['employeeResigtration.php', 'employeeAttendanceView.php', 'employeeSalary.php', 'HolidayCalendar.php', 'employeeLeaveApply.php', 'manualAttendance.php'];
 $salary_pages = ['SalaryCalculation.php', 'approveSalary.php', 'salary_monthlyview.php', 'salaryreadytoTransfer.php', 'epfEsicApplicableList.php'];
-$settings_pages = ['addUpdateLocationCoordinates.php', 'addUpdateExemptionConfiguration.php', 'addUpdateWorkingHours.php'];
+$settings_pages = ['addUpdateLocationCoordinates.php', 'addUpdateExemptionConfiguration.php', 'addUpdateWorkingHours.php', 'statutoryRates.php'];
 $report_pages = ['report_attendance_pa.php', 'report_attendance_time.php', 'report_labour_ot_attendance.php'];
 ?>
 <!DOCTYPE html>
@@ -530,6 +530,12 @@ $report_pages = ['report_attendance_pa.php', 'report_attendance_time.php', 'repo
 											<a href="<?php echo $rooturl; ?>addUpdateWorkingHours.php?k=<?php echo $key; ?>"
 												class="<?php echo ($url == 'addUpdateWorkingHours.php') ? 'active' : ''; ?>">
 												<i class="ti ti-calendar-event"></i> Office Working Hourse
+											</a>
+										</li>
+										<li>
+											<a href="<?php echo $rooturl; ?>statutoryRates.php?k=<?php echo $key; ?>"
+												class="<?php echo ($url == 'statutoryRates.php') ? 'active' : ''; ?>">
+												<i class="ti ti-receipt-tax"></i> Statutory Rates (PF / ESI)
 											</a>
 										</li>
 									</ul>

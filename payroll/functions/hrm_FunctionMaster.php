@@ -2047,6 +2047,51 @@ function getEmployeeDeductionsComponents($conn, $companyid, $subcompanyid, $proj
     }
 }
 
+// Employee's own PF / ESI / TDS rates, switched on AND off (an employee keeps the rate set for
+// them even while the switch is off). isactive = 1 when the switch is on.
+function getEmployeeDeductionRatesAll($conn, $companyid, $subcompanyid, $projectid, $employeeId)
+{
+    $sql = "SELECT DeductionId, DeductionName, EmployeeDeductionType, EmployeeDeductionValue, EmployeeDeductionBase,
+                   EmployerDeductionType, EmployerDeductionValue, EmployerDeductionBase,
+                   IF(tedit IS NULL OR tedit = '', 1, 0) AS isactive
+            FROM hrm_EmployeeDeductionsComponents
+            WHERE companyid = ? AND subcompanyid = ? AND projectid = ? AND EmployeeId = ?
+            ORDER BY id";
+    $data = [];
+    if ($stmt = $conn->prepare($sql)) {
+        $stmt->bind_param("sssi", $companyid, $subcompanyid, $projectid, $employeeId);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        while ($row = $result->fetch_assoc()) {
+            $data[] = $row;
+        }
+        $stmt->close();
+    }
+    return $data;
+}
+
+// Check a PF / ESI / TDS rate typed by admin. $type is the master's type (Percentage / Fixed).
+// Returns [true, value] or [false, message]. Empty = not sent (caller keeps the master value).
+function statutoryRateCheck($value, $type, $label)
+{
+    if ($value === null || $value === '') {
+        return [true, null];
+    }
+    if (!is_numeric($value) || floatval($value) < 0) {
+        return [false, $label . " must be a number, 0 or more."];
+    }
+    $v = round(floatval($value), 2);
+    if (strtolower((string)$type) !== 'fixed' && $v > 100) {
+        return [false, $label . " cannot be more than 100 %."];
+    }
+    return [true, $v];
+}
+function statutoryBaseCheck($base, $default)
+{
+    $b = ucfirst(strtolower(trim((string)$base)));
+    return in_array($b, ['Basic', 'Gross'], true) ? $b : $default;
+}
+
 function getHolidayTypes($conn)
 {
     $sql = "SELECT * FROM hrm_PayrollHolidaysTypeMaster";
@@ -3445,8 +3490,39 @@ function calculateAllowanceSalary($allowanceSalary, $daysInMonth, $calculatedDay
 }
 
 
-function calculatePFDetails_Salary($basicSalary)
+// One share (employee or company) of a statutory deduction, from the employee's own rate row
+// (hrm_EmployeeDeductionsComponents; the master hrm_PayrollDeductionsMaster is only the default
+// copied in for a new employee). $who = 'Employee' or 'Employer'. No row = the old fixed default.
+// Base 'Gross' / 'CTC' = the month's earned gross, anything else = earned basic.
+function statutoryShareFromRow($rateRow, $who, $defaultPct, $calBasic, $calGross = null)
 {
+    $type = 'percentage';
+    $value = floatval($defaultPct);
+    $base = 'basic';
+    $valKey = $who . 'DeductionValue';
+    if (is_array($rateRow) && isset($rateRow[$valKey]) && $rateRow[$valKey] !== '') {
+        $type = strtolower(trim((string)($rateRow[$who . 'DeductionType'] ?? ''))) === 'fixed' ? 'fixed' : 'percentage';
+        $value = max(0, floatval($rateRow[$valKey]));
+        $base = strtolower(trim((string)($rateRow[$who . 'DeductionBase'] ?? '')));
+    }
+    $onGross = ($base === 'gross' || $base === 'ctc');
+    $baseAmount = $onGross ? floatval($calGross ?? $calBasic) : floatval($calBasic);
+    return [
+        'type' => $type,
+        'value' => $value,
+        'base' => $onGross ? 'Gross' : 'Basic',
+        'base_amount' => $baseAmount,
+        'raw' => ($type === 'fixed') ? $value : ($baseAmount * $value / 100),
+    ];
+}
+
+// PF for one month. $rateRow = the employee's PF row (employee % / company % and base);
+// without it the old fixed 12% + 12% of Basic is used. The company share is split as before:
+// pension (EPS) 8.33% of max Rs 15,000, the rest to PF, plus EDLI and admin charges.
+function calculatePFDetails_Salary($basicSalary, $rateRow = null, $calGross = null)
+{
+    $empShare = statutoryShareFromRow($rateRow, 'Employee', 12, $basicSalary, $calGross);
+    $comShare = statutoryShareFromRow($rateRow, 'Employer', 12, $basicSalary, $calGross);
     if ($basicSalary <= 0) {
         return [
             'employee_contribution' => 0,
@@ -3461,24 +3537,33 @@ function calculatePFDetails_Salary($basicSalary)
         ];
     }
 
-    // Employee Contribution: 12% of Basic Salary
-    $employeePF = round($basicSalary * 0.12, 2);
+    // Employee Contribution: employee's rate (default 12% of Basic)
+    $employeePF = round($empShare['raw'], 2);
 
-    // EPS Contribution (Max 8.33% of â‚¹15,000)
-    $epsBase = min($basicSalary, 15000);
-    $epsContribution = round($epsBase * 0.0833, 2);
+    // Company share (default 12% of Basic)
+    $employerTotal = $comShare['raw'];
+    $epsBase = min($comShare['base_amount'], 15000);
+    $epsContribution = 0;
+    $employerPF = 0;
+    $edliContribution = 0;
+    $epfAdminCharges = 0;
+    $edliAdminCharges = 0;
+    if ($employerTotal > 0) {
+        // EPS Contribution (Max 8.33% of Rs 15,000), never more than the company share
+        $epsContribution = min(round($epsBase * 0.0833, 2), round($employerTotal, 2));
 
-    // Employer Contribution to EPF = 12% - EPS Contribution
-    $employerPF = round(($basicSalary * 0.12) - $epsContribution, 2);
+        // Employer Contribution to EPF = company share - EPS Contribution
+        $employerPF = round($employerTotal - $epsContribution, 2);
 
-    // EDLI Contribution (0.5% of max â‚¹15,000)
-    $edliContribution = round($epsBase * 0.005, 2);
+        // EDLI Contribution (0.5% of max Rs 15,000)
+        $edliContribution = round($epsBase * 0.005, 2);
 
-    // EPF Admin Charges (0.5% of max â‚¹15,000)
-    $epfAdminCharges = round($epsBase * 0.005, 2);
+        // EPF Admin Charges (0.5% of max Rs 15,000)
+        $epfAdminCharges = round($epsBase * 0.005, 2);
 
-    // EDLI Admin Charges (0.01% of max â‚¹15,000)
-    $edliAdminCharges = round($epsBase * 0.0001, 2);
+        // EDLI Admin Charges (0.01% of max Rs 15,000)
+        $edliAdminCharges = round($epsBase * 0.0001, 2);
+    }
 
     // Total Employer Cost (Employer PF + EPS + EDLI + Admin Charges)
     $totalEmployerCost = $employerPF + $epsContribution + $edliContribution + $epfAdminCharges + $edliAdminCharges;
@@ -3500,7 +3585,9 @@ function calculatePFDetails_Salary($basicSalary)
 }
 
 
-function calculateESIC_Salary($grossSalary, $calBasic)
+// ESI for one month. $grossSalary = full monthly gross (21,000 limit), $calBasic / $calGross = earned
+// this month. $rateRow = the employee's ESI row; without it the old fixed 0.75% + 3.25% of Basic.
+function calculateESIC_Salary($grossSalary, $calBasic, $rateRow = null, $calGross = null)
 {
     // ESIC is applicable only if Gross Salary is <= 21,000
     if ($grossSalary <= 0 || $grossSalary > 21000) {
@@ -3511,11 +3598,11 @@ function calculateESIC_Salary($grossSalary, $calBasic)
         ];
     }
 
-    // Employee Contribution: 0.75% of Basic Salary
-    $employeeESIC = round($calBasic * 0.0075, 2);
+    // Employee Contribution: employee's rate (default 0.75% of Basic)
+    $employeeESIC = round(statutoryShareFromRow($rateRow, 'Employee', 0.75, $calBasic, $calGross)['raw'], 2);
 
-    // Employer Contribution: 3.25% of Basic Salary
-    $employerESIC = round($calBasic * 0.0325, 2);
+    // Employer Contribution: employee's company rate (default 3.25% of Basic)
+    $employerESIC = round(statutoryShareFromRow($rateRow, 'Employer', 3.25, $calBasic, $calGross)['raw'], 2);
 
     // Total ESIC Contribution
     $totalESIC = $employeeESIC + $employerESIC;

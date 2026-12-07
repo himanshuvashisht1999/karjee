@@ -62,6 +62,18 @@ if(isset($_GET['vw'])==1){
     text-align: center;
     border-radius: 6px;
 }
+/* employee share / company share line under each statutory switch */
+.stat-share {
+    border-top: 1px dashed #cbd5e1;
+    margin-top: 10px;
+    padding-top: 8px;
+    font-size: 13px;
+    color: #111827;
+}
+.stat-share .stat-who { color: #6b7280; }
+.stat-share .stat-amt { font-weight: 700; }
+.stat-share .stat-note { color: #6b7280; font-size: 12px; margin-top: 2px; }
+.stat-rate-edit { padding: 1px 8px; font-size: 12px; }
 </style>
 <div class="container mt-2" id="employeesalarycontainer">
     <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
@@ -209,6 +221,7 @@ if(isset($_GET['vw'])==1){
                     </div>
                 </div>
             </div>
+            <div class="alert alert-success py-2 mt-3 mb-0 small d-none" id="summary_company_share"></div>
             
             <!-- Detailed Deductions List Table -->
             <div class="table-responsive mt-3">
@@ -358,9 +371,13 @@ hrm_deductioncomponent('defaultforemployee','defaultforemployee',function(res){
     if(res.length>0){
         var htmrow="";
         for (var i = 0; i < res.length; i++) {
+            // master (default) rates; the employee's own rates are put on the switch when an employee is picked
+            var mRates = 'data-memptype="' + statAttr(res[i].EmployeeDeductionType) + '" data-mempval="' + statAttr(res[i].EmployeeDeductionValue) + '" data-mempbase="' + statAttr(res[i].EmployeeDeductionBase)
+                + '" data-mcomtype="' + statAttr(res[i].EmployerDeductionType) + '" data-mcomval="' + statAttr(res[i].EmployerDeductionValue) + '" data-mcombase="' + statAttr(res[i].EmployerDeductionBase) + '"';
             htmrow += '<div class="row g-2 mt-2">';
             htmrow += '  <div class="col-12">';
-            htmrow += '    <div class="p-3 bg-light rounded border mb-2 d-flex align-items-center justify-content-between shadow-sm">';
+            htmrow += '    <div class="p-3 bg-light rounded border mb-2 shadow-sm">';
+            htmrow += '    <div class="d-flex align-items-center justify-content-between">';
             htmrow += '      <label class="fw-semibold text-dark fs-14 mb-0 cursor-pointer me-3" for="component_' + res[i].DeductionId + '">';
             htmrow += '        Is applicable for ' + res[i].DeductionName + ' ('+ res[i].sortname +')?';
             htmrow += '      </label>';
@@ -371,16 +388,173 @@ hrm_deductioncomponent('defaultforemployee','defaultforemployee',function(res){
             htmrow += '                 name="deductioncomponent" id="component_' + res[i].DeductionId + '"';
             var dName = String(res[i].DeductionName || '');
             if (res[i].sortname && dName.indexOf('(' + res[i].sortname + ')') === -1) dName += ' (' + res[i].sortname + ')';
-            htmrow += '                 data-componentid="' + res[i].DeductionId + '" data-dname="' + $('<div>').text(dName).html().replace(/"/g, '&quot;') + '" value="' + res[i].DeductionId + '">';
+            htmrow += '                 data-componentid="' + res[i].DeductionId + '" data-dname="' + $('<div>').text(dName).html().replace(/"/g, '&quot;') + '" ' + mRates + ' value="' + res[i].DeductionId + '">';
             htmrow += '          <span class="slider round"></span>';
             htmrow += '        </label>';
             htmrow += '      </div>';
+            htmrow += '    </div>';
+            htmrow += '    <div class="stat-share d-none" id="share_component_' + res[i].DeductionId + '"></div>';
             htmrow += '    </div>';
             htmrow += '  </div>';
             htmrow += '</div>';
         }
         $("#deductionhtmlid").html(htmrow);
+        statApplyEmployeeRows(); // employee may already be loaded
     }
+});
+
+/* ---------------------------------------------------------------------
+   PF / ESI / TDS: employee share + company share
+   - Default rate = master hrm_PayrollDeductionsMaster (copied in for a new employee)
+   - The employee's own rate = hrm_EmployeeDeductionsComponents, changed with ✎, saved with
+     "Save statutory compliances & Next"
+   - Same rules as the salary calculation (statutoryShareFromRow / calculatePFDetails_Salary /
+     calculateESIC_Salary in functions/hrm_FunctionMaster.php)
+   --------------------------------------------------------------------- */
+var statEmpRows = null; // the picked employee's saved rows (switches on and off); null = not loaded
+
+function statAttr(v) { return $('<div>').text(v == null ? '' : String(v)).html().replace(/"/g, '&quot;'); }
+function statR2(n) { return Math.round((Number(n) + Number.EPSILON) * 100) / 100; }
+function statIsFixed(type) { return /^fixed$/i.test(String(type || '')); }
+function statOnGross(base) { return /^(gross|ctc)$/i.test(String(base || '')); }
+// who = "emp" (employee) or "com" (company); prefix "m" = master default
+function statRate($sw, who, prefix) {
+    var p = prefix || '';
+    return {
+        type: String($sw.data(p + who + "type") || "Percentage"),
+        value: getNum($sw.data(p + who + "val"), 0),
+        base: statOnGross($sw.data(p + who + "base")) ? "Gross" : "Basic"
+    };
+}
+function statSameRate(a, b) {
+    return statIsFixed(a.type) === statIsFixed(b.type) && statR2(a.value) === statR2(b.value) && (statIsFixed(a.type) || a.base === b.base);
+}
+function statRateText(r) {
+    if (statIsFixed(r.type)) return "₹ " + formatNum(r.value) + " fixed";
+    return String(statR2(r.value)) + " % of " + r.base;
+}
+function statShareAmt(r, basic, gross) {
+    if (statIsFixed(r.type)) return statR2(r.value);
+    return statR2((r.base === "Gross" ? gross : basic) * r.value / 100);
+}
+// company PF: pension (EPS) 8.33% of max ₹15,000, rest to PF, plus EDLI 0.5% + admin 0.5% + 0.01%
+function statPfCompany(r, basic, gross) {
+    var out = { share: 0, charges: 0, total: 0 };
+    if (!(basic > 0)) return out;
+    var raw = statIsFixed(r.type) ? r.value : (r.base === "Gross" ? gross : basic) * r.value / 100;
+    if (!(raw > 0)) return out;
+    var epsBase = Math.min(r.base === "Gross" ? gross : basic, 15000);
+    var eps = Math.min(statR2(epsBase * 0.0833), statR2(raw));
+    var pf = statR2(raw - eps);
+    out.share = statR2(eps + pf);
+    out.charges = statR2(statR2(epsBase * 0.005) + statR2(epsBase * 0.005) + statR2(epsBase * 0.0001));
+    out.total = statR2(out.share + out.charges);
+    return out;
+}
+
+// put the employee's own rates (or the master default) on each switch, switch on what is active
+function statApplyEmployeeRows() {
+    if (statEmpRows === null) return;
+    $("input[name='deductioncomponent']").each(function () {
+        var $sw = $(this), id = String($sw.data("componentid")), row = null;
+        statEmpRows.forEach(function (r) { if (String(r.DeductionId) === id) row = r; });
+        if (row) {
+            $sw.data({ emptype: row.EmployeeDeductionType, empval: row.EmployeeDeductionValue, empbase: row.EmployeeDeductionBase,
+                       comtype: row.EmployerDeductionType, comval: row.EmployerDeductionValue, combase: row.EmployerDeductionBase });
+        } else {
+            $sw.data({ emptype: $sw.data("memptype"), empval: $sw.data("mempval"), empbase: $sw.data("mempbase"),
+                       comtype: $sw.data("mcomtype"), comval: $sw.data("mcomval"), combase: $sw.data("mcombase") });
+        }
+        $sw.data("ratedirty", 0);
+        $sw.prop("checked", !!(row && String(row.isactive) === "1"));
+    });
+    calculateSalaryBreakupAndNetPayable('deduction');
+}
+function statMarkSaved() {
+    $("input[name='deductioncomponent']").data("ratedirty", 0);
+    salRecalc();
+}
+
+// share line under one switch
+function statRenderShareLine($sw, info) {
+    var $box = $("#share_" + $sw.attr("id"));
+    if (!$box.length) return;
+    if (!$sw.is(":checked")) { $box.addClass("d-none").empty(); return; }
+    var html = '';
+    if (info.fixedRule) {
+        html = '<span class="stat-who">Employee pays:</span> <span class="stat-amt">₹ ' + formatNum(info.empAmt) + '</span> <span class="stat-who">(' + info.fixedRule + ')</span>';
+    } else {
+        var empR = statRate($sw, "emp"), comR = statRate($sw, "com");
+        var custom = !statSameRate(empR, statRate($sw, "emp", "m")) || !statSameRate(comR, statRate($sw, "com", "m"));
+        html = '<div class="d-flex flex-wrap align-items-center gap-2">'
+            + '<span><span class="stat-who">Employee pays:</span> ' + statRateText(empR) + ' = <span class="stat-amt text-danger">₹ ' + formatNum(info.empAmt) + '</span></span>'
+            + '<span class="text-muted">|</span>'
+            + '<span><span class="stat-who">Company pays:</span> ' + (comR.value > 0 ? statRateText(comR) + ' = <span class="stat-amt text-success">₹ ' + formatNum(info.comAmt) + '</span>' : 'nothing') + '</span>'
+            + (custom ? '<span class="badge bg-warning text-dark" title="Different from the default rate in Settings > Statutory Rates">Own rate</span>' : '')
+            + ($sw.data("ratedirty") ? '<span class="badge bg-danger" title="Click Save statutory compliances to keep it">Not saved</span>' : '')
+            + '<button type="button" class="btn btn-outline-primary btn-sm stat-rate-edit ms-auto" data-for="' + $sw.attr("id") + '"><i class="fa fa-pencil"></i> Change rate</button>'
+            + '</div>';
+    }
+    if (info.note) html += '<div class="stat-note">' + info.note + '</div>';
+    $box.html(html).removeClass("d-none");
+}
+
+// ✎ Change rate for this employee
+$(document).on("click", ".stat-rate-edit", function () {
+    var $sw = $("#" + $(this).data("for"));
+    if (!$sw.length) return;
+    var empR = statRate($sw, "emp"), comR = statRate($sw, "com");
+    var mEmp = statRate($sw, "emp", "m"), mCom = statRate($sw, "com", "m");
+    function rateRow(key, label, r) {
+        var fixed = statIsFixed(r.type);
+        return '<div class="mb-3 text-start"><label class="form-label fw-semibold mb-1" for="statRate_' + key + '">' + label + '</label>'
+            + '<div class="input-group">'
+            + '<input type="number" step="0.01" min="0"' + (fixed ? '' : ' max="100"') + ' class="form-control" id="statRate_' + key + '" value="' + statR2(r.value) + '">'
+            + (fixed ? '<span class="input-group-text">₹ fixed</span>'
+                     : '<span class="input-group-text">% of</span><select class="form-select" id="statBase_' + key + '" style="max-width:120px;"><option value="Basic">Basic</option><option value="Gross">Gross</option></select>')
+            + '</div></div>';
+    }
+    Swal.fire({
+        title: "Change rate",
+        html: '<div class="text-start small mb-3"><b>' + $('<div>').text(String($sw.data("dname") || "")).html() + '</b> for this employee only.</div>'
+            + rateRow("emp", "Employee share (deducted from salary)", empR)
+            + rateRow("com", "Company share (paid by company)", comR)
+            + '<div class="text-start small text-muted">Default rate: employee ' + statRateText(mEmp) + ', company ' + statRateText(mCom) + '.<br>Click <b>Save statutory compliances</b> after this to keep it.</div>',
+        showCancelButton: true,
+        showDenyButton: true,
+        confirmButtonText: "OK",
+        denyButtonText: "Use default rate",
+        cancelButtonText: "Cancel",
+        focusConfirm: false,
+        didOpen: function () {
+            $("#statBase_emp").val(empR.base);
+            $("#statBase_com").val(comR.base);
+        },
+        preConfirm: function () {
+            var out = {};
+            var checks = [["emp", "Employee share", empR], ["com", "Company share", comR]];
+            for (var i = 0; i < checks.length; i++) {
+                var key = checks[i][0], raw = $.trim($("#statRate_" + key).val());
+                var v = parseFloat(raw);
+                if (raw === "" || isNaN(v) || v < 0) { Swal.showValidationMessage(checks[i][1] + " must be a number, 0 or more."); return false; }
+                if (!statIsFixed(checks[i][2].type) && v > 100) { Swal.showValidationMessage(checks[i][1] + " cannot be more than 100 %."); return false; }
+                out[key + "val"] = statR2(v);
+                out[key + "base"] = $("#statBase_" + key).length ? $("#statBase_" + key).val() : checks[i][2].base;
+            }
+            return out;
+        }
+    }).then(function (res) {
+        if (res.isConfirmed && res.value) {
+            $sw.data({ empval: res.value.empval, empbase: res.value.empbase, comval: res.value.comval, combase: res.value.combase });
+        } else if (res.isDenied) {
+            $sw.data({ emptype: $sw.data("memptype"), empval: $sw.data("mempval"), empbase: $sw.data("mempbase"),
+                       comtype: $sw.data("mcomtype"), comval: $sw.data("mcomval"), combase: $sw.data("mcombase") });
+        } else {
+            return;
+        }
+        $sw.data("ratedirty", 1);
+        salRecalc();
+    });
 });
 
 function syncSwitchTags() {
@@ -469,14 +643,24 @@ $(document).on("change", "#employeelistfordeduction", function(){
         }
     });
     
-    hrm_EmployeeDeductionComponent_callback(selEmpId, function(eData) {
-        $("input[name='deductioncomponent']").prop("checked", false);
-        if (eData && eData.length > 0) {
-            for (var i = 0; i < eData.length; i++) {
-                $("input[name='deductioncomponent'][data-componentid='" + eData[i].DeductionId + "']").prop("checked", true);
-            }
+    // employee's PF / ESI / TDS rows, switched on and off, with the employee's own rates
+    statEmpRows = null;
+    $.ajax({
+        type: "POST",
+        url: $("body").data("routurl") + "modal/hrm_modal.php?action=hrm_EmployeeDeductionComponent",
+        data: {
+            companyid: $("body").data("companyid"),
+            subcompanyid: $("body").data("subcompanyid"),
+            projectid: $("body").data("projectid"),
+            employeeid: selEmpId,
+            withinactive: "1"
+        },
+        dataType: "JSON",
+        success: function (eData) {
+            if (String($("#employeelistfordeduction").val()) !== String(selEmpId)) return; // another employee picked meanwhile
+            statEmpRows = Array.isArray(eData) ? eData : [];
+            statApplyEmployeeRows();
         }
-        calculateSalaryBreakupAndNetPayable('deduction');
     });
 });
 
@@ -676,8 +860,9 @@ function calculateSalaryBreakupAndNetPayable() { salRecalc(); }
 function salRenderDeductionsAndTotals(basicMonthly, totalEarningMonthly) {
     var totalEarningYearly = totalEarningMonthly * 12;
 
-    // 5. Statutory Deductions Calculation
-    var epfAmount = 0, esicAmount = 0, ptAmount = 0, taxAmount = 0;
+    // 5. Statutory Deductions Calculation (each employee's own rate, see statRate)
+    var epfAmount = 0, esicAmount = 0, ptAmount = 0, taxAmount = 0, otherAmount = 0;
+    var companyParts = [], companyTotal = 0;
     var deductionRowsHtml = '';
     var tableDeductionRows = `<tr class="table-light"><td colspan="4" class="fw-bold text-danger"><i class="fa fa-minus-circle me-1"></i> Statutory Deductions (Applied Compliances)</td></tr>`;
     var appliedCount = 0;
@@ -690,19 +875,35 @@ function salRenderDeductionsAndTotals(basicMonthly, totalEarningMonthly) {
         // deduction name (stored on the switch); fall back to the switch's label text
         var dLabel = $('<div>').text(String($(this).data("dname") || $("label[for='" + this.id + "']").text().replace(/^Is applicable for\s*/i, "").replace(/\?$/, "").trim() || ("Deduction " + dId))).html();
         var dMonthly = 0;
+        var $sw = $(this);
+        var empR = statRate($sw, "emp"), comR = statRate($sw, "com");
+        var shareInfo = { empAmt: 0, comAmt: 0, note: "", fixedRule: "" };
 
         if (isChecked) {
             appliedCount++;
             if (dId === 1) {
-                // EPF (12% of Basic Salary)
-                epfAmount = Math.round(basicMonthly * 0.12);
+                // EPF: employee's rate (default 12% of Basic); company share split into pension + PF, plus charges
+                epfAmount = basicMonthly > 0 ? statShareAmt(empR, basicMonthly, totalEarningMonthly) : 0;
                 dMonthly = epfAmount;
+                var pfc = statPfCompany(comR, basicMonthly, totalEarningMonthly);
+                shareInfo.comAmt = pfc.share;
+                if (pfc.total > 0) {
+                    shareInfo.note = "Company's full PF cost with EDLI and admin charges (₹ " + formatNum(pfc.charges) + "): ₹ " + formatNum(pfc.total);
+                    companyParts.push("PF ₹ " + formatNum(pfc.total));
+                    companyTotal += pfc.total;
+                }
             } else if (dId === 3) {
-                // ESIC (0.75% of Basic Salary if Gross <= 21,000)
+                // ESIC: only when Monthly Gross is ₹21,000 or less
                 if (totalEarningMonthly <= 21000 && totalEarningMonthly > 0) {
-                    esicAmount = Math.ceil(basicMonthly * 0.0075);
+                    esicAmount = statShareAmt(empR, basicMonthly, totalEarningMonthly);
+                    shareInfo.comAmt = statShareAmt(comR, basicMonthly, totalEarningMonthly);
+                    if (shareInfo.comAmt > 0) {
+                        companyParts.push("ESI ₹ " + formatNum(shareInfo.comAmt));
+                        companyTotal += shareInfo.comAmt;
+                    }
                 } else {
                     esicAmount = 0;
+                    if (totalEarningMonthly > 21000) shareInfo.note = "Not deducted: Monthly Gross is more than ₹ 21,000.";
                 }
                 dMonthly = esicAmount;
             } else if (dId === 2 || dId === 5) {
@@ -713,13 +914,25 @@ function salRenderDeductionsAndTotals(basicMonthly, totalEarningMonthly) {
                     ptAmount = 0;
                 }
                 dMonthly = ptAmount;
+                shareInfo.fixedRule = "₹ 200 when Monthly Gross is more than ₹ 15,000";
             } else if (dId === 4) {
-                // Income Tax / TDS
-                taxAmount = 0;
+                // Income Tax / TDS (employee's rate, as in the salary calculation)
+                taxAmount = statShareAmt(empR, basicMonthly, totalEarningMonthly);
                 dMonthly = taxAmount;
+                shareInfo.comAmt = statShareAmt(comR, basicMonthly, totalEarningMonthly);
             } else {
-                dMonthly = 0;
+                dMonthly = statShareAmt(empR, basicMonthly, totalEarningMonthly);
+                otherAmount += dMonthly;
+                shareInfo.comAmt = statShareAmt(comR, basicMonthly, totalEarningMonthly);
             }
+            shareInfo.empAmt = dMonthly;
+            if (dId !== 1 && dId !== 3 && shareInfo.comAmt > 0) {
+                companyParts.push(dLabel + " ₹ " + formatNum(shareInfo.comAmt));
+                companyTotal += shareInfo.comAmt;
+            }
+        }
+        statRenderShareLine($sw, shareInfo);
+        if (isChecked) {
 
             var dRow = `
                 <tr>
@@ -739,7 +952,7 @@ function salRenderDeductionsAndTotals(basicMonthly, totalEarningMonthly) {
         tableDeductionRows += '<tr><td colspan="4" class="text-center text-muted fst-italic">No statutory deductions applied</td></tr>';
     }
 
-    var totalMonthlyDeduction = epfAmount + esicAmount + ptAmount + taxAmount;
+    var totalMonthlyDeduction = statR2(epfAmount + esicAmount + ptAmount + taxAmount + otherAmount);
     var totalAnnualDeduction = totalMonthlyDeduction * 12;
 
     var netPayableMonthly = Math.max(0, totalEarningMonthly - totalMonthlyDeduction);
@@ -771,7 +984,13 @@ function salRenderDeductionsAndTotals(basicMonthly, totalEarningMonthly) {
     $('#summary_annual_gross').text('Annual Gross: ₹ ' + formatNum(totalEarningYearly));
 
     $('#summary_monthly_deductions').text('- ₹ ' + formatNum(totalMonthlyDeduction));
-    $('#summary_deductions_breakdown').text(`PF: ₹${epfAmount} | ESI: ₹${esicAmount} | PT: ₹${ptAmount}`);
+    $('#summary_deductions_breakdown').text(`PF: ₹${formatNum(epfAmount)} | ESI: ₹${formatNum(esicAmount)}` + (ptAmount > 0 ? ` | PT: ₹${formatNum(ptAmount)}` : ``) + (taxAmount > 0 ? ` | TDS: ₹${formatNum(taxAmount)}` : ``));
+    // what the company pays on top of the salary (not deducted from the employee)
+    if (companyParts.length) {
+        $('#summary_company_share').removeClass('d-none').html('<i class="fa fa-building me-1"></i> <b>Company pays on top of salary:</b> ' + companyParts.join(' + ') + ' = <b>₹ ' + formatNum(companyTotal) + ' / month</b> (₹ ' + formatNum(companyTotal * 12) + ' / year). Not deducted from the employee.');
+    } else {
+        $('#summary_company_share').addClass('d-none').empty();
+    }
 
     $('#summary_monthly_netpayable').text('₹ ' + formatNum(netPayableMonthly));
     $('#summary_annual_netpayable').text('Annual Net: ₹ ' + formatNum(netPayableAnnual));

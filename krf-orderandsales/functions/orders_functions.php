@@ -3438,15 +3438,18 @@ function getTotalConsumedQtyForPSO($conn, $projectid, $stockorderno, $productid)
 }
 
 /**
- * 🔄 Process Production Orders to Generate Purchase Demand Alerts
- * Logic:
- * 1. Scans confirmed production orders with balance quantity.
- * 2. Identifies Root and Scion seeds required.
- * 3. Inserts/Updates demand rows in 'krf_purchase_demand_alerts'.
- */
-/**
  * Process Inventory Alerts & Purchase Orders
- * Sowing schedule seed-wise demand within 7-day target window.
+ * Seed-wise purchase demand for the sowing schedule of the next 7 days.
+ *
+ * For each seed (per project):
+ *   need      = packets for the sowing quantity (sowingqty / seeds per packet, rounded up)
+ *   in stock  = packets of the item(s) linked to that seed, all locations (inventory_stock_location)
+ *   on order  = packets still to come on open orders (Draft / Sent / Partial) for that seed
+ *   to buy    = need - in stock - on order; only seeds with something to buy get a demand row.
+ * Stock and open orders are used up in sowing-date order, so two projects that need the same seed
+ * do not both count the same stock.
+ * Demand rows already on an order (status 'Ordered' / po_id set) are never changed or reset.
+ * Pending rows that are no longer needed are removed. WhatsApp goes out only for NEW demand rows.
  */
 function processInventoryAlertsAndPO($conn, $created_by = 'system') {
     try {
@@ -3457,142 +3460,174 @@ function processInventoryAlertsAndPO($conn, $created_by = 'system') {
         }
 
         $today = date('Y-m-d');
-        // Scan target window: Sowing dates from today up to 7 days in the future
         $targetDate = date('Y-m-d', strtotime('+7 days'));
 
-        // Clear existing un-ordered pending alerts to refresh with latest seed-wise consolidated demand
-        $conn->query("DELETE FROM inventory_purchase_demand_alerts WHERE status = 'Pending' AND (po_id IS NULL OR po_id = 0)");
+        // Stock per seed (packets), all locations
+        $stockLeft = [];
+        $stRes = $conn->query("SELECT im.seed_id + 0 AS seedid, SUM(isl.quantity) AS qty
+                               FROM inventory_stock_location isl
+                               JOIN inventory_purchase_item_master im ON im.item_id = isl.item_id
+                               WHERE im.seed_id REGEXP '^[0-9]+$' AND im.seed_id + 0 > 0
+                               GROUP BY im.seed_id + 0");
+        if ($stRes) {
+            while ($r = $stRes->fetch_assoc()) {
+                $stockLeft[(int)$r['seedid']] = max(0, (float)$r['qty']);
+            }
+        }
+        // Packets still to come on open orders, per seed
+        $onOrderLeft = [];
+        $ooRes = $conn->query("SELECT poi.seed_id, SUM(GREATEST(poi.quantity - poi.received_qty, 0)) AS qty
+                               FROM inventory_purchase_order_items poi
+                               JOIN inventory_purchase_orders po ON po.po_id = poi.po_id
+                               WHERE po.status IN ('Draft', 'Sent', 'Partial') AND poi.seed_id > 0
+                               GROUP BY poi.seed_id");
+        if ($ooRes) {
+            while ($r = $ooRes->fetch_assoc()) {
+                $onOrderLeft[(int)$r['seed_id']] = (float)$r['qty'];
+            }
+        }
 
-        // 1. Fetch upcoming sowing demands from krf_polyhouse_sowingschedule aggregated SEED-WISE
-        $sql = "SELECT 
+        // 1. Upcoming sowing demand from krf_polyhouse_sowingschedule, seed-wise
+        $sql = "SELECT
                     ss.projectid,
                     COALESCE(NULLIF(ss.seedid, ''), IF(ss.roottype = 'Scion', pm.ScionSeedId, pm.SeedId)) as resolved_seedid,
                     GROUP_CONCAT(DISTINCT COALESCE(NULLIF(ss.productname, ''), pm.ProductName) ORDER BY ss.productname SEPARATOR ', ') as productnames,
-                    GROUP_CONCAT(DISTINCT ss.productid ORDER BY ss.productid SEPARATOR ', ') as productids,
                     MIN(ss.sowing_date) as min_sowing_date,
-                    MAX(ss.sowing_date) as max_sowing_date,
                     SUM(GREATEST(0, IFNULL(ss.sowingqty, ss.orderqty * (1 + IFNULL(ss.failurebufferpercent, 30.00)/100)))) as total_sowingqty,
-                    SUM(ss.orderqty) as total_orderqty,
                     COUNT(DISTINCT ss.stockorder_no) as order_count,
                     GROUP_CONCAT(DISTINCT ss.stockorder_no ORDER BY ss.stockorder_no SEPARATOR ', ') as stockorder_nos,
-                    GROUP_CONCAT(DISTINCT ss.psono ORDER BY ss.psono SEPARATOR ', ') as pso_nos,
                     sm.SeedName,
                     sm.CountPerPackate,
                     sm.Price as seed_price,
-                    sm.VendorID,
-                    vm.VendorName,
-                    IFNULL(inv.current_quantity, 0) as current_stock
+                    sm.VendorID
                 FROM krf_polyhouse_sowingschedule ss
                 LEFT JOIN product_master pm ON (ss.productid = pm.ProductID OR ss.productid = pm.sku)
-                LEFT JOIN seed_master sm ON (COALESCE(NULLIF(ss.seedid, ''), IF(ss.roottype = 'Scion', pm.ScionSeedId, pm.SeedId)) = sm.SeedID 
+                LEFT JOIN seed_master sm ON (COALESCE(NULLIF(ss.seedid, ''), IF(ss.roottype = 'Scion', pm.ScionSeedId, pm.SeedId)) = sm.SeedID
                                             AND (sm.ProjectId = ss.projectid OR sm.ProjectId = 0 OR sm.ProjectId IS NULL))
-                LEFT JOIN vendor_master vm ON (sm.VendorID = vm.VendorID)
-                LEFT JOIN inventory_stock inv ON (COALESCE(NULLIF(ss.seedid, ''), IF(ss.roottype = 'Scion', pm.ScionSeedId, pm.SeedId)) = inv.seed_id)
                 WHERE LCASE(IFNULL(ss.status, 'pending')) IN ('pending', 'inprogress', 'in progress', 'edited')
-                  AND ss.sowing_date IS NOT NULL 
+                  AND ss.sowing_date IS NOT NULL
                   AND ss.sowing_date != '0000-00-00'
-                  AND DATE(ss.sowing_date) >= ? 
+                  AND DATE(ss.sowing_date) >= ?
                   AND DATE(ss.sowing_date) <= ?
                 GROUP BY ss.projectid, resolved_seedid
                 ORDER BY min_sowing_date ASC, sm.SeedName ASC";
-        
+
         $stmt = $conn->prepare($sql);
         if (!$stmt) {
             return ["status" => "error", "message" => "Failed to prepare query for sowing schedule: " . $conn->error];
         }
-
         $stmt->bind_param("ss", $today, $targetDate);
         $stmt->execute();
         $res = $stmt->get_result();
 
+        $insertSql = "INSERT INTO inventory_purchase_demand_alerts
+                        (projectid, stockorder_no, productname, seedid, seedname, vendor_id, required_qty, packets_needed,
+                         need_packets, stock_qty, on_order_qty, unit_price, order_date, sowing_date, status, remarks)
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)
+                      ON DUPLICATE KEY UPDATE
+                        productname    = IF(status = 'Pending' AND COALESCE(po_id, 0) = 0, VALUES(productname), productname),
+                        seedname       = IF(status = 'Pending' AND COALESCE(po_id, 0) = 0, VALUES(seedname), seedname),
+                        vendor_id      = IF(status = 'Pending' AND COALESCE(po_id, 0) = 0, VALUES(vendor_id), vendor_id),
+                        required_qty   = IF(status = 'Pending' AND COALESCE(po_id, 0) = 0, VALUES(required_qty), required_qty),
+                        packets_needed = IF(status = 'Pending' AND COALESCE(po_id, 0) = 0, VALUES(packets_needed), packets_needed),
+                        need_packets   = IF(status = 'Pending' AND COALESCE(po_id, 0) = 0, VALUES(need_packets), need_packets),
+                        stock_qty      = IF(status = 'Pending' AND COALESCE(po_id, 0) = 0, VALUES(stock_qty), stock_qty),
+                        on_order_qty   = IF(status = 'Pending' AND COALESCE(po_id, 0) = 0, VALUES(on_order_qty), on_order_qty),
+                        unit_price     = IF(status = 'Pending' AND COALESCE(po_id, 0) = 0, VALUES(unit_price), unit_price),
+                        order_date     = IF(status = 'Pending' AND COALESCE(po_id, 0) = 0, VALUES(order_date), order_date),
+                        sowing_date    = IF(status = 'Pending' AND COALESCE(po_id, 0) = 0, VALUES(sowing_date), sowing_date),
+                        remarks        = IF(status = 'Pending' AND COALESCE(po_id, 0) = 0, VALUES(remarks), remarks)";
+        $istmt = $conn->prepare($insertSql);
+        $findStmt = $conn->prepare("SELECT id, status, COALESCE(po_id, 0) AS po_id FROM inventory_purchase_demand_alerts WHERE stockorder_no = ? AND seedid = ?");
+
         $scannedSeedsCount = 0;
         $insertedAlertsCount = 0;
         $sufficientStockCount = 0;
+        $keepIds = [];
         $urgentDemands = [];
 
         while ($row = $res->fetch_assoc()) {
             $scannedSeedsCount++;
             $projectid = (int)$row['projectid'];
             $seedid = (int)($row['resolved_seedid'] ?? 0);
+            $total_sowingqty = (float)$row['total_sowingqty'];
+            if (empty($seedid) || $total_sowingqty <= 0) {
+                continue;
+            }
             $seedname = !empty($row['SeedName']) ? $row['SeedName'] : ('Seed #' . $seedid);
             $productnames = !empty($row['productnames']) ? $row['productnames'] : 'Multiple Products';
             $vendor_id = $row['VendorID'] ?? '';
             $unit_price = (float)($row['seed_price'] ?? 0);
-            $total_sowingqty = (float)$row['total_sowingqty'];
-            $currentStock = (float)($row['current_stock'] ?? 0);
             $countPerPacket = (float)($row['CountPerPackate'] ?: 1);
-            $packetsNeeded = (int)ceil($total_sowingqty / max(1.0, $countPerPacket));
-            $target_sowing_date = $row['min_sowing_date'];
-            $stockorder_nos = substr($row['stockorder_nos'] ?? '', 0, 100);
-            $order_count = (int)$row['order_count'];
-            $order_date = $today;
+            $needPackets = (int)ceil($total_sowingqty / max(1.0, $countPerPacket));
 
-            if (empty($seedid) || $total_sowingqty <= 0) {
-                continue;
-            }
+            // use up stock first, then what is already on order
+            $inStock = $stockLeft[$seedid] ?? 0;
+            $fromStock = min($inStock, $needPackets);
+            $stockLeft[$seedid] = $inStock - $fromStock;
+            $onOrder = $onOrderLeft[$seedid] ?? 0;
+            $fromOrder = min($onOrder, $needPackets - $fromStock);
+            $onOrderLeft[$seedid] = $onOrder - $fromOrder;
+            $toBuy = (int)ceil($needPackets - $fromStock - $fromOrder);
 
-            // Check if inventory stock is already sufficient
-            if ($currentStock >= $total_sowingqty) {
+            if ($toBuy <= 0) {
                 $sufficientStockCount++;
                 continue;
             }
 
-            // Insert or Update Demand Alert for this seed
-            $insertSql = "INSERT INTO inventory_purchase_demand_alerts 
-                            (projectid, stockorder_no, productname, seedid, seedname, vendor_id, required_qty, packets_needed, unit_price, order_date, sowing_date, status, remarks)
-                          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)
-                          ON DUPLICATE KEY UPDATE 
-                            productname = VALUES(productname),
-                            seedname = VALUES(seedname),
-                            vendor_id = VALUES(vendor_id),
-                            required_qty = VALUES(required_qty),
-                            packets_needed = VALUES(packets_needed),
-                            unit_price = VALUES(unit_price),
-                            order_date = VALUES(order_date),
-                            sowing_date = VALUES(sowing_date),
-                            status = 'Pending',
-                            remarks = VALUES(remarks)";
-            
-            $istmt = $conn->prepare($insertSql);
-            if ($istmt) {
-                $remarks = "Seed-wise requirement for $order_count order(s): " . ($row['stockorder_nos'] ?? '');
-                $istmt->bind_param("isssssdddsss", 
-                    $projectid, 
-                    $stockorder_nos, 
-                    $productnames, 
-                    $seedid, 
-                    $seedname, 
-                    $vendor_id,
-                    $total_sowingqty, 
-                    $packetsNeeded, 
-                    $unit_price,
-                    $order_date, 
-                    $target_sowing_date,
-                    $remarks
-                );
-                
-                if ($istmt->execute()) {
-                    $insertedAlertsCount++;
-                    $urgentDemands[] = [
-                        'stockorder_no' => $stockorder_nos,
-                        'productname' => $productnames,
-                        'seedname' => $seedname,
-                        'required_qty' => $total_sowingqty,
-                        'packets_needed' => $packetsNeeded,
-                        'sowing_date' => $target_sowing_date
-                    ];
+            $target_sowing_date = $row['min_sowing_date'];
+            $stockorder_nos = substr($row['stockorder_nos'] ?? '', 0, 100);
+            $order_count = (int)$row['order_count'];
+            $remarks = "Seed-wise requirement for $order_count order(s): " . ($row['stockorder_nos'] ?? '')
+                     . " | need $needPackets pkt, in stock " . round($fromStock, 2) . ", on order " . round($fromOrder, 2);
+
+            if (!$istmt) {
+                continue;
+            }
+            $istmt->bind_param("ississdiidddsss",
+                $projectid, $stockorder_nos, $productnames, $seedid, $seedname, $vendor_id,
+                $total_sowingqty, $toBuy, $needPackets, $fromStock, $fromOrder, $unit_price,
+                $today, $target_sowing_date, $remarks
+            );
+            if (!$istmt->execute()) {
+                continue;
+            }
+            $isNew = ($istmt->affected_rows === 1);
+
+            if ($findStmt) {
+                $findStmt->bind_param("si", $stockorder_nos, $seedid);
+                $findStmt->execute();
+                $found = $findStmt->get_result()->fetch_assoc();
+                if ($found && $found['status'] === 'Pending' && (int)$found['po_id'] === 0) {
+                    $keepIds[] = (int)$found['id'];
+                    if ($isNew) {
+                        $insertedAlertsCount++;
+                        $urgentDemands[] = [
+                            'stockorder_no' => $stockorder_nos,
+                            'productname' => $productnames,
+                            'seedname' => $seedname,
+                            'required_qty' => $total_sowingqty,
+                            'packets_needed' => $toBuy,
+                            'sowing_date' => $target_sowing_date
+                        ];
+                    }
                 }
-                $istmt->close();
             }
         }
         $stmt->close();
+        if ($istmt) $istmt->close();
+        if ($findStmt) $findStmt->close();
 
-        // Send WhatsApp Notification if urgent demands exist
+        // Pending rows (not on any order) that are no longer needed
+        $keepList = !empty($keepIds) ? implode(',', array_unique($keepIds)) : '0';
+        $conn->query("DELETE FROM inventory_purchase_demand_alerts
+                      WHERE status = 'Pending' AND (po_id IS NULL OR po_id = 0) AND id NOT IN ($keepList)");
+
+        // WhatsApp only for demand that is new since the last check
         if (!empty($urgentDemands) && function_exists('sendPurchaseDemandWhatsApp')) {
             sendPurchaseDemandWhatsApp($conn, $urgentDemands);
         }
 
-        // Return accurate status and message
         if ($scannedSeedsCount === 0) {
             return [
                 "status" => "info",
@@ -3602,24 +3637,15 @@ function processInventoryAlertsAndPO($conn, $created_by = 'system') {
                 "sufficient_stock" => 0
             ];
         }
-
-        if ($insertedAlertsCount > 0) {
-            return [
-                "status" => "success",
-                "message" => "Successfully processed $insertedAlertsCount seed-wise purchase demand alert(s) across $scannedSeedsCount seed(s) for the next 7 days.",
-                "scanned_seeds" => $scannedSeedsCount,
-                "inserted_alerts" => $insertedAlertsCount,
-                "sufficient_stock" => $sufficientStockCount
-            ];
-        } else {
-            return [
-                "status" => "info",
-                "message" => "Scanned $scannedSeedsCount seed(s). Current inventory stock is sufficient ($sufficientStockCount covered by stock).",
-                "scanned_seeds" => $scannedSeedsCount,
-                "inserted_alerts" => 0,
-                "sufficient_stock" => $sufficientStockCount
-            ];
-        }
+        return [
+            "status" => count($keepIds) > 0 ? "success" : "info",
+            "message" => count($keepIds) > 0
+                ? count($keepIds) . " seed(s) to buy for the next 7 days ($insertedAlertsCount new). $sufficientStockCount seed(s) covered by stock or open orders."
+                : "Scanned $scannedSeedsCount seed(s). All are covered by stock or open orders.",
+            "scanned_seeds" => $scannedSeedsCount,
+            "inserted_alerts" => $insertedAlertsCount,
+            "sufficient_stock" => $sufficientStockCount
+        ];
     } catch (Exception $e) {
         return ["status" => "error", "message" => "Error processing inventory alerts: " . $e->getMessage()];
     }

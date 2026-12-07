@@ -1384,7 +1384,7 @@ if($action == "fetchEmployeeArrearList"){
                             $deductionAmount = 0;
 
                             if($dedId == 1){ // PF
-                                $pfDetails = calculatePFDetails_Salary($calBasic);
+                                $pfDetails = calculatePFDetails_Salary($calBasic, $empddkey, $calGross);
                                 $calEmpPFContribution = floatval($pfDetails['employee_contribution'] ?? 0);
                                 $deductionAmount = $calEmpPFContribution;
                                 if($deductionAmount > 0){
@@ -1408,7 +1408,7 @@ if($action == "fetchEmployeeArrearList"){
                                     ];
                                 }
                             } else if($dedId == 3){ // ESIC
-                                $esicDetails = calculateESIC_Salary($emkkey['GrossSalary'], $calBasic);
+                                $esicDetails = calculateESIC_Salary($emkkey['GrossSalary'], $calBasic, $empddkey, $calGross);
                                 $calEmpESICContribution = floatval($esicDetails['employee_contribution'] ?? 0);
                                 $deductionAmount = $calEmpESICContribution;
                                 if($deductionAmount > 0){
@@ -1660,10 +1660,10 @@ if($action == "fetchEmployeeArrearList"){
                         if(count($empddct)>0){
                             foreach ($empddct as $empddkey) {
                                 if($empddkey['DeductionId']==1){
-                                    $pfDetails = calculatePFDetails_Salary($calBasic);
+                                    $pfDetails = calculatePFDetails_Salary($calBasic, $empddkey, $calGross);
                                     $calEmpPFContribution = $pfDetails['employee_contribution'];
                                 }else if($empddkey['DeductionId']==3){
-                                    $esicDetails = calculateESIC_Salary($emkkey['GrossSalary'], $calBasic);
+                                    $esicDetails = calculateESIC_Salary($emkkey['GrossSalary'], $calBasic, $empddkey, $calGross);
 
                                     $calEmpESICContribution = $esicDetails['employee_contribution'];
                                 }else if($empddkey['DeductionId']==4){
@@ -1809,10 +1809,10 @@ if($action == "fetchEmployeeArrearList"){
                 if (count($empddct) > 0) {
                     foreach ($empddct as $empddkey) {
                         if ($empddkey['DeductionId'] == 1) {
-                            $pfDetails = calculatePFDetails_Salary($calBasic);
+                            $pfDetails = calculatePFDetails_Salary($calBasic, $empddkey, $calGross);
                             $calEmpPFContribution = $pfDetails['employee_contribution'];
                         } else if ($empddkey['DeductionId'] == 3) {
-                            $esicDetails = calculateESIC_Salary($emkkey['GrossSalary'], $calBasic);
+                            $esicDetails = calculateESIC_Salary($emkkey['GrossSalary'], $calBasic, $empddkey, $calGross);
                             $calEmpESICContribution = $esicDetails['employee_contribution'];
                         } else if ($empddkey['DeductionId'] == 4) {
                             $dedType = strtolower($empddkey['EmployeeDeductionType'] ?? '');
@@ -2077,7 +2077,7 @@ if($action == "fetchEmployeeArrearList"){
                         $deductionAmount = 0;
 
                         if($dedId == 1){ // PF
-                            $pfDetails = calculatePFDetails_Salary($calBasic);
+                            $pfDetails = calculatePFDetails_Salary($calBasic, $empddkey, $calGross);
                             $calEmpPFContribution = floatval($pfDetails['employee_contribution'] ?? 0);
                             $deductionAmount = $calEmpPFContribution;
                             if($deductionAmount > 0){
@@ -2101,7 +2101,7 @@ if($action == "fetchEmployeeArrearList"){
                                 ];
                             }
                         } else if($dedId == 3){ // ESIC
-                            $esicDetails = calculateESIC_Salary($emkkey['GrossSalary'], $calBasic);
+                            $esicDetails = calculateESIC_Salary($emkkey['GrossSalary'], $calBasic, $empddkey, $calGross);
                             $calEmpESICContribution = floatval($esicDetails['employee_contribution'] ?? 0);
                             $deductionAmount = $calEmpESICContribution;
                             if($deductionAmount > 0){

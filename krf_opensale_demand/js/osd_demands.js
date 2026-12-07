@@ -168,6 +168,13 @@
             var lastLoc = localStorage.getItem('osdLoc') || '', lastCentre = localStorage.getItem('osdCentre') || '';
             $('#adLoc').html(opt('', stock.locations.length ? 'Select location' : 'No Ready to sale plants') +
                 stock.locations.map(function (l) { return opt(l.id, l.name + ' (' + freeTxt(l) + ')', l.id === lastLoc); }).join(''));
+            // Location names missing: say why (server message), or that the server still runs the old grafting helper file
+            var noName = stock.locations.filter(function (l) { return l.name === l.id; }).length;
+            $('#adLocErr').toggle(!!noName).text(!noName ? '' : (stock.loc_error === null || stock.loc_error === undefined)
+                ? 'Location names not found: the server still has the old krf_grafting/functions/graft_functions.php or krf_opensale_demand/ajax/osd_ajax.php. Please upload the new files.'
+                : (stock.loc_error !== ''
+                    ? 'Location names could not be read: ' + stock.loc_error
+                    : 'These location ids are not in the location master (hrm_AttendanceLocationMaster).'));
             $('#adCentre').html(opt('', stock.centres.length ? 'Select centre' : 'No open sale centre in the polyhouse master') +
                 stock.centres.map(function (c) { return opt(c.id, c.name, String(c.id) === lastCentre); }).join(''));
             if ($('#adLoc').val()) { pickLoc(); }

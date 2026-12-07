@@ -38,8 +38,12 @@ function osd_polyhouse(mysqli $krf, int $projectid, int $id, bool $lock = false)
     return $r[0] ?? null;
 }
 
-/** Demands (with beds) for the list pages. */
-function osd_demands(mysqli $krf, int $projectid, string $from, string $to, int $onlyId = 0): array
+/**
+ * Demands (with beds) for the list pages.
+ * A demand saved while live could not read the location master has the location id as location_name: the real name
+ * is shown and saved back (2026-12-07), so no manual SQL is needed for those rows.
+ */
+function osd_demands(mysqli $krf, int $projectid, string $from, string $to, int $onlyId = 0, $hrm = null): array
 {
     $where = ['g.projectid = ?'];
     $params = [$projectid];
@@ -64,6 +68,18 @@ function osd_demands(mysqli $krf, int $projectid, string $from, string $to, int 
         $r['id'] = (int) $r['id'];
         $r['beds'] = [];
         $byId[$r['id']] = $r;
+    }
+    // location id saved as the name -> real name (shown + saved back, only those rows)
+    $bad = array_filter($byId, function ($d) { return (string) $d['location_name'] === (string) $d['locationid'] && (string) $d['locationid'] !== ''; });
+    if ($bad) {
+        $names = gf_location_names($hrm, array_column($bad, 'locationid'));
+        foreach ($bad as $id => $d) {
+            $nm = $names[(string) $d['locationid']] ?? '';
+            if ($nm !== '') {
+                $byId[$id]['location_name'] = $nm;
+                gf_exec($krf, "UPDATE krf_opensale_demand SET location_name = ? WHERE id = ? AND location_name = locationid", [$nm, $id])->close();
+            }
+        }
     }
     $in = implode(',', array_fill(0, count($byId), '?'));
     foreach (gf_rows($krf, "SELECT * FROM krf_opensale_demand_bed WHERE demand_id IN ($in) ORDER BY demand_id, id", array_keys($byId)) as $b) {
@@ -103,7 +119,9 @@ function osd_demands(mysqli $krf, int $projectid, string $from, string $to, int 
 
 try {
     if ($action === 'stock') {
-        gf_ok(osd_stock($krf, $hrm, $projectid));
+        // loc_error: why location names could not be read (the page shows it instead of silently showing ids)
+        // null = the server still has the old krf_grafting/functions/graft_functions.php
+        gf_ok(osd_stock($krf, $hrm, $projectid) + ['loc_error' => function_exists('gf_location_error') ? gf_location_error() : null]);
     }
 
     if ($action === 'beds') {
@@ -253,7 +271,7 @@ try {
     }
 
     if ($action === 'demands') {
-        gf_ok(['demands' => osd_demands($krf, $projectid, gf_date(gf_post('from'), ''), gf_date(gf_post('to'), ''))]);
+        gf_ok(['demands' => osd_demands($krf, $projectid, gf_date(gf_post('from'), ''), gf_date(gf_post('to'), ''), 0, $hrm)]);
     }
 
     if ($action === 'cancel_demand') {

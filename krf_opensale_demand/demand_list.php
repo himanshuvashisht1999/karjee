@@ -87,6 +87,7 @@ include_once('functions/osd_functions.php');
                     <div class="gf-field">
                         <label for="adLoc">Location *</label>
                         <select class="form-control" id="adLoc"></select>
+                        <div class="bad small" id="adLocErr" style="display:none"></div>
                     </div>
                     <div class="gf-field">
                         <label for="adPh">Polyhouse *</label>

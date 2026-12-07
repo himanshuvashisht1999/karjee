@@ -12,6 +12,14 @@ MySQL Workbench: run each file with "Execute all" (Ctrl+Shift+Enter, no text sel
 
 The pages reuse code of `krf_grafting/` (helpers, vehicle + freight, vehicle trip, styles). Deploy `krf_grafting/` too.
 
+## Location names (2026-12-07, no SQL needed)
+
+Live showed location ids (LOC…) instead of names. The location master is read with the HRM connection (`$hrmconn`,
+database `hrmplus`) in `krf_grafting/functions/graft_functions.php` and `graft_poly.php`: upload both, plus
+`krf_opensale_demand/ajax/osd_ajax.php`, `js/osd_demands.js` and `demand_list.php`. If names still cannot be read, the
+Add demand popup now shows the reason under Location. Demands saved with the id as the location name are corrected
+automatically the next time the Open Sale Demand list is opened (no SQL to run).
+
 ## Other pages changed for status `OpenSale` (deploy with file 04)
 
 Received trays now have plant status `OpenSale`. These pages count it like `Move for Opensale`, so the plants do not drop out:

@@ -839,6 +839,9 @@ include('../header.php');
 .ph-sc-unhealthy { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
 .ph-sc-germfail { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
 .ph-sc-default { background: #f8fafc; color: #334155; border-color: #cbd5e1; }
+/* Root type of the trays in the card */
+.ph-sc-root { background: #f5ebe0; color: #7c3f12; border-color: #e6ccb2; cursor: default; }
+.ph-sc-scion { background: #ecfccb; color: #3f6212; border-color: #bef264; cursor: default; }
 
 
 /* =========================================================
@@ -2806,6 +2809,19 @@ $(function(){
             healthPillsHtml += `<span class="ph-status-pill ph-sc-unhealthy" title="Unhealthy / Germination Failure Trays"><i class="fa fa-exclamation-triangle mr-1"></i>Unhealthy: <strong>${unhealthyTrays}</strong></span>`;
           }
 
+          // Root type pill: Root / Scion (both counts shown when the card has both)
+          const rootTrays = +o.root_trays || 0;
+          const scionTrays = +o.scion_trays || 0;
+          let rootTypePillHtml = '';
+          if (rootTrays > 0 && scionTrays > 0) {
+            rootTypePillHtml = `<span class="ph-status-pill ph-sc-root" title="Root type: Root trays"><i class="fa fa-seedling mr-1"></i>Root: <strong>${rootTrays}</strong></span>`
+              + `<span class="ph-status-pill ph-sc-scion" title="Root type: Scion trays"><i class="fa fa-leaf mr-1"></i>Scion: <strong>${scionTrays}</strong></span>`;
+          } else if (scionTrays > 0) {
+            rootTypePillHtml = `<span class="ph-status-pill ph-sc-scion" title="Root type: Scion"><i class="fa fa-leaf mr-1"></i>Scion</span>`;
+          } else if (rootTrays > 0) {
+            rootTypePillHtml = `<span class="ph-status-pill ph-sc-root" title="Root type: Root"><i class="fa fa-seedling mr-1"></i>Root</span>`;
+          }
+
           let shiftingPillsHtml = '';
           if (occTrays > 0) {
             if (shiftedTrays > 0 && nonshiftedTrays > 0) {
@@ -2830,6 +2846,7 @@ $(function(){
             <div class="ph-order-row">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <div><span class="ph-order-no">${esc(o.stockorder_no||'N/A')}</span><span class="ph-pso">/ ${esc(o.psono||'N/A')}</span></div>
+                ${rootTypePillHtml}
                 ${healthPillsHtml}
                 ${shiftingPillsHtml}
               </div>
@@ -2908,6 +2925,7 @@ $(function(){
       { key: 'Loaded', label: 'Loaded', cls: 'ph-sc-loaded', icon: 'fa-dolly-flatbed' },
       { key: 'Final Dispatch', label: 'Final Dispatch', cls: 'ph-sc-final', icon: 'fa-truck' },
       { key: 'Move for Opensale', label: 'Move for Opensale', cls: 'ph-sc-opensale', icon: 'fa-store' },
+      { key: 'OpenSale', label: 'Open Sale', cls: 'ph-sc-opensale', icon: 'fa-store' },
       { key: 'Move for Grafting', label: 'Move for Grafting', cls: 'ph-sc-grafting', icon: 'fa-cut' },
       { key: 'Grafting', label: 'Grafting', cls: 'ph-sc-grafting', icon: 'fa-cut' },
       { key: 'Healing', label: 'Healing', cls: 'ph-sc-healing', icon: 'fa-heartbeat' },
@@ -4797,7 +4815,7 @@ $(function(){
       $stBadge.css({ background: '#ede9fe', color: '#5b21b6', border: '1px solid #ddd6fe' });
     } else if (/Internal Dispatch/i.test(statusKey)) {
       $stBadge.css({ background: '#fffbeb', color: '#92400e', border: '1px solid #fde68a' });
-    } else if (/Move for Opensale/i.test(statusKey)) {
+    } else if (/Move for Opensale|^OpenSale$/i.test(statusKey)) {
       $stBadge.css({ background: '#fdf2f8', color: '#9d174d', border: '1px solid #fbcfe8' });
     } else if (/Move for Grafting|Grafting/i.test(statusKey)) {
       $stBadge.css({ background: '#fff1f2', color: '#9f1239', border: '1px solid #fecdd3' });

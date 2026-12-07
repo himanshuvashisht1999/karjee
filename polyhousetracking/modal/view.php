@@ -283,6 +283,16 @@ if ($action === 'bedwisereport') {
                      AND p.health_status IN ('Unhealthy','Weak','Diseased','Dead','Infested')
                     THEN 1 ELSE 0 END
                 ) AS unhealthy_trays,
+                SUM(CASE
+                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                     AND p.roottype = 'Scion'
+                    THEN 1 ELSE 0 END
+                ) AS scion_trays,
+                SUM(CASE
+                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                     AND COALESCE(p.roottype, '') <> 'Scion'
+                    THEN 1 ELSE 0 END
+                ) AS root_trays,
                 SUM(CASE WHEN p.status = 'Polyhouse' THEN 1 ELSE 0 END) AS count_polyhouse,
                 SUM(CASE 
                     WHEN (p.status IN ('Readytosale', 'Ready to sale', 'ReadyToSale') OR (p.growth_stage = 'ReadyToSale' AND p.status IN ('Polyhouse', 'OpenStock', 'Open Stock')))
@@ -295,6 +305,7 @@ if ($action === 'bedwisereport') {
                 SUM(CASE WHEN p.status IN ('Loaded', 'Loading') THEN 1 ELSE 0 END) AS count_loaded,
                 SUM(CASE WHEN p.status = 'Final Dispatch' THEN 1 ELSE 0 END) AS count_final_dispatch,
                 SUM(CASE WHEN p.status = 'Move for Opensale' THEN 1 ELSE 0 END) AS count_move_for_opensale,
+                SUM(CASE WHEN p.status = 'OpenSale' THEN 1 ELSE 0 END) AS count_opensale,
                 SUM(CASE WHEN p.status = 'Move for Grafting' THEN 1 ELSE 0 END) AS count_move_for_grafting,
                 SUM(CASE WHEN p.status = 'Grafting' THEN 1 ELSE 0 END) AS count_grafting,
                 SUM(CASE WHEN p.status = 'Healing' THEN 1 ELSE 0 END) AS count_healing,
@@ -316,7 +327,7 @@ if ($action === 'bedwisereport') {
               AND (p.tedit IS NULL OR p.tedit = '')
               AND p.status != 'Removed'
               AND p.workingstatus != 'Removed'
-              AND (p.status IN ('Polyhouse','Grafted','Grafting','Move for Grafting','Healing','Hardening','Clip Stick Removal','Readytosale','Ready to sale','ReadyToSale','OpenStock','Open Stock','Internal Dispatch','Final Dispatch','Loaded','Loading','ReadyToDispatch','Empty After Shifting','Empty After Grafting','Move for Opensale') OR p.workingstatus = 'Polyhouse')
+              AND (p.status IN ('Polyhouse','Grafted','Grafting','Move for Grafting','Healing','Hardening','Clip Stick Removal','Readytosale','Ready to sale','ReadyToSale','OpenStock','Open Stock','Internal Dispatch','Final Dispatch','Loaded','Loading','ReadyToDispatch','Empty After Shifting','Empty After Grafting','Move for Opensale','OpenSale') OR p.workingstatus = 'Polyhouse')
             GROUP BY p.polyhouseid, COALESCE(NULLIF(TRIM(p.bed_no),''),'Unknown Bed'), p.tray_id, p.stockorder_no, p.psono, p.productid
             HAVING occupied_trays > 0
             ORDER BY " . ($isAllPolyhouses ? "p.polyhouseid, " : "") . "(MAX(NULLIF(TRIM(p.bed_no),'')) IS NULL), CAST(REPLACE(REPLACE(MAX(p.bed_no),'Bed-',''),'Bed ','') AS UNSIGNED), p.stockorder_no, productname";
@@ -518,6 +529,9 @@ if ($action === 'bedwisereport') {
             'failerpercent'=>(float)($r['failerpercent'] ?? 0),
             'healthy_trays'=>$hlthTrays,
             'unhealthy_trays'=>$unhlthTrays,
+            // Root type of the occupied trays in this card (Root / Scion)
+            'root_trays'=>min((int)($r['root_trays'] ?? 0), $occTrays),
+            'scion_trays'=>min((int)($r['scion_trays'] ?? 0), $occTrays),
             'status_counts'=>[
                 'Polyhouse' => min((int)$r['count_polyhouse'], $occTrays),
                 'Ready to Sale' => $rtsTrays,
@@ -526,6 +540,7 @@ if ($action === 'bedwisereport') {
                 'Loaded' => (int)$r['count_loaded'],
                 'Final Dispatch' => (int)$r['count_final_dispatch'],
                 'Move for Opensale' => (int)$r['count_move_for_opensale'],
+                'OpenSale' => (int)$r['count_opensale'],
                 'Move for Grafting' => (int)$r['count_move_for_grafting'],
                 'Grafting' => (int)$r['count_grafting'],
                 'Healing' => (int)$r['count_healing'],

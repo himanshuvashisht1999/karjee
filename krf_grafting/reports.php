@@ -25,21 +25,12 @@ include_once('functions/graft_reports.php');
                 <select class="form-control" id="fUnit"><option value="">All grafting units</option></select>
             </div>
             <div class="gf-field">
-                <label>Period</label>
-                <div class="btn-group">
-                    <button type="button" class="btn btn-light border" data-p="today">Today</button>
-                    <button type="button" class="btn btn-light border" data-p="week">This week</button>
-                    <button type="button" class="btn btn-light border" data-p="month">This month</button>
-                    <button type="button" class="btn btn-light border" data-p="last">Last month</button>
-                </div>
-            </div>
-            <div class="gf-field">
                 <label for="fFrom">From <span class="rp-basis" id="rpBasis"></span></label>
-                <input type="date" class="form-control" id="fFrom" value="<?php echo date('Y-m-01'); ?>">
+                <input type="date" class="form-control" id="fFrom" data-wf="today,last30" value="<?php echo date('Y-m-01'); ?>">
             </div>
             <div class="gf-field">
                 <label for="fTo">To</label>
-                <input type="date" class="form-control" id="fTo" value="<?php echo date('Y-m-d'); ?>">
+                <input type="date" class="form-control" id="fTo" value="<?php echo date('Y-m-t'); ?>">
             </div>
             <div class="gf-field grow">
                 <label for="fSearch">Search</label>

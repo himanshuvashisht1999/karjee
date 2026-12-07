@@ -28,7 +28,7 @@ include_once('functions/graft_functions.php');
             </div>
             <div class="gf-field">
                 <label for="fFrom">Dispatch from</label>
-                <input type="date" class="form-control" id="fFrom">
+                <input type="date" class="form-control" id="fFrom" data-wf="all,today">
             </div>
             <div class="gf-field">
                 <label for="fTo">Dispatch to</label>

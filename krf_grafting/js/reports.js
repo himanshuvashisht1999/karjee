@@ -82,18 +82,6 @@
             ($('#fUnit').val() ? ' · ' + $('#fUnit option:selected').text() : ''));
     }
 
-    function ymd(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
-
-    function period(p) {
-        var now = new Date(), from = new Date(now), to = new Date(now);
-        if (p === 'week') { from.setDate(now.getDate() - ((now.getDay() + 6) % 7)); }
-        else if (p === 'month') { from = new Date(now.getFullYear(), now.getMonth(), 1); }
-        else if (p === 'last') { from = new Date(now.getFullYear(), now.getMonth() - 1, 1); to = new Date(now.getFullYear(), now.getMonth(), 0); }
-        $('#fFrom').val(ymd(from));
-        $('#fTo').val(ymd(to));
-        load();
-    }
-
     function setType(t) {
         type = t;
         localStorage.setItem('gfReportType', t);
@@ -103,7 +91,6 @@
     $(function () {
         load();
         $('#rpTypes').on('click', '.rp-type', function () { $('#fSearch').val(''); setType($(this).data('type')); });
-        $('[data-p]').on('click', function () { period($(this).data('p')); });
         $('#fFrom, #fTo').on('change', function () { if ($('#fFrom').val() && $('#fTo').val()) { load(); } });
         $('#fUnit').on('change', function () { localStorage.setItem('gfReportUnit', $(this).val()); load(); });
         $('#fSearch').on('input', render);

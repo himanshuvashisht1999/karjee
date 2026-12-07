@@ -4,18 +4,6 @@
 
     var data = { labours: [], from: '', to: '' }, shown = [], openId = '';
 
-    function ymd(dt) { return dt.getFullYear() + '-' + ('0' + (dt.getMonth() + 1)).slice(-2) + '-' + ('0' + dt.getDate()).slice(-2); }
-
-    function period(p) {
-        var now = new Date(), from, to = new Date(now);
-        if (p === 'week') { from = new Date(now); from.setDate(now.getDate() - ((now.getDay() + 6) % 7)); }
-        else if (p === 'month') { from = new Date(now.getFullYear(), now.getMonth(), 1); }
-        else { from = new Date(now.getFullYear(), now.getMonth() - 1, 1); to = new Date(now.getFullYear(), now.getMonth(), 0); }
-        $('#fFrom').val(ymd(from));
-        $('#fTo').val(ymd(to));
-        load();
-    }
-
     function load() {
         $('#gfBody').html('<tr><td colspan="13" class="gf-empty"><i class="fa fa-spinner fa-spin"></i> Loading…</td></tr>');
         $('#gfFoot').empty();
@@ -89,7 +77,6 @@
 
     $(function () {
         load();
-        $('[data-p]').on('click', function () { period($(this).data('p')); });
         $('#fFrom, #fTo').on('change', function () { if ($('#fFrom').val() && $('#fTo').val()) { load(); } });
         $('#fSearch').on('input', render);
         $('#fShow').on('change', render);

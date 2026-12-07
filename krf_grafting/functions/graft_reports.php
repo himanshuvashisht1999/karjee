@@ -106,7 +106,7 @@ if (!function_exists('gf_report')) {
             LIMIT 20000", $p);
         $locs = gf_location_names($hrm, array_column($rows, 'plocation'));
         $gone = ['Removed', 'Tray Dead', 'Remove After Over Age', 'Empty After Grafting', 'Empty After Shifting'];
-        $sent = ['Internal Dispatch', 'ReadyToDispatch', 'Final Dispatch', 'Loading', 'Loaded', 'Readytosale', 'OpenStock', 'Move for Opensale'];
+        $sent = ['Internal Dispatch', 'ReadyToDispatch', 'Final Dispatch', 'Loading', 'Loaded', 'Readytosale', 'OpenStock', 'Move for Opensale', 'OpenSale'];
         foreach ($rows as &$r) {
             $r['location'] = $r['polyhouse'] = $r['rack'] = $r['level'] = '';
             if (!$r['scanned_at']) {

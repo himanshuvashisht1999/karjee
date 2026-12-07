@@ -7,16 +7,21 @@
     var openNo = '';   // order whose detail row is open
     var cur = null;    // order in the demand popup
     var shown = [];
+    // Table (default) or Cards view, remembered on this computer (user, 2026-12-07: "I want in the table")
+    var view = localStorage.getItem('gfPlanView') === 'cards' ? 'cards' : 'table';
 
     function demandState(o) {
         if (!o.demanded_here.count) { return 'none'; }
         return (o.root_free <= 0 || o.scion_free <= 0) ? 'full' : 'part';
     }
 
+    // "Match date by" (root = default): the grafting dates are those of the matched side in the days picked
+    function matchMode() { return data.match || $('#fMatch').val() || 'root'; }
+    function anyDate(side) { var m = matchMode(); return m !== 'both' && side !== m; }   // this side is taken whatever its date
     function allDates(o) {
-        var s = {};
-        Object.keys(o.root.dates).forEach(function (k) { s[k] = 1; });
-        Object.keys(o.scion.dates).forEach(function (k) { s[k] = 1; });
+        var s = {}, m = matchMode();
+        if (m !== 'scion') { Object.keys(o.root.dates).forEach(function (k) { if (k >= data.from && k <= data.to) { s[k] = 1; } }); }
+        if (m !== 'root') { Object.keys(o.scion.dates).forEach(function (k) { if (k >= data.from && k <= data.to) { s[k] = 1; } }); }
         return Object.keys(s).sort();
     }
 
@@ -24,7 +29,7 @@
         var from = $('#fFrom').val(), to = $('#fTo').val();
         $('#gfBody').html('<div class="gf-empty"><i class="fa fa-spinner fa-spin"></i> Loading…</div>');
         $('#gfFoot').empty();
-        GF.post({ action: 'plan', from: from, to: to }).done(function (r) {
+        GF.post({ action: 'plan', from: from, to: to, match: $('#fMatch').val() }).done(function (r) {
             data = r.data;
             render();
         }).fail(function (m) {
@@ -54,8 +59,75 @@
     }
     function num(n) { return n ? GF.n(n) : '<span class="muted">—</span>'; }
 
+    function setView(v) {
+        view = v;
+        localStorage.setItem('gfPlanView', v);
+        $('.gp-view .btn').each(function () { $(this).toggleClass('btn-gf', $(this).data('view') === v).toggleClass('btn-light', $(this).data('view') !== v); });
+        if (data.from) { render(); }   // before the first load there is nothing to draw
+    }
+
+    function badgeOf(o) {
+        var st = demandState(o);
+        return st === 'none' ? '<span class="gf-badge none">No demand yet</span>' : st === 'part' ? '<span class="gf-badge part">Partly demanded</span>' : '<span class="gf-badge full">Fully demanded</span>';
+    }
+    function demandBtn(o) {
+        var canDemand = o.root_free > 0 && o.scion_free > 0;
+        return '<button type="button" class="btn btn-gf btn-sm btnDemand"' + (canDemand ? '' : ' disabled title="' +
+            (!o.root.plants || !o.scion.plants ? 'Root and scion of this order are not both due in these days' : 'All root or scion plants are already demanded') + '"') +
+            '><i class="fa fa-plus"></i> Demand</button>';
+    }
+
+    /** Table view: one row per order, root / scion figures under grouped headings, total at the bottom; click a row for its trays and demands. */
+    function renderTable() {
+        var today = GF.today(), rows = [], t = { oq: 0, rp: 0, sp: 0, dr: 0, ds: 0, lr: 0, ls: 0 };
+        shown.forEach(function (o, i) {
+            var dates = allDates(o), first = dates[0] || '', open = openNo === o.stockorder_no;
+            rows.push('<tr class="main gp-row' + (open ? ' open' : '') + '" data-no="' + GF.esc(o.stockorder_no) + '" title="Click to see trays and demands">' +
+                '<td class="num">' + (i + 1) + '</td>' +
+                '<td title="' + GF.esc(dates.map(GF.d).join(', ')) + '"><span class="gf-date' + (first && first < today ? ' late' : '') + '">' + GF.d(first) + '</span>' +
+                    (dates.length > 1 ? ' <span class="muted">+' + (dates.length - 1) + '</span>' : '') + '</td>' +
+                '<td class="mono"><b>' + GF.esc(o.stockorder_no) + '</b></td>' +
+                '<td class="prod" title="' + GF.esc(o.product_name) + '">' + GF.esc(o.product_name) + '</td>' +
+                '<td class="cli" title="' + GF.esc(o.client_name || '') + '">' + GF.esc(o.client_name || '') + '</td>' +
+                '<td class="num">' + GF.n(o.order_qty) + '</td>' +
+                '<td class="num bl gp-tr" title="' + GF.esc(sideTitle(o.root)) + '">' + num(o.root.plants) + '</td><td class="num gp-tr">' + GF.n(o.demanded_here.root) + '</td><td class="num gp-tr"><b>' + GF.n(o.root_free) + '</b></td>' +
+                '<td class="num bl gp-ts" title="' + GF.esc(sideTitle(o.scion)) + '">' + num(o.scion.plants) + '</td><td class="num gp-ts">' + GF.n(o.demanded_here.scion) + '</td><td class="num gp-ts"><b>' + GF.n(o.scion_free) + '</b></td>' +
+                '<td>' + badgeOf(o) + '</td>' +
+                '<td class="text-nowrap">' + demandBtn(o) + ' <i class="fa fa-chevron-' + (open ? 'up' : 'down') + ' muted"></i></td></tr>');
+            if (open) {
+                rows.push('<tr class="detail"><td colspan="14"><div class="gp-detail" data-for="' + GF.esc(o.stockorder_no) + '"><div class="gf-detail-box"><i class="fa fa-spinner fa-spin"></i> Loading…</div></div></td></tr>');
+            }
+            t.oq += o.order_qty; t.rp += o.root.plants; t.sp += o.scion.plants;
+            t.dr += o.demanded_here.root; t.ds += o.demanded_here.scion; t.lr += o.root_free; t.ls += o.scion_free;
+        });
+        if (!shown.length) {
+            rows.push('<tr><td colspan="14" class="gf-empty">' + (data.orders.length ? 'No order matches the filters.' :
+                'No grafted order has root or scion trays due for grafting between ' + GF.d(data.from) + ' and ' + GF.d(data.to) + '.') + '</td></tr>');
+        }
+        var any = function (s) { return anyDate(s) ? ' <small>(any date)</small>' : ''; };
+        $('#gfFoot').empty();
+        $('#gfBody').html('<div class="gf-table-wrap gp-twrap"><table class="gf-table gp-table"><thead>' +
+            '<tr><th rowspan="2" class="num">Sr.</th><th rowspan="2">Grafting date</th><th rowspan="2">Order no.</th><th rowspan="2">Product</th><th rowspan="2">Client</th>' +
+            '<th rowspan="2" class="num">Order qty</th><th colspan="3" class="grp gp-hr">Root' + any('root') + '</th><th colspan="3" class="grp gp-hs">Scion' + any('scion') + '</th>' +
+            '<th rowspan="2">Demand</th><th rowspan="2"></th></tr>' +
+            '<tr><th class="num">Total</th><th class="num">Demanded</th><th class="num">Left</th><th class="num">Total</th><th class="num">Demanded</th><th class="num">Left</th></tr>' +
+            '</thead><tbody>' + rows.join('') + '</tbody>' +
+            (shown.length ? '<tfoot><tr><td colspan="5">Total (' + shown.length + ' orders)</td><td class="num">' + GF.n(t.oq) + '</td>' +
+                '<td class="num bl">' + GF.n(t.rp) + '</td><td class="num">' + GF.n(t.dr) + '</td><td class="num">' + GF.n(t.lr) + '</td>' +
+                '<td class="num bl">' + GF.n(t.sp) + '</td><td class="num">' + GF.n(t.ds) + '</td><td class="num">' + GF.n(t.ls) + '</td><td colspan="2"></td></tr></tfoot>' : '') +
+            '</table></div>');
+        GF.fitTable();
+    }
+
     function render() {
         shown = filtered();
+        if (view === 'table') {
+            renderTable();
+            $('#gfCount').text('Showing ' + shown.length + ' of ' + data.orders.length + ' grafted orders · grafting dates ' + GF.d(data.from) + ' to ' + GF.d(data.to) +
+                ' · click an order to see its trays and demands');
+            if (openNo) { loadDetail(openNo); }
+            return;
+        }
         var today = GF.today(), html = [], t = { oq: 0, rp: 0, sp: 0, dr: 0, ds: 0, lr: 0, ls: 0 };
         shown.forEach(function (o, i) {
             var dates = allDates(o);
@@ -80,9 +152,9 @@
                 '<div class="gp-stats">' +
                     stat('Order qty', GF.n(o.order_qty), 'gp-q', 'Quantity of the production order') +
                     '<div class="gp-grp gp-root"><div class="gp-gt">Root</div>' +
-                        stat('Total', num(o.root.plants), '', sideTitle(o.root)) + stat('Demanded', GF.n(o.demanded_here.root)) + stat('Left', '<b>' + GF.n(o.root_free) + '</b>', 'gp-left') + '</div>' +
+                        stat(anyDate('root') ? 'Total · any date' : 'Total', num(o.root.plants), '', sideTitle(o.root)) + stat('Demanded', GF.n(o.demanded_here.root)) + stat('Left', '<b>' + GF.n(o.root_free) + '</b>', 'gp-left') + '</div>' +
                     '<div class="gp-grp gp-scion"><div class="gp-gt">Scion</div>' +
-                        stat('Total', num(o.scion.plants), '', sideTitle(o.scion)) + stat('Demanded', GF.n(o.demanded_here.scion)) + stat('Left', '<b>' + GF.n(o.scion_free) + '</b>', 'gp-left') + '</div>' +
+                        stat(anyDate('scion') ? 'Total · any date' : 'Total', num(o.scion.plants), '', sideTitle(o.scion)) + stat('Demanded', GF.n(o.demanded_here.scion)) + stat('Left', '<b>' + GF.n(o.scion_free) + '</b>', 'gp-left') + '</div>' +
                 '</div>' +
                 (openNo === o.stockorder_no ? '<div class="gp-detail" data-for="' + GF.esc(o.stockorder_no) + '"><div class="gf-detail-box"><i class="fa fa-spinner fa-spin"></i> Loading…</div></div>' : '') +
                 '</div>');
@@ -108,7 +180,7 @@
 
     function loadDetail(no) {
         var $box = $('.gp-detail[data-for="' + no + '"] .gf-detail-box');
-        GF.post({ action: 'order_detail', stockorder_no: no, from: data.from, to: data.to }).done(function (r) {
+        GF.post({ action: 'order_detail', stockorder_no: no, from: data.from, to: data.to, match: matchMode() }).done(function (r) {
             var tr = r.data.trays, dm = r.data.demands;
             var t1 = tr.length ? tr.map(function (x) {
                 return '<tr>' +
@@ -122,7 +194,8 @@
                     '<td><span class="gf-badge ' + (x.status === 'Cancelled' ? 'cancel' : 'open') + '">' + GF.esc(x.status) + '</span></td>' +
                     '<td>' + GF.esc(x.created_by) + '</td></tr>';
             }).join('') : '<tr><td colspan="7" class="muted">No demand yet.</td></tr>';
-            $box.html('<div class="gf-detail"><div><h6>Trays of this order due ' + GF.d(data.from) + ' to ' + GF.d(data.to) + '</h6>' +
+            $box.html('<div class="gf-detail"><div><h6>Trays of this order due ' + GF.d(data.from) + ' to ' + GF.d(data.to) +
+                (matchMode() !== 'both' ? ' <span class="muted">(' + (matchMode() === 'root' ? 'scion' : 'root') + ': any date)</span>' : '') + '</h6>' +
                 '<div class="gp-scroll"><table class="gf-mini"><thead><tr><th>Grafting date</th><th>Side</th><th class="num">Plants per tray</th><th class="num">Trays</th><th class="num">Plants</th></tr></thead><tbody>' + t1 + '</tbody></table></div></div>' +
                 '<div><h6>Demands for this order</h6><div class="gp-scroll"><table class="gf-mini"><thead><tr><th>Demand no.</th><th>Demand date</th><th>Grafting date</th><th class="num">Plants</th><th class="num">Root</th><th class="num">Scion</th><th>Status</th><th>Made by</th></tr></thead><tbody>' + t2 + '</tbody></table></div></div></div>');
         }).fail(function (m) { $box.html('<span class="gf-warn">' + GF.esc(m) + '</span>'); });
@@ -216,7 +289,7 @@
         if (err) { $('#dmMsg').text(err); return; }
         var payload = {
             action: 'create_demand', stockorder_no: cur.stockorder_no, grafting_unit_id: $('#dmUnit').val(), demand_date: $('#dmDate').val(),
-            from: data.from, to: data.to, root_qty: $('#dmRoot').val(), scion_qty: $('#dmScion').val(), remark: $('#dmRemark').val()
+            from: data.from, to: data.to, match: matchMode(), root_qty: $('#dmRoot').val(), scion_qty: $('#dmScion').val(), remark: $('#dmRemark').val()
         };
         $('#dmSave').prop('disabled', true);
         $('#dmMsg').text('');
@@ -245,22 +318,28 @@
         load();
         $('#btnReload').on('click', load);
         $('#fFrom, #fTo').on('change', function () {
-            if ($('#fFrom').val() && $('#fTo').val()) { load(); }
+            if ($('#fFrom').val() && $('#fTo').val()) { openNo = ''; load(); }
         });
         $('#fSearch').on('input', render);
         $('#fDemand').on('change', render);
+        $('#fMatch').on('change', function () { openNo = ''; load(); });
         $('#btnClear').on('click', function () {
-            $('#fSearch').val(''); $('#fDemand').val('');
-            var t = GF.today(), p = t.split('-'), e = new Date(+p[0], +p[1] - 1, +p[2] + 6);
-            var changed = $('#fFrom').val() !== t;
+            var mChanged = $('#fMatch').val() !== 'root';
+            $('#fSearch').val(''); $('#fDemand').val(''); $('#fMatch').val('root');
+            var d = new Date(), w = d.getDay();   // back to this week (Monday to Sunday)
+            d.setDate(d.getDate() - (w === 0 ? 6 : w - 1));
+            var t = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+            d.setDate(d.getDate() + 6);
+            var to = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
+            var changed = $('#fFrom').val() !== t || $('#fTo').val() !== to;
             $('#fFrom').val(t);
-            var to = e.getFullYear() + '-' + ('0' + (e.getMonth() + 1)).slice(-2) + '-' + ('0' + e.getDate()).slice(-2);
-            changed = changed || $('#fTo').val() !== to;
             $('#fTo').val(to);
-            if (changed) { load(); } else { render(); }
+            if (changed || mChanged) { load(); } else { render(); }
         });
         $('#btnDownload').on('click', download);
-        $('#gfBody').on('click', '.gp-card', function (e) {
+        $('.gp-view').on('click', '.btn', function () { setView($(this).data('view')); });
+        setView(view);
+        $('#gfBody').on('click', '.gp-card, tr.gp-row', function (e) {
             if ($(e.target).closest('.btnDemand, .gp-detail').length) { return; }
             var no = String($(this).data('no'));
             openNo = openNo === no ? '' : no;
@@ -268,7 +347,7 @@
         });
         $('#gfBody').on('click', '.btnDemand', function (e) {
             e.stopPropagation();
-            var no = String($(this).closest('.gp-card').data('no'));
+            var no = String($(this).closest('[data-no]').data('no'));
             var o = data.orders.filter(function (x) { return x.stockorder_no === no; })[0];
             if (o) { openDemand(o); }
         });

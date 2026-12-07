@@ -21,7 +21,7 @@ $gfScan = 'day_scan.php?k=' . urlencode($key) . ((($_GET['iframe'] ?? '') === 't
             </div>
             <div class="gf-field">
                 <label for="fFrom">From</label>
-                <input type="date" class="form-control" id="fFrom" value="<?php echo date('Y-m-d'); ?>">
+                <input type="date" class="form-control" id="fFrom" data-wf="today" value="<?php echo date('Y-m-d'); ?>">
             </div>
             <div class="gf-field">
                 <label for="fTo">To</label>

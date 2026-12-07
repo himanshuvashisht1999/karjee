@@ -19,7 +19,7 @@ $gfFrom = date('Y-m-d');
         <div class="gf-bar">
             <div class="gf-field">
                 <label for="fFrom">Grafting date from</label>
-                <input type="date" class="form-control" id="fFrom" value="<?php echo $gfFrom; ?>">
+                <input type="date" class="form-control" id="fFrom" data-wf="all,today,onward" value="<?php echo $gfFrom; ?>">
             </div>
             <div class="gf-field">
                 <label for="fTo">To</label>

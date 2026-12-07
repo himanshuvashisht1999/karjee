@@ -89,9 +89,7 @@
                 var st = b.loaded_at
                     ? '<span class="ok-txt"><i class="fa fa-check-circle"></i> ' + GF.n(b.loaded_trays) + ' trays (' + GF.n(b.loaded_plants) + ' plants) moved</span><div class="muted small">' +
                         GF.esc(b.loaded_by) + ', ' + GF.d(b.loaded_at) + ' ' + String(b.loaded_at).substr(11, 5) + ' · scanned ' + GF.esc(b.scanned_barcode) + '</div>'
-                    : '<span class="gf-badge none">Scan one tray</span>' +
-                        // TEST ONLY (GF_TEST_BARCODES in graft_functions.php): click a real barcode instead of scanning
-                        (b.test_barcode ? ' <span class="ld-test" data-code="' + GF.esc(b.test_barcode) + '" title="Test only: click to put this tray in the scan box">Test: ' + GF.esc(b.test_barcode) + '</span>' : '');
+                    : '<span class="gf-badge none">Scan one tray</span>';
                 body.push('<tr class="' + (scanned && scanned.allocation_id === b.allocation_id ? 'ld-hit' : '') + '"><td class="al-bed">' + GF.esc(b.bed || 'No bed') + '</td>' +
                     '<td class="num">' + GF.n(b.alloc_qty) + '<div class="muted small">' + GF.n(b.alloc_trays) + ' trays of ' + b.tray_size + '</div></td>' +
                     '<td class="ld-st">' + st + '</td></tr>');
@@ -208,8 +206,6 @@
         $('#ldScan').on('click', scan);
         $('#ldCam').on('click', function () { if (cam) { camOff(); } else { camOn(); } });
         $('#loadModal').on('hide.bs.modal', camOff);
-        // TEST ONLY: test barcode chip fills the scan box and scans
-        $('#ldBeds').on('click', '.ld-test', function () { $('#ldCode').val($(this).data('code')); scan(); });
         $('#ldCode').on('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); scan(); } });
         $('#ldResult').on('click', '#ldConfirm', confirmLoad);
         $('#ldResult').on('click', '#ldReset', function () {

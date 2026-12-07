@@ -188,9 +188,6 @@ table.al-table .small { font-size: 11.5px; line-height: 1.1; }
 .ld-codes { white-space: normal; }
 table.al-table tr.ld-hit td { background: #fff8e1 !important; }
 .gf-modal .ok-txt { color: #2e7d32; font-weight: 600; }
-/* TEST ONLY: test barcode chip (GF_TEST_BARCODES) */
-.ld-test { display: inline-block; margin-left: 6px; padding: 1px 8px; border: 1px dashed #b45309; border-radius: 10px; background: #fff7ed; color: #9a3412; font-size: 12px; font-weight: 600; cursor: pointer; font-family: monospace; }
-.ld-test:hover { background: #ffedd5; }
 /* Pending for receiving badge */
 .gf-badge.pend { background: #ffedd5; color: #9a3412; }
 /* Labour Allocation popup */
@@ -698,3 +695,24 @@ table.rp-table tr.rp-click:hover td { background: var(--gf-green-light); }
 .gp-sum .gp-stat { padding: 2px 8px; }
 .gp-sum .gp-stat b { font-size: 14px; }
 @media (max-width: 991px) { .gp-sum { grid-template-columns: 1fr; } }
+/* Month + week date filter with arrows on every grafting page (GF.weekFilter, like the Production Sowing Schedule) */
+.gf-page .gf-wk-weekf { min-width: 300px; }
+.gf-page .gf-wk { display: flex; }
+.gf-page .gf-wk select { flex: 1 1 auto; min-width: 0; border-radius: 4px 0 0 4px; }
+.gf-page .gf-wk .btn { height: auto; min-height: 32px; width: 34px; padding: 0; border-radius: 0; background: #fff; font-size: 13px; }
+.gf-page .gf-wk .gf-wk-prev { border: 1px solid #f0ad4e; color: #b45309; margin-left: -1px; }
+.gf-page .gf-wk .gf-wk-next { border: 1px solid var(--gf-green); color: var(--gf-green-dark); border-radius: 0 4px 4px 0; margin-left: -1px; }
+.gf-page .gf-wk .gf-wk-prev:hover { background: #fff7ed; }
+.gf-page .gf-wk .gf-wk-next:hover { background: var(--gf-green-light); }
+@media (max-width: 640px) { .gf-page .gf-wk-weekf { min-width: 0; flex: 1 1 100%; } }
+
+/* Grafting Plan table view (Table / Cards switch) */
+.gf-page .gp-view .btn { height: 32px; padding: 3px 10px; font-size: 13px; }
+.gf-page .gp-twrap { margin-top: 4px; }
+.gf-page table.gp-table th.gp-hr { background: #6d4c41 !important; }
+.gf-page table.gp-table th.gp-hs { background: #2e7d32 !important; }
+.gf-page table.gp-table td.gp-tr { background: #faf6f4; color: #5d4037; }
+.gf-page table.gp-table td.gp-ts { background: #f3f9f3; color: var(--gf-green-dark); }
+.gf-page table.gp-table tbody tr.main.open td.gp-tr, .gf-page table.gp-table tbody tr.main.open td.gp-ts { background: var(--gf-green-light); }
+.gf-page table.gp-table tbody tr.main:nth-child(even) td:not(.gp-tr):not(.gp-ts) { background: #fbfdfb; }
+.gf-page table.gp-table th small { font-weight: 400; opacity: .85; }

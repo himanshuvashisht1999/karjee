@@ -32,7 +32,7 @@ $gfScan = 'send_scan.php?k=' . urlencode($key) . ((($_GET['iframe'] ?? '') === '
             </div>
             <div class="gf-field">
                 <label for="fFrom">Sent from</label>
-                <input type="date" class="form-control" id="fFrom" value="<?php echo date('Y-m-d', strtotime('-30 day')); ?>">
+                <input type="date" class="form-control" id="fFrom" data-wf="today,last30" value="<?php echo date('Y-m-d', strtotime('-30 day')); ?>">
             </div>
             <div class="gf-field">
                 <label for="fTo">To</label>

@@ -12,14 +12,6 @@
  * Demands: krf_graft_demand (one order can have many). Open demands count as used.
  */
 
-/**
- * TEST ONLY (user, 2026-12-03): trays have no printed barcodes yet, so Grafting Demand Loading shows one
- * real tray barcode per bed to click instead of scanning. Set to false (or delete) BEFORE deploying to live.
- */
-if (!defined('GF_TEST_BARCODES')) {
-    define('GF_TEST_BARCODES', true);
-}
-
 if (!function_exists('gf_json')) {
 
     function gf_json(array $data, int $code = 200)
@@ -140,6 +132,32 @@ if (!function_exists('gf_json')) {
             AND COALESCE(d.source_type,'Seed') <> 'Graft'";
     }
 
+    /**
+     * "Match date by" on the Grafting Plan (user, 2026-12-07). The days picked are matched to:
+     *   root  (default) - the ROOT trays' internal dispatch date; the order's scion still in the polyhouse is used whatever its date
+     *   scion           - the SCION trays' date; root of any date
+     *   both            - each side by its own date (root and scion both due in the days picked)
+     */
+    function gf_match($m): string
+    {
+        return in_array($m, ['root', 'scion', 'both'], true) ? $m : 'root';
+    }
+
+    /** Tray date condition for the match (alias d). Bind [$from, $to]. */
+    function gf_match_sql(string $m): string
+    {
+        if ($m === 'both') {
+            return 'd.dispatchdate_internal BETWEEN ? AND ?';
+        }
+        return "(d.roottype <> '" . ($m === 'root' ? 'Root' : 'Scion') . "' OR d.dispatchdate_internal BETWEEN ? AND ?)";
+    }
+
+    /** Side whose date is matched ('Root' / 'Scion'), or '' for both. */
+    function gf_match_side(string $m): string
+    {
+        return $m === 'both' ? '' : ($m === 'root' ? 'Root' : 'Scion');
+    }
+
     function gf_plants_sql(): string
     {
         return "GREATEST(COALESCE(CAST(d.qtypertray AS SIGNED),0) - COALESCE(d.failurecount,0), 0)";
@@ -190,20 +208,34 @@ if (!function_exists('gf_json')) {
      * Grafting plan: grafted orders with Root or Scion trays due for grafting between $from and $to.
      * Only these trays can be demanded; the order's plants due on other days are not used.
      */
-    function gf_plan(mysqli $krf, int $projectid, string $from, string $to): array
+    function gf_plan(mysqli $krf, int $projectid, string $from, string $to, string $match = 'root'): array
     {
         $tw = gf_tray_where();
         $pl = gf_plants_sql();
+        $match = gf_match($match);
+        $key = gf_match_side($match);
 
-        // 1. Orders that have trays due in the window
+        // 1. Orders that have trays due in the window (root / scion match: that side due in the window; the other side any date)
+        $only = '';
+        $params = [$projectid, $from, $to];
+        if ($key !== '') {
+            // first the orders whose matched side is due in the days (a sub-query here is very slow on the big table)
+            $keyNos = array_column(gf_rows($krf, "SELECT DISTINCT d.stockorder_no FROM krf_polyhouse_plant_details d
+                WHERE d.projectid = ? AND $tw AND d.roottype = ? AND d.dispatchdate_internal BETWEEN ? AND ?", [$projectid, $key, $from, $to]), 'stockorder_no');
+            if (!$keyNos) {
+                return ['orders' => [], 'days' => [], 'units' => gf_grafting_units($krf, $projectid), 'match' => $match];
+            }
+            $only = ' AND d.stockorder_no IN (' . implode(',', array_fill(0, count($keyNos), '?')) . ')';
+            $params = array_merge($params, $keyNos);
+        }
         $due = gf_rows($krf, "SELECT d.stockorder_no, d.roottype, d.dispatchdate_internal dt,
                    COUNT(*) trays, SUM($pl) plants, SUM(COALESCE(CAST(d.qtypertray AS SIGNED),0)) sown, SUM(COALESCE(d.failurecount,0)) failed
             FROM krf_polyhouse_plant_details d
             JOIN krf_production_stockorder s ON s.stockorder_no = d.stockorder_no
             " . gf_grafted_join() . "
-            WHERE d.projectid = ? AND $tw AND d.dispatchdate_internal BETWEEN ? AND ?
+            WHERE d.projectid = ? AND $tw AND " . gf_match_sql($match) . $only . "
             GROUP BY d.stockorder_no, d.roottype, d.dispatchdate_internal
-            ORDER BY d.dispatchdate_internal", [$projectid, $from, $to]);
+            ORDER BY d.dispatchdate_internal", $params);
 
         if (!$due) {
             return ['orders' => [], 'days' => [], 'units' => gf_grafting_units($krf, $projectid)];
@@ -218,7 +250,7 @@ if (!function_exists('gf_json')) {
                     'stockorder_no' => $no,
                     'root' => ['trays' => 0, 'plants' => 0, 'sown' => 0, 'failed' => 0, 'dates' => []],
                     'scion' => ['trays' => 0, 'plants' => 0, 'sown' => 0, 'failed' => 0, 'dates' => []],
-                    'first_date' => $r['dt'],
+                    'first_date' => '',
                 ];
             }
             $o = &$orders[$no];
@@ -227,11 +259,15 @@ if (!function_exists('gf_json')) {
             $o[$side]['sown'] += (int) $r['sown'];
             $o[$side]['failed'] += (int) $r['failed'];
             $o[$side]['dates'][$r['dt']] = ($o[$side]['dates'][$r['dt']] ?? 0) + (int) $r['plants'];
-            if ($r['dt'] < $o['first_date']) {
+            // grafting date = earliest date of the matched side (both: of either side)
+            if (($key === '' || $r['roottype'] === $key) && ($o['first_date'] === '' || $r['dt'] < $o['first_date'])) {
                 $o['first_date'] = $r['dt'];
             }
             unset($o);
 
+            if ($r['dt'] < $from || $r['dt'] > $to) {
+                continue;   // the other side's dates outside the days picked are not plan days
+            }
             if (!isset($days[$r['dt']])) {
                 $days[$r['dt']] = ['date' => $r['dt'], 'root' => 0, 'scion' => 0, 'orders' => []];
             }
@@ -268,15 +304,16 @@ if (!function_exists('gf_json')) {
             $o['demanded'] = $d;
             $o['demanded_here'] = $w;
             $o['left_to_demand'] = max(0, ($o['order_qty'] ?? 0) - $d['total']);
-            $o['root_free'] = max(0, $o['root']['plants'] - ($w['root_open'] ?? 0));
-            $o['scion_free'] = max(0, $o['scion']['plants'] - ($w['scion_open'] ?? 0));
+            // the side matched to the days uses the demands of these days; the other side (any date) uses every open demand of the order
+            $o['root_free'] = max(0, $o['root']['plants'] - (($key === 'Scion' ? $d : $w)['root_open'] ?? 0));
+            $o['scion_free'] = max(0, $o['scion']['plants'] - (($key === 'Root' ? $d : $w)['scion_open'] ?? 0));
             ksort($o['root']['dates']);
             ksort($o['scion']['dates']);
         }
         unset($o);
 
         // 4. Tray size per order and side (plants per tray of the trays due); a demand must be full trays
-        $sizes = gf_tray_sizes($krf, $projectid, $nos, $from, $to);
+        $sizes = gf_tray_sizes($krf, $projectid, $nos, $from, $to, $match);
         foreach ($orders as $no => &$o) {
             $o['root_tray'] = $sizes[$no]['Root'] ?? 0;
             $o['scion_tray'] = $sizes[$no]['Scion'] ?? 0;
@@ -293,7 +330,7 @@ if (!function_exists('gf_json')) {
         usort($list, function ($a, $b) {
             return [$a['first_date'], $a['product_name'] ?? ''] <=> [$b['first_date'], $b['product_name'] ?? ''];
         });
-        return ['orders' => $list, 'days' => array_values($days), 'units' => gf_grafting_units($krf, $projectid)];
+        return ['orders' => $list, 'days' => array_values($days), 'units' => gf_grafting_units($krf, $projectid), 'match' => $match];
     }
 
     /** Grafting units = active polyhouse master rows with structure type GraftingUnit. */
@@ -309,7 +346,7 @@ if (!function_exists('gf_json')) {
      * If an order has trays of more than one size, the size with most trays is used.
      * @return array stockorder_no => ['Root' => 126, 'Scion' => 209]
      */
-    function gf_tray_sizes(mysqli $krf, int $projectid, array $orders, string $from, string $to): array
+    function gf_tray_sizes(mysqli $krf, int $projectid, array $orders, string $from, string $to, string $match = 'both'): array
     {
         $out = [];
         if (!$orders) {
@@ -319,7 +356,7 @@ if (!function_exists('gf_json')) {
         $in = implode(',', array_fill(0, count($orders), '?'));
         $rows = gf_rows($krf, "SELECT d.stockorder_no, d.roottype, CAST(d.qtypertray AS SIGNED) sz, COUNT(*) n
             FROM krf_polyhouse_plant_details d
-            WHERE d.projectid = ? AND $tw AND d.stockorder_no IN ($in) AND d.dispatchdate_internal BETWEEN ? AND ?
+            WHERE d.projectid = ? AND $tw AND d.stockorder_no IN ($in) AND " . gf_match_sql(gf_match($match)) . "
             GROUP BY d.stockorder_no, d.roottype, sz
             ORDER BY n DESC, sz DESC", array_merge([$projectid], $orders, [$from, $to]));
         foreach ($rows as $r) {
@@ -394,24 +431,72 @@ if (!function_exists('gf_json')) {
         return $rows;
     }
 
+    /** Why the location master could not be read in this request ('' = it was read). Pages show it, so a live problem is visible. */
+    function gf_location_error(?string $set = null): string
+    {
+        static $err = '';
+        if ($set !== null) {
+            $err = $set;
+        }
+        return $err;
+    }
+
     /**
-     * Location names (hrmplus.hrm_attendancelocationmaster, the location of krf_polyhouse_master).
+     * Rows of the HRM location master (hrm_AttendanceLocationMaster, exact case: live MySQL on Linux is case-sensitive).
+     * Two ways, so one broken connection does not break the page:
+     *   1. the HRM connection ($hrmconn), like dispatch_internal location_master;
+     *   2. the Karjee connection + HRM database name from connection.php ($config['db_hrm']), like
+     *      krf-orderandsales/modal/polihouse_modal.php.
+     * Throws with both reasons when neither works.
+     */
+    function gf_locmaster_rows($hrm, string $select, string $where, array $params): array
+    {
+        $why = [];
+        if ($hrm instanceof mysqli) {
+            try {
+                return gf_rows($hrm, "SELECT $select FROM hrm_AttendanceLocationMaster WHERE $where", $params);
+            } catch (Throwable $e) {
+                $why[] = 'HRM connection: ' . $e->getMessage();
+            }
+        } else {
+            $why[] = 'no HRM connection';
+        }
+        $krf = $GLOBALS['krfconn'] ?? null;
+        $db = (string) ($GLOBALS['config']['db_hrm'] ?? '');
+        if ($krf instanceof mysqli && preg_match('/^[A-Za-z0-9_]+$/', $db)) {
+            try {
+                return gf_rows($krf, "SELECT $select FROM `$db`.hrm_AttendanceLocationMaster WHERE $where", $params);
+            } catch (Throwable $e) {
+                $why[] = 'Karjee connection (' . $db . '): ' . $e->getMessage();
+            }
+        } else {
+            $why[] = 'no HRM database name in connection.php';
+        }
+        throw new RuntimeException(implode(' | ', $why));
+    }
+
+    /**
+     * Location names from the HRM location master (gf_locmaster_rows: HRM connection, else Karjee connection).
+     * Read every time, nothing stored: a location added in HRM shows at once. On failure the id is shown and
+     * gf_location_error() says why.
      * @return array locationid => name
      */
     function gf_location_names($hrm, array $ids): array
     {
-        $ids = array_values(array_unique(array_filter($ids)));
-        if (!$ids || !($hrm instanceof mysqli)) {
+        $ids = array_values(array_unique(array_filter(array_map('strval', $ids))));
+        if (!$ids) {
             return [];
         }
         $out = [];
         try {
             $in = implode(',', array_fill(0, count($ids), '?'));
-            foreach (gf_rows($hrm, "SELECT LocationId, LocationName FROM hrm_attendancelocationmaster WHERE LocationId IN ($in)", $ids) as $r) {
-                $out[$r['LocationId']] = $r['LocationName'];
+            foreach (gf_locmaster_rows($hrm, 'LocationId AS id, LocationName AS name', "LocationId IN ($in)", $ids) as $r) {
+                if (trim((string) $r['name']) !== '') {
+                    $out[(string) $r['id']] = (string) $r['name'];
+                }
             }
         } catch (Throwable $e) {
-            // names are only for display; fall back to the id
+            gf_location_error($e->getMessage());
         }
         return $out;
     }
@@ -440,14 +525,14 @@ if (!function_exists('gf_json')) {
     }
 
     /** One order: trays due per date / side / plants per tray (in the window) and its demands. */
-    function gf_order_detail(mysqli $krf, int $projectid, string $no, string $from, string $to): array
+    function gf_order_detail(mysqli $krf, int $projectid, string $no, string $from, string $to, string $match = 'both'): array
     {
         $tw = gf_tray_where();
         $pl = gf_plants_sql();
         $rows = gf_rows($krf, "SELECT d.dispatchdate_internal dt, d.roottype, d.qtypertray,
                    COUNT(*) trays, SUM($pl) plants
             FROM krf_polyhouse_plant_details d
-            WHERE d.projectid = ? AND $tw AND d.stockorder_no = ? AND d.dispatchdate_internal BETWEEN ? AND ?
+            WHERE d.projectid = ? AND $tw AND d.stockorder_no = ? AND " . gf_match_sql(gf_match($match)) . "
             GROUP BY d.dispatchdate_internal, d.roottype, d.qtypertray
             ORDER BY d.dispatchdate_internal, d.roottype, d.qtypertray", [$projectid, $no, $from, $to]);
         $dem = gf_rows($krf, "SELECT * FROM krf_graft_demand WHERE stockorder_no = ? ORDER BY id DESC", [$no]);

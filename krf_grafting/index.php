@@ -1,8 +1,8 @@
 <?php
 include('../header.php');
 include_once('functions/graft_functions.php');
-$gfFrom = date('Y-m-d');
-$gfTo = date('Y-m-d', strtotime('+6 day'));
+$gfFrom = date('Y-m-d', strtotime('monday this week'));
+$gfTo = date('Y-m-d', strtotime('sunday this week'));
 ?>
 <link rel="stylesheet" href="<?php echo gf_asset('css/grafting.css'); ?>">
 
@@ -20,11 +20,19 @@ $gfTo = date('Y-m-d', strtotime('+6 day'));
         <div class="gf-bar">
             <div class="gf-field">
                 <label for="fFrom">Grafting date from</label>
-                <input type="date" class="form-control" id="fFrom" value="<?php echo $gfFrom; ?>">
+                <input type="date" class="form-control" id="fFrom" data-wf="today" value="<?php echo $gfFrom; ?>">
             </div>
             <div class="gf-field">
                 <label for="fTo">To</label>
                 <input type="date" class="form-control" id="fTo" value="<?php echo $gfTo; ?>">
+            </div>
+            <div class="gf-field">
+                <label for="fMatch" title="Which trays' date must be in the days picked">Match date by</label>
+                <select class="form-control" id="fMatch">
+                    <option value="root" selected>Root date (scion any date)</option>
+                    <option value="scion">Scion date (root any date)</option>
+                    <option value="both">Both root and scion date</option>
+                </select>
             </div>
             <div class="gf-field grow">
                 <label for="fSearch">Search</label>
@@ -38,6 +46,13 @@ $gfTo = date('Y-m-d', strtotime('+6 day'));
                     <option value="part">Partly demanded</option>
                     <option value="full">Fully demanded</option>
                 </select>
+            </div>
+            <div class="gf-field">
+                <label>View</label>
+                <div class="btn-group gp-view" role="group">
+                    <button type="button" class="btn btn-light border" data-view="table"><i class="fa fa-table"></i> Table</button>
+                    <button type="button" class="btn btn-light border" data-view="cards"><i class="fa fa-th-large"></i> Cards</button>
+                </div>
             </div>
             <button type="button" class="btn btn-light border" id="btnClear"><i class="fa fa-eraser"></i> Clear filters</button>
             <button type="button" class="btn btn-gf-o" id="btnDownload"><i class="fa fa-download"></i> Download</button>

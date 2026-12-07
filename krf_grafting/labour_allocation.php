@@ -14,8 +14,8 @@ include_once('functions/graft_functions.php');
     <div class="gf-card">
         <div class="gf-bar">
             <div class="gf-field">
-                <label for="fDate">Date</label>
-                <input type="date" class="form-control" id="fDate" value="<?php echo date('Y-m-d'); ?>" min="<?php echo date('Y-m-d'); ?>">
+                <label for="fDate">Allocation day</label>
+                <input type="date" class="form-control" id="fDate" data-wf-day value="<?php echo date('Y-m-d'); ?>" min="<?php echo date('Y-m-d'); ?>">
             </div>
             <div class="gf-field grow">
                 <label for="fSearch">Search</label>
@@ -27,7 +27,7 @@ include_once('functions/graft_functions.php');
                 <thead>
                     <tr>
                         <th>Sr.</th><th>Order no.</th><th>Product</th><th>Sowing date</th>
-                        <th class="num">Root left</th><th class="num">Scion left</th><th class="num">Trays given today</th><th></th>
+                        <th class="num">Root left</th><th class="num">Scion left</th><th class="num">Trays given that day</th><th></th>
                     </tr>
                 </thead>
                 <tbody id="gfBody"><tr><td colspan="8" class="gf-empty">Loading…</td></tr></tbody>

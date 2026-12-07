@@ -18,7 +18,7 @@ include_once('functions/graft_functions.php');
         <div class="gf-bar">
             <div class="gf-field">
                 <label for="fFrom">Grafting date from</label>
-                <input type="date" class="form-control" id="fFrom">
+                <input type="date" class="form-control" id="fFrom" data-wf="all,today">
             </div>
             <div class="gf-field">
                 <label for="fTo">To</label>

@@ -59,7 +59,7 @@ try {
         if ((strtotime($to) - strtotime($from)) / 86400 > 62) {
             gf_fail('Please pick at most 2 months.');
         }
-        $plan = gf_plan($krf, $projectid, $from, $to);
+        $plan = gf_plan($krf, $projectid, $from, $to, gf_match(gf_post('match')));
         $plan['from'] = $from;
         $plan['to'] = $to;
         gf_ok($plan);
@@ -72,7 +72,7 @@ try {
         if ($no === '') {
             gf_fail('Order number is missing.');
         }
-        gf_ok(gf_order_detail($krf, $projectid, $no, $from, $to));
+        gf_ok(gf_order_detail($krf, $projectid, $no, $from, $to, gf_match(gf_post('match'))));
     }
 
     if ($action === 'create_demand') {
@@ -122,18 +122,23 @@ try {
         $ord = $ord[0];
 
         // Root / scion come only from this order's trays due for grafting in these days
+        // ("Match date by": root (default) = root due in these days + scion of any date; scion = the other way; both = each side by date)
+        $match = gf_match(gf_post('match'));
+        $key = gf_match_side($match);
+        $ms = gf_match_sql($match);
         $tw = gf_tray_where();
         $pl = gf_plants_sql();
         $have = ['Root' => 0, 'Scion' => 0];
         foreach (gf_rows($krf, "SELECT d.roottype, SUM($pl) plants FROM krf_polyhouse_plant_details d
-                WHERE d.projectid = ? AND $tw AND d.stockorder_no = ? AND d.dispatchdate_internal BETWEEN ? AND ?
+                WHERE d.projectid = ? AND $tw AND d.stockorder_no = ? AND $ms
                 GROUP BY d.roottype", [$projectid, $no, $from, $to]) as $r) {
             $have[$r['roottype']] = (int) $r['plants'];
         }
-        // Expected grafting date = from the plan: the earliest internal dispatch date of these trays.
+        // Expected grafting date = from the plan: the earliest internal dispatch date of the matched side's trays in these days.
         // The demand date is typed in the popup (today by default).
         $date = gf_rows($krf, "SELECT MIN(d.dispatchdate_internal) dt FROM krf_polyhouse_plant_details d
-                WHERE d.projectid = ? AND $tw AND d.stockorder_no = ? AND d.dispatchdate_internal BETWEEN ? AND ?", [$projectid, $no, $from, $to])[0]['dt'] ?? '';
+                WHERE d.projectid = ? AND $tw AND d.stockorder_no = ? AND d.dispatchdate_internal BETWEEN ? AND ?" . ($key !== '' ? ' AND d.roottype = ?' : ''),
+                array_merge([$projectid, $no, $from, $to], $key !== '' ? [$key] : []))[0]['dt'] ?? '';
         if (!$date) {
             $krf->rollback();
             gf_fail('This order has no root or scion trays due for grafting ' . gf_dmy($from) . ' to ' . gf_dmy($to) . '.');
@@ -142,20 +147,21 @@ try {
         // Left to demand = total root / scion due in these days minus demands with grafting date in these days
         // (user, 2026-12-03: not from the production order qty)
         $usedHere = gf_demanded($krf, [$no], $from, $to)[$no] ?? $zero;
+        $usedAll = gf_demanded($krf, [$no])[$no] ?? $zero;   // the side of any date uses every open demand of the order
 
         // Demand still waiting in the polyhouse (already moved trays are out of $have and out of these)
-        $leftRoot = $have['Root'] - ($usedHere['root_open'] ?? 0);
-        $leftScion = $have['Scion'] - ($usedHere['scion_open'] ?? 0);
+        $leftRoot = $have['Root'] - (($key === 'Scion' ? $usedAll : $usedHere)['root_open'] ?? 0);
+        $leftScion = $have['Scion'] - (($key === 'Root' ? $usedAll : $usedHere)['scion_open'] ?? 0);
         $days = gf_dmy($from) . ' to ' . gf_dmy($to);
         $errors = [];
         if ($root > $leftRoot) {
-            $errors[] = 'Root plants (' . number_format($root) . ') is more than the root plants of this order due ' . $days . ' and not yet demanded (' . number_format(max(0, $leftRoot)) . ').';
+            $errors[] = 'Root plants (' . number_format($root) . ') is more than the root plants of this order ' . ($key === 'Scion' ? 'in the polyhouse (any date)' : 'due ' . $days) . ' and not yet demanded (' . number_format(max(0, $leftRoot)) . ').';
         }
         if ($scion > $leftScion) {
-            $errors[] = 'Scion plants (' . number_format($scion) . ') is more than the scion plants of this order due ' . $days . ' and not yet demanded (' . number_format(max(0, $leftScion)) . ').';
+            $errors[] = 'Scion plants (' . number_format($scion) . ') is more than the scion plants of this order ' . ($key === 'Root' ? 'in the polyhouse (any date)' : 'due ' . $days) . ' and not yet demanded (' . number_format(max(0, $leftScion)) . ').';
         }
         // Full trays only (or exactly all that is pending)
-        $sizes = gf_tray_sizes($krf, $projectid, [$no], $from, $to)[$no] ?? [];
+        $sizes = gf_tray_sizes($krf, $projectid, [$no], $from, $to, $match)[$no] ?? [];
         $rootTray = $sizes['Root'] ?? 0;
         $scionTray = $sizes['Scion'] ?? 0;
         if (!$errors) {
@@ -412,22 +418,7 @@ try {
                 'loaded_by' => $r['loaded_by'], 'loaded_at' => $r['loaded_at'], 'scanned_barcode' => $r['scanned_barcode'],
             ];
         }
-        // TEST ONLY (GF_TEST_BARCODES): one tray barcode of each bed still to load, to click instead of scanning
-        if (GF_TEST_BARCODES) {
-            foreach ($demands as &$d) {
-                foreach ($d['beds'] as &$bd) {
-                    if ($bd['loaded_at']) {
-                        continue;
-                    }
-                    $al = gf_rows($krf, "SELECT * FROM krf_graft_demand_allocation WHERE id = ?", [$bd['allocation_id']]);
-                    $tr = $al ? gf_load_trays($krf, $al[0]) : [];
-                    $bd['test_barcode'] = $tr ? $tr[0]['barcode'] : null;
-                }
-                unset($bd);
-            }
-            unset($d);
-        }
-        gf_ok(['demands' => array_values($demands), 'test_barcodes' => GF_TEST_BARCODES]);
+        gf_ok(['demands' => array_values($demands)]);
     }
 
     if ($action === 'scan_tray' || $action === 'confirm_load') {

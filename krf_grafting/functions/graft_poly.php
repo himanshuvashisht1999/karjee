@@ -116,16 +116,21 @@ if (!function_exists('gp_in_bed_statuses')) {
     /** Location with its map point (hrm location master, OfficeLat / OfficeLng), or null. */
     function gp_loc_point($hrm, int $projectid, string $locid): ?array
     {
-        if ($locid === '' || !($hrm instanceof mysqli)) {
+        if ($locid === '') {
             return null;
         }
-        $r = gf_rows($hrm, "SELECT LocationId, LocationName, OfficeLat, OfficeLng FROM hrm_attendancelocationmaster WHERE LocationId = ? AND ProjectID = ? LIMIT 1",
-            [$locid, (string) $projectid]);
+        // HRM connection, else Karjee connection + HRM database name (gf_locmaster_rows)
+        try {
+            $r = gf_locmaster_rows($hrm, 'LocationId AS id, LocationName AS name, OfficeLat AS lat, OfficeLng AS lng',
+                'LocationId = ? AND ProjectID = ? LIMIT 1', [$locid, (string) $projectid]);
+        } catch (Throwable $e) {
+            throw new RuntimeException('Location master could not be read: ' . $e->getMessage());
+        }
         if (!$r) {
             return null;
         }
-        return ['id' => $r[0]['LocationId'], 'name' => $r[0]['LocationName'],
-            'lat' => is_numeric($r[0]['OfficeLat']) ? (float) $r[0]['OfficeLat'] : 0.0, 'lng' => is_numeric($r[0]['OfficeLng']) ? (float) $r[0]['OfficeLng'] : 0.0];
+        return ['id' => (string) $r[0]['id'], 'name' => (string) $r[0]['name'],
+            'lat' => is_numeric($r[0]['lat']) ? (float) $r[0]['lat'] : 0.0, 'lng' => is_numeric($r[0]['lng']) ? (float) $r[0]['lng'] : 0.0];
     }
 
     /** Km between two locations, straight line like Internal Dispatch (haversine, 2 decimals); null when a location has no map point. */
@@ -155,7 +160,7 @@ if (!function_exists('gp_in_bed_statuses')) {
         $from = gp_loc_point($hrm, $projectid, $fromId);
         $to = gp_loc_point($hrm, $projectid, $toId);
         if (!$from || !$to) {
-            throw new RuntimeException('Location not found in the location master.');
+            throw new RuntimeException('Location ' . (!$from ? $fromId : $toId) . ' not found in the location master (hrm_AttendanceLocationMaster, project ' . $projectid . ').');
         }
         $km = gp_km($from, $to);
         if ($km === null) {

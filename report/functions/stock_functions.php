@@ -55,12 +55,15 @@ if (!function_exists('os_compute_batches')) {
         return "({$alias}.tedit IS NULL OR {$alias}.tedit = '')";
     }
 
-    /** SQL: tray p still holds living plants (incl. open-sale trays not sold, graft trays being grafted). */
+    /**
+     * SQL: tray p still holds living plants (incl. open-sale trays not sold, graft trays being grafted).
+     * Open sale trays: 'Move for Opensale', or 'OpenSale' once received at the centre (Open Sale Demand, 2026-12-07).
+     */
     function os_live_tray_sql(): string
     {
         $live = os_in_list(os_live_statuses());
         return "(p.status IN ({$live})
-                 OR (p.status = 'Move for Opensale' AND os.polyhouseplantid IS NULL)
+                 OR (p.status IN ('Move for Opensale', 'OpenSale') AND os.polyhouseplantid IS NULL)
                  OR (IFNULL(p.status,'') = '' AND p.workingstatus = 'Grafting' AND p.source_type = 'Graft'))";
     }
 
@@ -301,7 +304,7 @@ if (!function_exists('os_compute_batches')) {
                            ELSE IFNULL(p.failurecount,0) END) AS lost,
                   SUM(CASE WHEN p.status IN ('Final Dispatch','Internal Dispatch')
                            THEN IFNULL(NULLIF(CAST(IFNULL(NULLIF(p.dispatchqty,''),0) AS SIGNED),0), {$net})
-                           WHEN p.status = 'Move for Opensale' AND os.polyhouseplantid IS NOT NULL THEN {$net}
+                           WHEN p.status IN ('Move for Opensale', 'OpenSale') AND os.polyhouseplantid IS NOT NULL THEN {$net}
                            ELSE 0 END) AS dispatched,
                   MIN(p.sowing_date) AS sown_on
                 FROM krf_polyhouse_plant_details p
@@ -485,7 +488,7 @@ if (!function_exists('os_compute_batches')) {
                            THEN CAST(IFNULL(NULLIF(p.qtypertray,''),0) AS SIGNED)
                            ELSE IFNULL(p.failurecount,0) END) AS lost,
                   SUM(CASE WHEN p.status IN ('Final Dispatch','Internal Dispatch')
-                           OR (p.status = 'Move for Opensale' AND os.polyhouseplantid IS NOT NULL) THEN {$net} ELSE 0 END) AS disp
+                           OR (p.status IN ('Move for Opensale', 'OpenSale') AND os.polyhouseplantid IS NOT NULL) THEN {$net} ELSE 0 END) AS disp
                 FROM krf_polyhouse_plant_details p
                 " . os_sold_join() . "
                 WHERE " . os_live_row('p') . " AND p.projectid = '{$pid}'

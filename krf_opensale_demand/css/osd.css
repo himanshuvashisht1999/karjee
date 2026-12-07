@@ -1,0 +1,55 @@
+/* Open Sale Demand: only what grafting.css (../krf_grafting/css/grafting.css) does not have. */
+
+/* Add demand: pickers in one grid */
+.os-modal .os-pick { display: grid; grid-template-columns: 150px 1fr 1fr 1fr; gap: 8px 10px; }
+.os-modal .os-pick .os-wide { grid-column: span 2; }
+.os-modal .os-pick .gf-field { min-width: 0; }
+.os-modal .os-pick select:disabled { background: #f3f4f6; }
+.os-modal .os-note { margin-top: 6px; }
+@media (max-width: 900px) { .os-modal .os-pick { grid-template-columns: 1fr 1fr; } .os-modal .os-pick .os-wide { grid-column: span 2; } }
+@media (max-width: 560px) { .os-modal .os-pick { grid-template-columns: 1fr; } .os-modal .os-pick .os-wide { grid-column: auto; } }
+
+/* Beds of the variety */
+.os-modal .os-beds-head { margin: 4px 0; font-size: 13px; }
+.os-modal .os-beds-head a { margin-left: 6px; color: #1b5e20; text-decoration: underline; font-weight: 600; }
+.os-modal .os-beds-wrap { max-height: 46vh; overflow: auto; border: 1px solid var(--gf-border, #e5e7eb); border-radius: 6px; }
+.os-modal .os-beds-wrap table { margin: 0; }
+.os-modal .os-beds-wrap thead th { position: sticky; top: 0; z-index: 1; }
+.os-modal .os-beds-wrap tfoot td { position: sticky; bottom: 0; background: #f1f8f2; }
+.os-modal table.al-table td.al-bed { padding-left: 10px !important; }
+.os-modal .gf-alloc-cell { width: 230px; }
+.os-modal .adAll { height: 26px; font-size: 12px; }
+
+/* Vehicle needed (same cards as Grafting Demand Allocation) */
+.os-modal .sv-chk { display: inline-flex; align-items: center; gap: 8px; height: 38px; margin: 0; padding: 0 12px; border: 1px solid #ced4da; border-radius: 4px; font-weight: 600; color: #111; cursor: pointer; background: #fff; white-space: nowrap; }
+.os-modal .sv-chk input { width: 18px; height: 18px; }
+.os-modal .sv-body { margin-top: 10px; border-top: 1px dashed #c8e6c9; padding-top: 8px; }
+.os-modal .sv-info { margin-bottom: 6px; }
+.os-modal .sv-info .bad, .os-modal .sv-opt .bad { color: #c62828; font-weight: 700; }
+.os-modal .sv-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px; }
+.os-modal .sv-opt { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 10px; border: 1px solid #d7e5d8; border-radius: 6px; background: #fff; cursor: pointer; color: #111; font-weight: 400; }
+.os-modal .sv-opt.on { border: 2px solid #2e7d32; background: #eef7ee; }
+.os-modal .sv-opt input { width: 17px; height: 17px; flex: 0 0 auto; }
+.os-modal .sv-n { flex: 1 1 auto; min-width: 0; line-height: 1.25; }
+.os-modal .sv-n small, .os-modal .sv-c small { display: block; color: var(--gf-muted, #4b5563); font-size: 12px; }
+.os-modal .sv-c { flex: 0 0 auto; text-align: right; font-weight: 700; color: #1b5e20; white-space: nowrap; }
+.os-modal .sv-one { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 0 12px; font-weight: 700; color: #111; cursor: pointer; }
+.os-modal .al-ftot { color: #1b5e20; }
+@media (max-width: 600px) { .os-modal .sv-list { grid-template-columns: 1fr; } }
+
+/* View / loading popup head */
+.os-modal .os-info { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 14px; background: #f6f8f6; border: 1px solid var(--gf-border, #e5e7eb); border-radius: 8px; padding: 8px 12px; }
+.os-modal .os-info .k { font-size: 12px; color: var(--gf-muted, #4b5563); }
+.os-modal .os-info .v { font-size: 14px; font-weight: 600; color: #000; }
+@media (max-width: 700px) { .os-modal .os-info { grid-template-columns: 1fr 1fr; } }
+.os-modal .os-trip { margin-top: 6px; color: #1b5e20; font-weight: 600; }
+.os-modal .bad { color: #c62828; font-weight: 600; }
+.os-modal .os-cancel { border-top: 1px dashed #fca5a5; padding-top: 10px; }
+.os-modal .os-cancel label { font-weight: 700; color: #991b1b; }
+.os-modal table.os-beds { margin-top: 4px; }
+.os-modal .os-recv { border: 2px solid #f59e0b; background: #fffbeb; border-radius: 8px; padding: 8px 12px; }
+.os-modal .os-recv h6 { font-weight: 700; color: #92400e; margin: 0 0 4px; }
+.os-modal .os-recv table { background: #fff; }
+.os-modal .rcQty.is-bad { border-color: #c62828; }
+.os-modal .ld-grid { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 600px) { .os-modal .ld-grid { grid-template-columns: 1fr 1fr; } }

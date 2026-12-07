@@ -1,12 +1,15 @@
 <?php
-// Function enhancements for multi-location inventory
+// Multi-location inventory: stock views and goods receiving.
+// Stock is keyed on item_id (inventory_purchase_item_master.item_id); seed_id is only extra info.
+require_once __DIR__ . '/po_common.php';
+require_once __DIR__ . '/item_functions.php';
 
 function getLocations($conn = null)
 {
-    $hrmDb = (isset($GLOBALS['hrmconn']) && ($GLOBALS['hrmconn'] instanceof mysqli)) 
-             ? $GLOBALS['hrmconn'] 
+    $hrmDb = (isset($GLOBALS['hrmconn']) && ($GLOBALS['hrmconn'] instanceof mysqli))
+             ? $GLOBALS['hrmconn']
              : ((isset($conn) && ($conn instanceof mysqli)) ? $conn : ($GLOBALS['conn'] ?? null));
-    
+
     $locs = [];
     if ($hrmDb) {
         $res = @$hrmDb->query("SELECT sno as location_id, LocationName as location_name FROM hrm_AttendanceLocationMaster ORDER BY LocationName");
@@ -16,123 +19,53 @@ function getLocations($conn = null)
             }
         }
     }
-
-    if (empty($locs)) {
-        $krfDb = (isset($GLOBALS['krfconn']) && ($GLOBALS['krfconn'] instanceof mysqli)) ? $GLOBALS['krfconn'] : ($GLOBALS['conn'] ?? null);
-        if ($krfDb) {
-            $res = @$krfDb->query("SELECT location_id as location_id, location_name as location_name FROM inventory_locations WHERE is_active='Yes' ORDER BY location_name");
-            if ($res) {
-                while ($row = $res->fetch_assoc()) {
-                    $locs[] = $row;
-                }
-            }
-        }
-    }
     return $locs;
 }
 
-// Override or Enhanced: Receive PO now needs Location
-function receivePurchaseOrderAdvanced($conn, $poId, $receivedItems, $locationId)
-{
-    if (empty($locationId))
-        return ["status" => "error", "message" => "Destination Location is required."];
-
-    $conn->begin_transaction();
-    try {
-        $allItemsReceived = true;
-
-        foreach ($receivedItems as $itemId => $qty) {
-            if ($qty > 0) {
-                // 1. Update PO Item Received Qty
-                $stmt = $conn->prepare("UPDATE inventory_purchase_order_items SET received_qty = received_qty + ? WHERE po_item_id = ?");
-                $stmt->bind_param("di", $qty, $itemId);
-                $stmt->execute();
-
-                // 2. Get Item ID & Seed ID
-                $check = $conn->query("SELECT poi.po_item_id, poi.seed_id, poi.quantity, poi.received_qty, COALESCE(ipm.item_id, poi.seed_id) as item_id 
-                                       FROM inventory_purchase_order_items poi 
-                                       LEFT JOIN inventory_purchase_item_master ipm ON (poi.seed_id = ipm.item_id OR poi.seed_id = ipm.seed_id) 
-                                       WHERE poi.po_item_id = $itemId");
-                $itemData = $check ? $check->fetch_assoc() : [];
-                $finalItemId = intval($itemData['item_id'] ?? $itemData['seed_id'] ?? 0);
-                $finalSeedId = intval($itemData['seed_id'] ?? 0);
-
-                if (($itemData['received_qty'] ?? 0) < ($itemData['quantity'] ?? 0)) {
-                    $allItemsReceived = false;
-                }
-
-                // 3. Update Inventory (Location Specific, keyed primarily by item_id)
-                $upsert = "INSERT INTO inventory_stock_location (item_id, seed_id, location_id, quantity) 
-                           VALUES (?, ?, ?, ?) 
-                           ON DUPLICATE KEY UPDATE quantity = quantity + VALUES(quantity), item_id = VALUES(item_id)";
-                $stmtInv = $conn->prepare($upsert);
-                $stmtInv->bind_param("iiid", $finalItemId, $finalItemId, $locationId, $qty);
-                $stmtInv->execute();
-
-                // 4. Log Transaction (keyed by item_id)
-                $stmtLog = $conn->prepare("INSERT INTO inventory_transactions_log 
-                    (item_id, seed_id, location_id, qty_change, trans_type, reference_type, reference_id, notes) 
-                    VALUES (?, ?, ?, ?, 'IN', 'PO', ?, 'Received from Vendor')");
-                $stmtLog->bind_param("iiids", $finalItemId, $finalItemId, $locationId, $qty, $poId);
-                $stmtLog->execute();
-            }
-        }
-
-        // 5. Update PO Status
-        // Check if ANY items are still pending fully
-        $checkAll = $conn->query("SELECT COUNT(*) as pending FROM inventory_purchase_order_items WHERE po_id = $poId AND received_qty < quantity");
-        $pendingCount = $checkAll->fetch_assoc()['pending'];
-
-        $newStatus = ($pendingCount == 0) ? 'Received' : 'Partial';
-        $conn->query("UPDATE inventory_purchase_orders SET status = '$newStatus' WHERE po_id = $poId");
-
-        $conn->commit();
-        return ["status" => "success", "message" => "Items received into location successfully. PO Status: $newStatus"];
-
-    } catch (Exception $e) {
-        $conn->rollback();
-        return ["status" => "error", "message" => $e->getMessage()];
-    }
-}
-
-// Get Stock specific to location or aggregated
-function getInventoryWithLocation($conn = null, $locationId = null, $itemId = null, $dateFrom = null, $dateTo = null)
+function po_v2_conn($conn)
 {
     if (!$conn || !($conn instanceof mysqli)) {
         $conn = (isset($GLOBALS['krfconn']) && ($GLOBALS['krfconn'] instanceof mysqli)) ? $GLOBALS['krfconn'] : ($GLOBALS['conn'] ?? null);
     }
+    return $conn;
+}
+
+/**
+ * Goods sent by transfer but not received yet: [item_id][to_location_id] => qty.
+ */
+function getInTransitStock($conn = null): array
+{
+    $conn = po_v2_conn($conn);
+    $out = [];
+    if (!$conn) return $out;
+    $res = $conn->query("SELECT ti.master_item_id AS item_id, tr.to_location_id, SUM(ti.quantity_approved) AS qty
+                         FROM inventory_transfer_items ti
+                         JOIN inventory_transfer_requests tr ON tr.request_id = ti.request_id
+                         WHERE tr.status = 'Dispatched' AND ti.quantity_approved > 0 AND ti.master_item_id > 0
+                         GROUP BY ti.master_item_id, tr.to_location_id");
+    if ($res) {
+        while ($r = $res->fetch_assoc()) {
+            $out[(int)$r['item_id']][(int)$r['to_location_id']] = (float)$r['qty'];
+        }
+    }
+    return $out;
+}
+
+// Stock per item per location. $itemId = item master id.
+function getInventoryWithLocation($conn = null, $locationId = null, $itemId = null, $dateFrom = null, $dateTo = null)
+{
+    $conn = po_v2_conn($conn);
     if (!$conn) {
         return [];
     }
-
-    $locationMap = [];
-    $hrmDb = (isset($GLOBALS['hrmconn']) && ($GLOBALS['hrmconn'] instanceof mysqli)) ? $GLOBALS['hrmconn'] : null;
-    if ($hrmDb) {
-        $locRes = @$hrmDb->query("SELECT sno, LocationName FROM hrm_AttendanceLocationMaster");
-        if ($locRes) {
-            while ($l = $locRes->fetch_assoc()) {
-                $locationMap[$l['sno']] = $l['LocationName'];
-            }
-        }
-    }
+    $locationMap = po_location_map();
 
     $where = " WHERE 1=1";
     if ($locationId !== null && $locationId !== '' && $locationId !== 'all') {
         $where .= " AND isl.location_id = " . intval($locationId);
     }
     if ($itemId !== null && $itemId !== '' && $itemId !== 'all') {
-        $idInt = intval($itemId);
-        $allMatchIds = [$idInt];
-        $idRes = $conn->query("SELECT item_id, seed_id FROM inventory_purchase_item_master WHERE item_id = $idInt OR seed_id = '$idInt'");
-        if ($idRes) {
-            while ($idRow = $idRes->fetch_assoc()) {
-                if (!empty($idRow['item_id'])) $allMatchIds[] = intval($idRow['item_id']);
-                if (!empty($idRow['seed_id'])) $allMatchIds[] = intval($idRow['seed_id']);
-            }
-        }
-        $allMatchIds = array_unique(array_filter($allMatchIds));
-        $idListStr = implode(',', $allMatchIds);
-        $where .= " AND (isl.seed_id IN ($idListStr) OR s_item.item_id IN ($idListStr) OR s_item.seed_id IN ($idListStr) OR s_seed.item_id IN ($idListStr) OR s_seed.seed_id IN ($idListStr) OR sm.SeedID IN ($idListStr))";
+        $where .= " AND isl.item_id = " . intval($itemId);
     }
 
     $dateFilter = "";
@@ -142,32 +75,32 @@ function getInventoryWithLocation($conn = null, $locationId = null, $itemId = nu
         $dateFilter = " AND date(t.created_at) BETWEEN '$dFrom' AND '$dTo'";
     }
 
-    $sql = "SELECT 
-                COALESCE(s_item.item_name, s_seed.item_name, sm.SeedName, CONCAT('Item #', COALESCE(isl.item_id, isl.seed_id))) as SeedName, 
-                COALESCE(s_item.sku, s_seed.sku, sm.sku, '') as sku, 
-                COALESCE(s_item.category_id, s_seed.category_id, 'General') as category_name,
-                COALESCE(s_item.base_uom, s_item.unit, s_seed.unit, 'Unit') as base_uom,
+    $sql = "SELECT
+                COALESCE(im.item_name, CONCAT('Item #', isl.item_id)) as SeedName,
+                COALESCE(im.sku, '') as sku,
+                COALESCE(im.category_id, 'General') as category_name,
+                COALESCE(im.base_uom, im.unit, 'Unit') as base_uom,
+                COALESCE(im.min_stock, 0) as reorder_level,
+                (SELECT SUM(s2.quantity) FROM inventory_stock_location s2 WHERE s2.item_id = isl.item_id) as item_total_stock,
                 isl.quantity as stock_quantity,
                 isl.last_updated,
                 isl.location_id,
-                COALESCE(isl.item_id, isl.seed_id) as item_id,
-                COALESCE(isl.item_id, isl.seed_id) as seed_id,
+                isl.item_id,
+                isl.seed_id as real_seed_id,
                 COALESCE(trans.total_purchase, 0) as total_purchase,
                 COALESCE(trans.total_used, 0) as total_used
             FROM inventory_stock_location isl
-            LEFT JOIN inventory_purchase_item_master s_item ON (COALESCE(isl.item_id, isl.seed_id) = s_item.item_id)
-            LEFT JOIN inventory_purchase_item_master s_seed ON (isl.seed_id = s_seed.seed_id AND isl.seed_id > 0 AND s_item.item_id IS NULL)
-            LEFT JOIN seed_master sm ON (isl.seed_id = sm.SeedID AND s_item.item_id IS NULL AND s_seed.item_id IS NULL)
+            LEFT JOIN inventory_purchase_item_master im ON im.item_id = isl.item_id
             LEFT JOIN (
-                SELECT 
-                    COALESCE(item_id, seed_id) as item_id, 
-                    location_id,
-                    SUM(CASE WHEN qty_change > 0 OR trans_type IN ('IN', 'TRANSFER_IN', 'ADJUST_IN', 'purchase', 'RECEIPT', 'PO') THEN qty_change ELSE 0 END) as total_purchase,
-                    SUM(CASE WHEN qty_change < 0 OR trans_type IN ('OUT', 'TRANSFER_OUT', 'ADJUST_OUT', 'consumption', 'sale', 'usage', 'DISPATCH') THEN ABS(qty_change) ELSE 0 END) as total_used
+                SELECT
+                    t.item_id,
+                    t.location_id,
+                    SUM(CASE WHEN t.qty_change > 0 THEN t.qty_change ELSE 0 END) as total_purchase,
+                    SUM(CASE WHEN t.qty_change < 0 THEN ABS(t.qty_change) ELSE 0 END) as total_used
                 FROM inventory_transactions_log t
                 WHERE 1=1 $dateFilter
-                GROUP BY COALESCE(item_id, seed_id), location_id
-            ) trans ON (COALESCE(isl.item_id, isl.seed_id) = trans.item_id) AND isl.location_id = trans.location_id
+                GROUP BY t.item_id, t.location_id
+            ) trans ON trans.item_id = isl.item_id AND trans.location_id = isl.location_id
             $where
             ORDER BY SeedName ASC";
 
@@ -179,12 +112,14 @@ function getInventoryWithLocation($conn = null, $locationId = null, $itemId = nu
             $stockQty = (float)$row['stock_quantity'];
             $totPurch = (float)$row['total_purchase'];
             $totUsed = (float)$row['total_used'];
-            
+
             // If no transactions logged yet but physical stock exists, treat opening stock as total purchase
-            if ($totPurch == 0 && $totUsed == 0 && $stockQty > 0) {
+            if (!$dateFilter && $totPurch == 0 && $totUsed == 0 && $stockQty > 0) {
                 $totPurch = $stockQty;
             }
 
+            // The screens pass this id back as "seed_id"; it is the ITEM id.
+            $row['seed_id'] = $row['item_id'];
             $row['total_purchase'] = $totPurch;
             $row['total_used'] = $totUsed;
             $row['balance_quantity'] = $stockQty;
@@ -204,15 +139,18 @@ function getInventoryAggregatedByItem($conn = null, $itemId = null, $dateFrom = 
     $aggregated = [];
 
     foreach ($detailed as $row) {
-        $key = $row['seed_id'];
+        $key = $row['item_id'];
         if (!isset($aggregated[$key])) {
             $aggregated[$key] = [
-                'seed_id' => $row['seed_id'],
+                'item_id' => $row['item_id'],
+                'seed_id' => $row['item_id'],
                 'SeedName' => $row['SeedName'],
                 'sku' => $row['sku'],
                 'category_name' => $row['category_name'] ?? 'General',
                 'base_uom' => $row['base_uom'] ?? 'Unit',
                 'unit' => $row['base_uom'] ?? 'Unit',
+                'reorder_level' => (float)($row['reorder_level'] ?? 0),
+                'item_total_stock' => (float)($row['item_total_stock'] ?? 0),
                 'total_purchase' => 0,
                 'total_used' => 0,
                 'stock_quantity' => 0,
@@ -231,7 +169,7 @@ function getInventoryAggregatedByItem($conn = null, $itemId = null, $dateFrom = 
         $aggregated[$key]['current_stock'] = $aggregated[$key]['stock_quantity'];
         $aggregated[$key]['balance_quantity'] += (float)$row['balance_quantity'];
         $aggregated[$key]['location_count']++;
-        
+
         $locItem = [
             'location_id' => $row['location_id'],
             'location_name' => $row['location_name'],
@@ -244,7 +182,7 @@ function getInventoryAggregatedByItem($conn = null, $itemId = null, $dateFrom = 
             'balance_quantity' => (float)$row['balance_quantity'],
             'last_updated' => $row['last_updated']
         ];
-        
+
         $aggregated[$key]['locations'][] = $locItem;
         $aggregated[$key]['locations_breakdown'][] = $locItem;
 
@@ -256,32 +194,24 @@ function getInventoryAggregatedByItem($conn = null, $itemId = null, $dateFrom = 
     return array_values($aggregated);
 }
 
-// Get Location Breakdown and transactions for a specific item
-function getItemLocationBreakdown($conn = null, $seedId = 0, $dateFrom = null, $dateTo = null)
+// Location breakdown and history of one item ($itemId = item master id)
+function getItemLocationBreakdown($conn = null, $itemId = 0, $dateFrom = null, $dateTo = null)
 {
-    if (!$conn || !($conn instanceof mysqli)) {
-        $conn = (isset($GLOBALS['krfconn']) && ($GLOBALS['krfconn'] instanceof mysqli)) ? $GLOBALS['krfconn'] : ($GLOBALS['conn'] ?? null);
-    }
-    if (!$conn || !$seedId) {
+    $conn = po_v2_conn($conn);
+    $itemId = intval($itemId);
+    if (!$conn || $itemId <= 0) {
         return ['status' => 'error', 'message' => 'Invalid item parameters.'];
     }
 
-    $sInt = intval($seedId);
-    $allMatchIds = [$sInt];
-    $itemName = 'Item #' . $seedId;
+    $itemName = 'Item #' . $itemId;
     $sku = '';
-
-    $idRes = $conn->query("SELECT item_id, seed_id, item_name, sku FROM inventory_purchase_item_master WHERE item_id = $sInt OR seed_id = '$sInt' LIMIT 1");
+    $idRes = $conn->query("SELECT item_id, seed_id, item_name, sku FROM inventory_purchase_item_master WHERE item_id = $itemId LIMIT 1");
     if ($idRes && $idRow = $idRes->fetch_assoc()) {
-        if (!empty($idRow['item_id'])) $allMatchIds[] = intval($idRow['item_id']);
-        if (!empty($idRow['seed_id'])) $allMatchIds[] = intval($idRow['seed_id']);
         $itemName = $idRow['item_name'];
         $sku = $idRow['sku'];
     }
-    $allMatchIds = array_unique(array_filter($allMatchIds));
-    $idListStr = implode(',', $allMatchIds);
 
-    $locationRows = getInventoryWithLocation($conn, null, $seedId, $dateFrom, $dateTo);
+    $locationRows = getInventoryWithLocation($conn, null, $itemId, $dateFrom, $dateTo);
 
     $sumPurchase = 0;
     $sumUsed = 0;
@@ -289,27 +219,38 @@ function getItemLocationBreakdown($conn = null, $seedId = 0, $dateFrom = null, $
     $sumBalance = 0;
 
     foreach ($locationRows as &$loc) {
-        if (!empty($loc['SeedName']) && $loc['SeedName'] !== 'Item') {
-            $itemName = $loc['SeedName'];
-        }
-        if (!empty($loc['sku'])) {
-            $sku = $loc['sku'];
-        }
         $sumPurchase += (float)$loc['total_purchase'];
         $sumUsed += (float)$loc['total_used'];
         $sumStock += (float)$loc['stock_quantity'];
         $sumBalance += (float)$loc['balance_quantity'];
-
         $loc['quantity'] = (float)$loc['stock_quantity'];
         $loc['quantity_formatted'] = number_format((float)$loc['stock_quantity'], 2);
     }
     unset($loc);
 
-    if ($sumPurchase == 0 && $sumUsed == 0 && $sumStock > 0) {
-        $sumPurchase = $sumStock;
+    // Goods sent by transfer that the receiving location has not received yet
+    $locationMap = po_location_map();
+    $inTransitTotal = 0;
+    $transit = getInTransitStock($conn);
+    foreach (($transit[$itemId] ?? []) as $toLoc => $qty) {
+        $inTransitTotal += $qty;
+        $locationRows[] = [
+            'location_id' => $toLoc,
+            'location_name' => 'On the way to ' . ($locationMap[$toLoc] ?? ('Location #' . $toLoc)) . ': ' . number_format($qty, 2) . ' (sent, not received yet)',
+            'stock_quantity' => 0,
+            'quantity' => 0,
+            'current_stock' => 0,
+            'quantity_formatted' => number_format($qty, 2, '.', ''),
+            'total_purchase' => 0,
+            'total_used' => 0,
+            'balance_quantity' => 0,
+            'in_transit' => $qty,
+            'last_updated' => null,
+        ];
     }
-    if ($sumBalance == 0 && $sumStock > 0) {
-        $sumBalance = $sumStock;
+
+    if (!$dateFrom && $sumPurchase == 0 && $sumUsed == 0 && $sumStock > 0) {
+        $sumPurchase = $sumStock;
     }
 
     $summary = [
@@ -320,20 +261,9 @@ function getItemLocationBreakdown($conn = null, $seedId = 0, $dateFrom = null, $
         'current_stock' => number_format($sumStock, 2),
         'balance_quantity' => $sumBalance,
         'balance_qty' => number_format($sumBalance, 2),
+        'in_transit' => number_format($inTransitTotal, 2),
         'location_count' => count($locationRows)
     ];
-
-    // Fetch transaction history
-    $locationMap = [];
-    $hrmDb = (isset($GLOBALS['hrmconn']) && ($GLOBALS['hrmconn'] instanceof mysqli)) ? $GLOBALS['hrmconn'] : null;
-    if ($hrmDb) {
-        $locRes = @$hrmDb->query("SELECT sno, LocationName FROM hrm_AttendanceLocationMaster");
-        if ($locRes) {
-            while ($l = $locRes->fetch_assoc()) {
-                $locationMap[$l['sno']] = $l['LocationName'];
-            }
-        }
-    }
 
     $dateFilter = "";
     if ($dateFrom && $dateTo) {
@@ -342,12 +272,11 @@ function getItemLocationBreakdown($conn = null, $seedId = 0, $dateFrom = null, $
         $dateFilter = " AND date(created_at) BETWEEN '$dFrom' AND '$dTo'";
     }
 
-    $txSql = "SELECT log_id, location_id, qty_change, trans_type, reference_type, reference_id, notes, created_at
-              FROM inventory_transactions_log
-              WHERE seed_id IN ($idListStr) $dateFilter
-              ORDER BY created_at DESC, log_id DESC
-              LIMIT 50";
-    $txRes = $conn->query($txSql);
+    $txRes = $conn->query("SELECT log_id, location_id, qty_change, trans_type, reference_type, reference_id, notes, created_at
+                           FROM inventory_transactions_log
+                           WHERE item_id = $itemId $dateFilter
+                           ORDER BY created_at DESC, log_id DESC
+                           LIMIT 50");
     $transactions = [];
     if ($txRes) {
         while ($t = $txRes->fetch_assoc()) {
@@ -359,7 +288,8 @@ function getItemLocationBreakdown($conn = null, $seedId = 0, $dateFrom = null, $
     return [
         'status' => 'success',
         'item' => [
-            'seed_id' => $seedId,
+            'item_id' => $itemId,
+            'seed_id' => $itemId,
             'item_name' => $itemName,
             'sku' => $sku
         ],
@@ -369,130 +299,319 @@ function getItemLocationBreakdown($conn = null, $seedId = 0, $dateFrom = null, $
     ];
 }
 
-// Finalize Purchase Receipt with Invoice Details
+/**
+ * Receive goods (with the vendor's bill) against an order, or without an order.
+ *
+ * $data: po_id, location_id, invoice_no, invoice_date, received_date, mark_complete (0/1),
+ *        items: [{ po_item_id, item_id, qty (in the order line's unit), price, gst_percent,
+ *                  batch_no, expiry_date }]  (amounts and the CGST/SGST/IGST split are worked out here)
+ *   - Stock gets the base quantity: qty x the order line's conversion (1 BOX = 10 NOS). Extra lines are in the base unit.
+ *
+ * Rules (agreed 2026-12-06):
+ *   - More than the ordered quantity may be received.
+ *   - The order stays "Partial" (open) until the user ticks "order complete"; then it is
+ *     "Received" and nothing more can be received against it.
+ *   - The same bill number cannot be entered twice for the same vendor.
+ *   - Order lines keep their own item; a demand line whose seed has no item yet gets one.
+ */
 function finalizePurchaseReceipt($conn, $data)
 {
-    $poId = $data['po_id'] ?? 0;
-    $locationId = $data['location_id'];
-    $invoiceNo = $data['invoice_no'];
-    $invoiceDate = $data['invoice_date'];
-    $receivedDate = $data['received_date'];
-    $items = $data['items']; // array of objects { po_item_id, seed_id, unit_id, qty, price, gst_percent, cgst_percent, sgst_percent, igst_percent, taxable_amount, gst_amount, total_price }
+    $poId = (int)($data['po_id'] ?? 0);
+    $locationId = (int)($data['location_id'] ?? 0);
+    $invoiceNo = trim((string)($data['invoice_no'] ?? ''));
+    $invoiceDate = !empty($data['invoice_date']) ? $data['invoice_date'] : null;
+    $receivedDate = !empty($data['received_date']) ? $data['received_date'] : date('Y-m-d');
+    $markComplete = !empty($data['mark_complete']);
+    $items = is_array($data['items'] ?? null) ? $data['items'] : [];
+    $user = po_user();
 
-    if (empty($locationId))
-        return ["status" => "error", "message" => "Location is required"];
+    if ($locationId <= 0) {
+        return ["status" => "error", "message" => "Please select the location where the goods arrived."];
+    }
+    if ($invoiceNo === '') {
+        return ["status" => "error", "message" => "Please enter the bill (invoice) number from the vendor."];
+    }
 
-    $conn->begin_transaction();
-    try {
-        // 1. Create Receipt Header
-        $totalAmount = 0;
-        $taxableAmount = 0;
-        $gstAmount = 0;
+    $vendorId = '';
+    if ($poId > 0) {
+        $poRes = $conn->query("SELECT po_number, status, vendor_id FROM inventory_purchase_orders WHERE po_id = $poId");
+        $po = $poRes ? $poRes->fetch_assoc() : null;
+        if (!$po) {
+            return ["status" => "error", "message" => "Order not found."];
+        }
+        $st = strtolower((string)$po['status']);
+        if ($st === 'received') {
+            return ["status" => "error", "message" => "Order {$po['po_number']} is marked complete. Nothing more can be received against it."];
+        }
+        if ($st === 'cancelled') {
+            return ["status" => "error", "message" => "Order {$po['po_number']} is cancelled."];
+        }
+        $vendorId = (string)$po['vendor_id'];
+    }
 
-        foreach ($items as $it) {
-            $qty = floatval($it['qty']);
-            $price = floatval($it['price']);
-            $taxable = isset($it['taxable_amount']) ? floatval($it['taxable_amount']) : ($qty * $price);
-            $gstP = isset($it['gst_percent']) ? floatval($it['gst_percent']) : 0;
-            $gstAmt = isset($it['gst_amount']) ? floatval($it['gst_amount']) : ($taxable * ($gstP / 100));
-            $tot = isset($it['total_price']) ? floatval($it['total_price']) : ($taxable + $gstAmt);
+    // Same bill number already entered for this vendor?
+    $invEsc = $conn->real_escape_string($invoiceNo);
+    $vendorClause = $vendorId !== ''
+        ? "po.vendor_id = '" . $conn->real_escape_string($vendorId) . "'"
+        : "r.po_id IS NULL OR r.po_id = 0";
+    $dupRes = $conn->query("SELECT r.receipt_id, po.po_number, r.received_date
+                            FROM inventory_purchase_receipts r
+                            LEFT JOIN inventory_purchase_orders po ON po.po_id = r.po_id
+                            WHERE LOWER(TRIM(r.invoice_no)) = LOWER('$invEsc') AND ($vendorClause)
+                            LIMIT 1");
+    if ($dupRes && ($dup = $dupRes->fetch_assoc())) {
+        $where = !empty($dup['po_number']) ? " on order {$dup['po_number']}" : '';
+        return ["status" => "error", "message" => "Bill number \"$invoiceNo\" is already entered for this vendor{$where} (received {$dup['received_date']}). Please check the bill number."];
+    }
 
-            $taxableAmount += $taxable;
-            $gstAmount += $gstAmt;
-            $totalAmount += $tot;
+    // Clean the lines. Amounts are worked out here; the GST rate is split from the vendor's state.
+    $vendorState = $vendorId !== '' ? po_vendor_state_code($vendorId) : '';
+    $lines = [];
+    foreach ($items as $it) {
+        $qty = round((float)($it['qty'] ?? 0), 3);
+        if ($qty <= 0) {
+            continue;
+        }
+        $price = round((float)($it['price'] ?? 0), 2);
+        $gstP = round((float)($it['gst_percent'] ?? 0), 3);
+        if ($price < 0 || $gstP < 0 || $gstP > 100) {
+            return ["status" => "error", "message" => "A line has a rate or GST % that is not valid."];
+        }
+        [$cgst, $sgst, $igst] = po_gst_split($gstP, $vendorState);
+        $taxable = round($qty * $price, 2);
+        $gstAmt = round($taxable * $gstP / 100, 2);
+        $batch = trim((string)($it['batch_no'] ?? ''));
+        $expiry = trim((string)($it['expiry_date'] ?? ''));
+        if ($expiry !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $expiry)) {
+            return ["status" => "error", "message" => "Expiry date \"$expiry\" is not a valid date."];
+        }
+        $lines[] = [
+            'po_item_id' => (int)($it['po_item_id'] ?? 0),
+            'item_id' => (int)($it['item_id'] ?? 0),
+            'unit_id' => null,
+            'mode' => 'BASE',
+            'conv' => 1.0,
+            'qty' => $qty,
+            'base_qty' => $qty,
+            'price' => $price,
+            'taxable' => $taxable,
+            'gst' => $gstP,
+            'cgst' => $cgst,
+            'sgst' => $sgst,
+            'igst' => $igst,
+            'gst_amt' => $gstAmt,
+            'total' => round($taxable + $gstAmt, 2),
+            'batch' => function_exists('mb_substr') ? mb_substr($batch, 0, 60) : substr($batch, 0, 60),
+            'expiry' => $expiry !== '' ? $expiry : null,
+            'unit_text' => '',
+            'base_uom' => '',
+        ];
+    }
+    if (empty($lines)) {
+        return ["status" => "error", "message" => "Please enter the quantity received for at least one item."];
+    }
+
+    return po_transaction($conn, function (mysqli $c) use ($poId, $locationId, $invoiceNo, $invoiceDate, $receivedDate, $markComplete, $lines, $user) {
+        foreach ($lines as $k => $l) {
+            if ($l['po_item_id'] > 0) {
+                // Order lines: item, unit and conversion come from the order line itself, not from the screen
+                $lr = $c->query("SELECT poi.po_item_id, poi.item_id, poi.seed_id, poi.unit_id, poi.uom_mode, poi.conversion_factor,
+                                        COALESCE(u.unit, '') AS pack_unit
+                                 FROM inventory_purchase_order_items poi
+                                 LEFT JOIN inventory_purchase_item_units u ON u.item_unit_id = poi.unit_id
+                                 WHERE poi.po_item_id = {$l['po_item_id']} AND poi.po_id = $poId FOR UPDATE")->fetch_assoc();
+                if (!$lr) {
+                    throw new Exception("An order line was not found. Please open the order again.");
+                }
+                $itemId = (int)$lr['item_id'];
+                if ($itemId <= 0 && (int)$lr['seed_id'] > 0) {
+                    // demand line whose seed had no item: make / find the item now and remember it on the line
+                    $itemId = po_item_for_seed($c, (int)$lr['seed_id']);
+                    if ($itemId > 0) {
+                        $c->query("UPDATE inventory_purchase_order_items SET item_id = $itemId WHERE po_item_id = {$l['po_item_id']}");
+                    }
+                }
+                if ($itemId <= 0) {
+                    throw new Exception("An order line has no item. Please add the item to the Item Master first.");
+                }
+                $mode = (string)($lr['uom_mode'] ?? '');
+                if ($mode === '') {
+                    $mode = !empty($lr['unit_id']) ? 'PURCHASE' : 'BASE';
+                }
+                $conv = (float)($lr['conversion_factor'] ?? 1);
+                $lines[$k]['item_id'] = $itemId;
+                $lines[$k]['unit_id'] = !empty($lr['unit_id']) ? (int)$lr['unit_id'] : null;
+                $lines[$k]['mode'] = ($mode === 'PURCHASE') ? 'PURCHASE' : 'BASE';
+                $lines[$k]['conv'] = ($mode === 'PURCHASE' && $conv > 0) ? $conv : 1.0;
+                $packUnit = (string)$lr['pack_unit'];
+            } else {
+                // Extra lines (not on the order) are received in the item's base unit
+                if ($l['item_id'] <= 0) {
+                    throw new Exception("Please select the item for every extra line.");
+                }
+                $packUnit = '';
+            }
+
+            $im = $c->query("SELECT item_name, base_uom, purchase_uom, batch_required, expiry_required
+                             FROM inventory_purchase_item_master WHERE item_id = {$lines[$k]['item_id']}")->fetch_assoc();
+            if (!$im) {
+                throw new Exception("Item #{$lines[$k]['item_id']} is not in the Item Master.");
+            }
+            $name = $im['item_name'];
+            $base = (string)$im['base_uom'];
+            $lineUnit = ($lines[$k]['mode'] === 'PURCHASE') ? ($packUnit !== '' ? $packUnit : (string)$im['purchase_uom']) : $base;
+            $lines[$k]['unit_text'] = $lineUnit;
+            $lines[$k]['base_uom'] = $base;
+
+            // decimals: the bill quantity in its unit, and the stock quantity in the base unit
+            $err = po_qty_decimals_error($c, $l['qty'], $lineUnit, "Quantity of $name");
+            if ($err !== '') {
+                throw new Exception($err);
+            }
+            $baseQty = round($l['qty'] * $lines[$k]['conv'], 3);
+            if ($lines[$k]['conv'] != 1.0) {
+                $err = po_qty_decimals_error($c, $baseQty, $base, "$name: " . po_fmt_qty($l['qty']) . " $lineUnit = " . po_fmt_qty($baseQty) . " $base");
+                if ($err !== '') {
+                    throw new Exception($err);
+                }
+            }
+            $lines[$k]['base_qty'] = $baseQty;
+
+            // batch and expiry, when the item keeps them
+            if (!empty($im['batch_required']) && $l['batch'] === '') {
+                throw new Exception("$name: please enter the batch number.");
+            }
+            if (!empty($im['expiry_required']) && $l['expiry'] === null) {
+                throw new Exception("$name: please enter the expiry date.");
+            }
+            if ($l['expiry'] !== null && $l['expiry'] < $receivedDate) {
+                throw new Exception("$name: expiry date {$l['expiry']} is before the received date $receivedDate.");
+            }
         }
 
-        $stmtR = $conn->prepare("INSERT INTO inventory_purchase_receipts (po_id, invoice_no, invoice_date, received_date, location_id, taxable_amount, gst_amount, total_amount) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-        $stmtR->bind_param("isssiddd", $poId, $invoiceNo, $invoiceDate, $receivedDate, $locationId, $taxableAmount, $gstAmount, $totalAmount);
+        $taxableAmount = array_sum(array_column($lines, 'taxable'));
+        $gstAmount = array_sum(array_column($lines, 'gst_amt'));
+        $totalAmount = array_sum(array_column($lines, 'total'));
+        $poIdOrNull = $poId > 0 ? $poId : null;
+
+        $stmtR = $c->prepare("INSERT INTO inventory_purchase_receipts
+            (po_id, invoice_no, invoice_date, received_date, received_by, location_id, taxable_amount, gst_amount, total_amount)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+        $stmtR->bind_param("issssiddd", $poIdOrNull, $invoiceNo, $invoiceDate, $receivedDate, $user, $locationId, $taxableAmount, $gstAmount, $totalAmount);
         $stmtR->execute();
-        $receiptId = $stmtR->insert_id;
+        $receiptId = (int)$stmtR->insert_id;
         $stmtR->close();
 
-        foreach ($items as $item) {
-            if ($item['qty'] <= 0)
-                continue;
+        $stmtRI = $c->prepare("INSERT INTO inventory_purchase_receipt_items
+            (receipt_id, po_item_id, item_id, seed_id, unit_id, uom_mode, conversion_factor, quantity, base_quantity,
+             unit_price, taxable_amount, gst_percent, cgst_percent, sgst_percent, igst_percent, gst_amount, total_price,
+             batch_no, expiry_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 
-            $rawItemId = intval($item['item_id'] ?? 0);
-            $rawSeedId = intval($item['seed_id'] ?? 0);
-            $qty = floatval($item['qty']);
-            $price = floatval($item['price']);
-            $unitId = intval($item['unit_id'] ?? 0);
-            $taxable = isset($item['taxable_amount']) ? floatval($item['taxable_amount']) : ($qty * $price);
-            $gstPercent = isset($item['gst_percent']) ? floatval($item['gst_percent']) : 0;
-            $cgstPercent = isset($item['cgst_percent']) ? floatval($item['cgst_percent']) : 0;
-            $sgstPercent = isset($item['sgst_percent']) ? floatval($item['sgst_percent']) : 0;
-            $igstPercent = isset($item['igst_percent']) ? floatval($item['igst_percent']) : 0;
-            $gstAmt = isset($item['gst_amount']) ? floatval($item['gst_amount']) : ($taxable * ($gstPercent / 100));
-            $lineTotal = isset($item['total_price']) ? floatval($item['total_price']) : ($taxable + $gstAmt);
+        foreach ($lines as $l) {
+            $seedId = po_seed_of_item($c, $l['item_id']);
+            $poItemId = $l['po_item_id'] > 0 ? $l['po_item_id'] : null;
+            $batchOrNull = $l['batch'] !== '' ? $l['batch'] : null;
+            $expiryOrNull = $l['expiry'];
+            $stmtRI->bind_param("iiiiisdddddddddddss", $receiptId, $poItemId, $l['item_id'], $seedId, $l['unit_id'], $l['mode'],
+                $l['conv'], $l['qty'], $l['base_qty'], $l['price'], $l['taxable'], $l['gst'], $l['cgst'], $l['sgst'], $l['igst'],
+                $l['gst_amt'], $l['total'], $batchOrNull, $expiryOrNull);
+            $stmtRI->execute();
 
-            // Resolve proper item_id and seed_id from inventory_purchase_item_master
-            $finalItemId = $rawItemId;
-            $finalSeedId = $rawSeedId;
+            // stock log note: bill, conversion, batch, expiry
+            $notes = "Bill #$invoiceNo received on $receivedDate" . ($poId > 0 ? '' : ' (no order)');
+            if ($l['conv'] != 1.0) {
+                $notes .= ", " . po_fmt_qty($l['qty']) . " {$l['unit_text']} = " . po_fmt_qty($l['base_qty']) . " {$l['base_uom']}";
+            }
+            if ($l['batch'] !== '') {
+                $notes .= ", batch {$l['batch']}";
+            }
+            if ($l['expiry'] !== null) {
+                $notes .= ", expiry {$l['expiry']}";
+            }
 
-            $lookupId = $finalItemId > 0 ? $finalItemId : $finalSeedId;
-            if ($lookupId > 0) {
-                $imCheck = $conn->query("SELECT item_id, seed_id FROM inventory_purchase_item_master WHERE item_id = $lookupId OR seed_id = '$lookupId' ORDER BY (item_id = $lookupId) DESC LIMIT 1");
-                if ($imCheck && $imRow = $imCheck->fetch_assoc()) {
-                    $finalItemId = intval($imRow['item_id']);
-                    if (!empty($imRow['seed_id']) && intval($imRow['seed_id']) > 0) {
-                        $finalSeedId = intval($imRow['seed_id']);
-                    }
+            if ($poItemId) {
+                // received quantity may go above the ordered quantity
+                $c->query("UPDATE inventory_purchase_order_items SET received_qty = received_qty + {$l['qty']} WHERE po_item_id = $poItemId");
+                // an order line without a rate takes the bill's rate, so the order shows a real amount
+                if ($l['price'] > 0) {
+                    $p = $l['price'];
+                    $g = $l['gst'];
+                    $c->query("UPDATE inventory_purchase_order_items
+                               SET unit_price = $p,
+                                   gst_percent = IF(gst_percent > 0, gst_percent, $g),
+                                   taxable_amount = ROUND(quantity * $p, 2),
+                                   gst_amount = ROUND(quantity * $p * IF(gst_percent > 0, gst_percent, $g) / 100, 2),
+                                   total_price = ROUND(quantity * $p * (1 + IF(gst_percent > 0, gst_percent, $g) / 100), 2)
+                               WHERE po_item_id = $poItemId AND COALESCE(unit_price, 0) = 0");
                 }
             }
 
-            if ($finalSeedId <= 0 && $rawSeedId > 0 && $rawSeedId != $finalItemId) {
-                $finalSeedId = $rawSeedId;
-            }
-
-            // 2. Save Receipt Item with BOTH item_id and seed_id
-            $stmtRI = $conn->prepare("INSERT INTO inventory_purchase_receipt_items (receipt_id, item_id, seed_id, unit_id, quantity, unit_price, taxable_amount, gst_percent, cgst_percent, sgst_percent, igst_percent, gst_amount, total_price) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-            $stmtRI->bind_param("iiiiddddddddd", $receiptId, $finalItemId, $finalSeedId, $unitId, $qty, $price, $taxable, $gstPercent, $cgstPercent, $sgstPercent, $igstPercent, $gstAmt, $lineTotal);
-            $stmtRI->execute();
-            $stmtRI->close();
-
-            // 3. Update PO Item if exists
-            if (!empty($item['po_item_id'])) {
-                $pId = intval($item['po_item_id']);
-                $stmtUI = $conn->prepare("UPDATE inventory_purchase_order_items SET received_qty = received_qty + ? WHERE po_item_id = ?");
-                $stmtUI->bind_param("di", $qty, $pId);
-                $stmtUI->execute();
-                $stmtUI->close();
-            }
-
-            // 4. Update Inventory Stock Location (keyed by item_id)
-            $stockKeyId = $finalItemId > 0 ? $finalItemId : ($finalSeedId > 0 ? $finalSeedId : $rawSeedId);
-            $upsert = "INSERT INTO inventory_stock_location (item_id, seed_id, location_id, quantity) 
-                       VALUES (?, ?, ?, ?) 
-                       ON DUPLICATE KEY UPDATE quantity = quantity + VALUES(quantity), item_id = VALUES(item_id)";
-            $stmtInv = $conn->prepare($upsert);
-            $stmtInv->bind_param("iiid", $stockKeyId, $stockKeyId, $locationId, $qty);
-            $stmtInv->execute();
-            $stmtInv->close();
-
-            // 5. Log Transaction (keyed by item_id)
-            $notes = "Invoice #$invoiceNo received at " . $receivedDate;
-            $stmtLog = $conn->prepare("INSERT INTO inventory_transactions_log 
-                (item_id, seed_id, location_id, qty_change, trans_type, reference_type, reference_id, notes) 
-                VALUES (?, ?, ?, ?, 'IN', 'RECEIPT', ?, ?)");
-            $stmtLog->bind_param("iiidss", $stockKeyId, $stockKeyId, $locationId, $qty, $receiptId, $notes);
-            $stmtLog->execute();
-            $stmtLog->close();
+            po_move_stock($c, $l['item_id'], $locationId, $l['base_qty'], 'IN', 'RECEIPT', $receiptId, $notes);
         }
+        $stmtRI->close();
 
-        // 6. Update PO Status
+        $message = "Bill #$invoiceNo saved and stock added.";
         if ($poId > 0) {
-            $checkAll = $conn->query("SELECT COUNT(*) as pending FROM inventory_purchase_order_items WHERE po_id = $poId AND received_qty < quantity");
-            $pendingCount = $checkAll ? $checkAll->fetch_assoc()['pending'] : 0;
-            $newStatus = ($pendingCount == 0) ? 'Received' : 'Partial';
-            $conn->query("UPDATE inventory_purchase_orders SET status = '$newStatus' WHERE po_id = $poId");
+            // order totals again (lines may have got a rate from this bill)
+            $c->query("UPDATE inventory_purchase_orders po
+                       JOIN (SELECT po_id, SUM(taxable_amount) t, SUM(gst_amount) g, SUM(total_price) s
+                             FROM inventory_purchase_order_items WHERE po_id = $poId GROUP BY po_id) x ON x.po_id = po.po_id
+                       SET po.taxable_amount = x.t, po.gst_amount = x.g, po.total_amount = x.s
+                       WHERE po.po_id = $poId AND COALESCE(po.total_amount, 0) = 0");
+            if ($markComplete) {
+                $stmtC = $c->prepare("UPDATE inventory_purchase_orders SET status = 'Received', completed_by = ?, completed_at = NOW() WHERE po_id = ?");
+                $stmtC->bind_param("si", $user, $poId);
+                $stmtC->execute();
+                $stmtC->close();
+                $message .= " The order is marked complete; no more goods can be received against it.";
+            } else {
+                $c->query("UPDATE inventory_purchase_orders SET status = 'Partial' WHERE po_id = $poId");
+                $message .= " The order stays open for more goods.";
+            }
         }
-
-        $conn->commit();
-        return ["status" => "success", "message" => "Invoice #$invoiceNo processed and inventory updated successfully."];
-
-    } catch (Exception $e) {
-        $conn->rollback();
-        return ["status" => "error", "message" => $e->getMessage()];
-    }
+        return ["status" => "success", "message" => $message, "receipt_id" => $receiptId];
+    });
 }
-?>
+
+/** Mark an order complete without receiving anything more (e.g. the vendor will not send the rest). */
+function completePurchaseOrder($conn, $poId)
+{
+    $poId = (int)$poId;
+    $res = $conn->query("SELECT po_number, status FROM inventory_purchase_orders WHERE po_id = $poId");
+    $po = $res ? $res->fetch_assoc() : null;
+    if (!$po) {
+        return ["status" => "error", "message" => "Order not found."];
+    }
+    if ($po['status'] !== 'Partial') {
+        return ["status" => "error", "message" => "Only an order that is part received can be marked complete here."];
+    }
+    $user = po_user();
+    $stmt = $conn->prepare("UPDATE inventory_purchase_orders SET status = 'Received', completed_by = ?, completed_at = NOW() WHERE po_id = ? AND status = 'Partial'");
+    $stmt->bind_param("si", $user, $poId);
+    $stmt->execute();
+    $stmt->close();
+    return ["status" => "success", "message" => "Order {$po['po_number']} is marked complete. No more goods can be received against it."];
+}
+
+/** Stock used / issued at a location (e.g. seeds sown). Stock cannot go below 0. */
+function recordStockUse($conn, $itemId, $locationId, $qty, $note)
+{
+    $itemId = (int)$itemId;
+    $locationId = (int)$locationId;
+    $qty = (float)$qty;
+    $note = trim((string)$note);
+    if ($itemId <= 0 || $locationId <= 0 || $qty <= 0) {
+        return ["status" => "error", "message" => "Please choose the item, the location and a quantity above 0."];
+    }
+    $user = po_user();
+    return po_transaction($conn, function (mysqli $c) use ($itemId, $locationId, $qty, $note, $user) {
+        $have = po_stock_qty($c, $itemId, $locationId, true);
+        if ($have < $qty) {
+            throw new Exception("Only " . number_format($have, 2) . " in stock at this location. You cannot use $qty.");
+        }
+        $text = 'Used' . ($note !== '' ? ': ' . $note : '') . ' (by ' . $user . ')';
+        po_move_stock($c, $itemId, $locationId, -$qty, 'OUT', 'USE', 0, $text);
+        return ["status" => "success", "message" => "Stock use saved. " . number_format($have - $qty, 2) . " left at this location."];
+    });
+}

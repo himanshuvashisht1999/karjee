@@ -399,7 +399,7 @@ if ($action === "chkstock") {
             SELECT stockorder_no, SUM(GREATEST(0, COALESCE(qtypertray, 0) - COALESCE(failurecount, 0) - COALESCE(dispatchqty, 0))) as phys_qty
             FROM krf_polyhouse_plant_details
             WHERE  (tedit is null or tedit='') and stockorder_no IN ({$candIn})
-              AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('Internal Dispatch','Clip Stick Removal','Removed','UseForCorrection','Move for Grafting','Empty After Grafting','Empty After Shifting','Tray Dead','Move for Opensale')
+              AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('Internal Dispatch','Clip Stick Removal','Removed','UseForCorrection','Move for Grafting','Empty After Grafting','Empty After Shifting','Tray Dead','Move for Opensale','OpenSale')
             GROUP BY stockorder_no
         ");
         if ($pltRes) {
@@ -411,7 +411,7 @@ if ($action === "chkstock") {
         // Batch 2: Sowing plants fallback if not yet moved to polyhouse
         $sowMap = [];
         $sowRes = $krfconn->query("
-            SELECT stockorder_no, SUM(CASE WHEN LOWER(TRIM(COALESCE(status, ''))) NOT IN ('Internal Dispatch','Clip Stick Removal','Removed','UseForCorrection','Move for Grafting','Empty After Grafting','Empty After Shifting','Tray Dead','Move for Opensale') THEN COALESCE(traycavity, 126) ELSE 0 END) as sow_qty
+            SELECT stockorder_no, SUM(CASE WHEN LOWER(TRIM(COALESCE(status, ''))) NOT IN ('Internal Dispatch','Clip Stick Removal','Removed','UseForCorrection','Move for Grafting','Empty After Grafting','Empty After Shifting','Tray Dead','Move for Opensale','OpenSale') THEN COALESCE(traycavity, 126) ELSE 0 END) as sow_qty
             FROM krf_polyhouse_sowingplant_details
             WHERE stockorder_no IN ({$candIn})
             GROUP BY stockorder_no

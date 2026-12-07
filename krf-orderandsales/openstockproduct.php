@@ -170,7 +170,7 @@ if (isset($_REQUEST['ajax_action'])) {
                   AND LOWER(TRIM(COALESCE(status, ''))) NOT IN (
                       'clip stick removal', 'move for grafting', 'empty after grafting', 
                       'empty after shifting', 'remove after over age', 'tray dead', 
-                      'removed', 'useforcorrection', 'internal dispatch', 'move for opensale'
+                      'removed', 'useforcorrection', 'internal dispatch', 'move for opensale', 'opensale'
                   )
                 GROUP BY stockorder_no
                 HAVING total_ph_plants > 0
@@ -576,11 +576,11 @@ if (isset($_REQUEST['ajax_action'])) {
                     SUM(GREATEST(0, COALESCE(CAST(qtypertray AS SIGNED), 126) - COALESCE(failurecount, 0))) AS total_ph_plants,
                     SUM(CASE WHEN LOWER(TRIM(COALESCE(status, ''))) IN (
                         'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting', 
-                        'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale'
+                        'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale', 'opensale'
                     ) THEN GREATEST(0, COALESCE(CAST(qtypertray AS SIGNED), 126) - COALESCE(failurecount, 0)) ELSE 0 END) AS rejected_moved_plants,
                     SUM(CASE WHEN LOWER(TRIM(COALESCE(status, ''))) IN (
                         'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting', 
-                        'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale'
+                        'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale', 'opensale'
                     ) THEN 1 ELSE 0 END) AS rejected_moved_trays,
                     SUM(CASE WHEN LOWER(TRIM(COALESCE(status, ''))) = 'final dispatch'
                         THEN GREATEST(0, COALESCE(CAST(qtypertray AS SIGNED), 126) - COALESCE(failurecount, 0)) ELSE 0 END) AS fd_plants,
@@ -625,7 +625,7 @@ if (isset($_REQUEST['ajax_action'])) {
                   AND LOWER(TRIM(COALESCE(status, ''))) NOT IN (
                       'cancelled', 'final dispatch',
                       'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting',
-                      'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale'
+                      'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale', 'opensale'
                   )
                 GROUP BY stockorder_no, locationid, polyhouseid
             ";
@@ -767,7 +767,7 @@ if (isset($_REQUEST['ajax_action'])) {
                   AND LOWER(TRIM(status)) NOT IN ('polyhouse', 'readytosale')
                   AND LOWER(TRIM(COALESCE(status, ''))) NOT IN (
                       'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting',
-                      'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale'
+                      'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale', 'opensale'
                   )
                   -- dispatched trays are not in Polyhouse plants; allocated / loaded trays sit in Conf. Alloc
                   AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('final dispatch', 'allocated', 'loaded')
@@ -1259,7 +1259,7 @@ if (isset($_REQUEST['ajax_action'])) {
               AND LOWER(TRIM(p.status)) NOT IN ('polyhouse', 'readytosale')
               AND LOWER(TRIM(COALESCE(p.status, ''))) NOT IN (
                   'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting', 
-                  'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale'
+                  'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale', 'opensale'
               )
               AND LOWER(TRIM(COALESCE(p.status, ''))) NOT IN ('final dispatch', 'allocated', 'loaded')
               AND (p.dispd_agst_psono IS NULL OR TRIM(p.dispd_agst_psono) = '')
@@ -1443,7 +1443,7 @@ if (isset($_REQUEST['ajax_action'])) {
         $soListSql = implode(',', $escapedList);
 
         $filterType = trim($_REQUEST['filter_type'] ?? 'all');
-        $rejStatusList = "'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting', 'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale'";
+        $rejStatusList = "'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting', 'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale', 'opensale'";
 
         $whereStatusFilter = "(p.tedit IS NULL OR p.tedit = '')";
         if ($filterType === 'rejected_moved') {
@@ -1505,6 +1505,7 @@ if (isset($_REQUEST['ajax_action'])) {
             'readytodispatch'       => ['bg' => '#0b5ed7', 'text' => '#ffffff'],
             'healing'               => ['bg' => '#a370f7', 'text' => '#ffffff'],
             'move for opensale'     => ['bg' => '#198754', 'text' => '#ffffff'],
+            'opensale'              => ['bg' => '#198754', 'text' => '#ffffff'],
             'removed'               => ['bg' => '#dc3545', 'text' => '#ffffff'],
             'tray dead'             => ['bg' => '#6c757d', 'text' => '#ffffff'],
             'empty after shifting'  => ['bg' => '#eab308', 'text' => '#000000'],
@@ -1723,7 +1724,7 @@ if (isset($_REQUEST['ajax_action'])) {
         }
 
         // 2. Polyhouse Summary & Beds
-        $ospRejList = "'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting', 'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale'";
+        $ospRejList = "'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting', 'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale', 'opensale'";
         $ospPlantSql = "GREATEST(0, COALESCE(CAST(qtypertray AS SIGNED), 126) - COALESCE(failurecount, 0))";
         $ospStSql = "LOWER(TRIM(COALESCE(status, '')))";
         $phRes = $krfconn->query("

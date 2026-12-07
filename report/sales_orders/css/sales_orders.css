@@ -1,0 +1,65 @@
+/* Report > Sales Orders - on top of css/karjee_pages.css */
+.sor-tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.sor-tiles .proc-tile { padding: 7px 10px; gap: 6px; }
+.sor-tiles .proc-tile .lbl { font-size: 12.5px; line-height: 1.2; }
+.sor-tiles .proc-tile .val { font-size: 18px; white-space: nowrap; }
+.sor-tiles .proc-tile .tile-ic { width: 26px; height: 26px; font-size: 12px; }
+.sor-tiles .proc-tile.sor-t-all { --t: #00574b; --t2: #00796b; }
+.sor-tiles .proc-tile.sor-t-qty { --t: #0d3c78; --t2: #1565c0; }
+.sor-tiles .proc-tile.sor-t-amt { --t: #4a2a7a; --t2: #6a3fa0; }
+.sor-tiles .proc-tile.sor-t-open { --t: #9a4a00; --t2: #c76a00; }
+.sor-tiles .proc-tile.sor-t-disp { --t: #1b5e20; --t2: #2e7d32; }
+.sor-tiles .proc-tile.sor-t-can { --t: #8e1b1b; --t2: #b71c1c; }
+.sor-tsub { font-size: 11px; font-weight: 600; opacity: .9; margin-top: 1px; }
+@media (max-width: 1200px) { .sor-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .sor-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Filters on one line on a normal screen */
+#sorPage .pf-field { flex: 0 1 150px; min-width: 115px; }
+#sorPage .pf-field.pf-grow { flex: 1 1 170px; min-width: 150px; }
+#sorPage .pf-field.pf-date { flex: 0 1 138px; min-width: 128px; }
+#sorPage .sor-farmer-field { flex: 0 1 200px; min-width: 160px; }
+#sorPage .sor-period-field { flex: 0 1 125px; min-width: 110px; }
+#sorPage .pf-actions .btn { padding-left: 8px; padding-right: 8px; }
+
+.sor-table td, .sor-table th { white-space: nowrap; }
+/* Narrower cells so all columns fit on the screen */
+.proc-page .sor-table thead th { padding: 8px 7px !important; }
+.proc-page .sor-table td { padding: 5px 7px !important; font-size: 13px !important; }
+.sor-var { display: inline-block; vertical-align: bottom; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.sor-table td.num, .sor-table th.num { text-align: right; }
+.sor-table .sor-sr { width: 48px; color: #374151; }
+.sor-table tbody tr:hover td { background: #f1f8f1; }
+/* First line of each order: a line above it; later lines of the same order: order details in grey */
+.sor-table tbody tr.sor-ofirst td { border-top: 2px solid #cfe5cf; }
+.sor-table tbody tr.sor-more td.sor-od { color: #9ca3af; }
+.sor-table tbody tr.sor-more td.sor-od .sor-name { color: #9ca3af; font-weight: 400; }
+.sor-table tbody tr.sor-cancel td { color: #6b7280; }
+.sor-table tbody tr.sor-cancel td.sor-qty, .sor-table tbody tr.sor-cancel td.sor-amt { text-decoration: line-through; }
+.sor-name { font-weight: 600; color: #111827; display: inline-block; vertical-align: bottom; max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
+.sor-ono { font-weight: 700; color: #0d3c78; }
+.sor-crop { font-weight: 700; color: #1b5e20; }
+.sor-small { color: #6b7280; font-size: 12px; }
+.sor-late { color: #c62828; font-weight: 700; }
+.sor-qty { font-weight: 700; }
+.sor-tag { display: inline-block; font-size: 10.5px; font-weight: 700; border-radius: 999px; padding: 0 7px; margin-left: 5px; }
+.sor-tag.g { color: #6a1b9a; background: #f3e5f5; border: 1px solid #ce93d8; }
+.sor-tag.free { color: #1b5e20; background: #e8f5e9; border: 1px solid #a5d6a7; margin: 0 4px 0 0; text-decoration: none; }
+
+/* Status chips */
+.sor-st { display: inline-block; font-size: 11.5px; font-weight: 700; border-radius: 999px; padding: 1px 9px; border: 1px solid; }
+.sor-st.s-draft     { color: #374151; background: #f3f4f6; border-color: #d1d5db; }
+.sor-st.s-approval  { color: #0d3c78; background: #e3f0fc; border-color: #bbdefb; }
+.sor-st.s-emergency { color: #6a1b9a; background: #f3e5f5; border-color: #ce93d8; }
+.sor-st.s-confirmed { color: #00574b; background: #e0f2f1; border-color: #80cbc4; }
+.sor-st.s-allocated { color: #283593; background: #e8eaf6; border-color: #9fa8da; }
+.sor-st.s-loading   { color: #0d47a1; background: #e3f2fd; border-color: #90caf9; }
+.sor-st.s-part      { color: #9a4a00; background: #fff4e0; border-color: #ffcc80; }
+.sor-st.s-dispatched{ color: #1b5e20; background: #e8f5e9; border-color: #a5d6a7; }
+.sor-st.s-cancelled { color: #b71c1c; background: #fdecea; border-color: #f5b5ae; }
+.sor-sent { font-size: 11px; font-weight: 600; color: #9a4a00; margin-left: 4px; }
+
+.sor-table tfoot td { position: sticky; bottom: 0; background: #1b5e20 !important; color: #fff !important; font-weight: 700; white-space: nowrap; }
+.sor-table tfoot td.num { text-align: right; }
+.sor-note { padding: 8px 14px; font-size: 12.5px; color: #374151; border-top: 1px solid #e3ece4; }
+.sor-range { color: #1f2937; }

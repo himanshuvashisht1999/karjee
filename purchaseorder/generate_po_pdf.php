@@ -4,6 +4,8 @@ error_reporting(0);
 ini_set('display_errors', '0');
 
 require_once dirname(__DIR__) . "/connection.php";
+require_once __DIR__ . "/po_common.php";
+po_require_login_page();
 require_once __DIR__ . "/po_functions.php";
 
 $tcpdfPath = dirname(__DIR__) . "/pdfroutines/tcpdf/tcpdf.php";
@@ -185,27 +187,22 @@ if (!empty($items)) {
             $packText = '—';
         }
 
-        // UOM Badges - Monochrome black border and black text
-        $baseUomText = !empty($item['base_uom']) ? htmlspecialchars($item['base_uom']) : 'PKT';
-        $purUomText = !empty($item['purchase_uom']) ? htmlspecialchars($item['purchase_uom']) : 'N/A';
-        $isPurchaseMode = (!empty($item['uom_mode']) && $item['uom_mode'] === 'PURCHASE');
-        $modeText = $isPurchaseMode ? "PURCHASE ({$purUomText})" : "BASE ({$baseUomText})";
-        
+        // Unit the line is ordered in (base or alternate unit) and its conversion, e.g. "BOX (1 BOX = 10 NOS)"
+        $lineUom = htmlspecialchars($item['line_uom'] ?? ($item['base_uom'] ?? ''));
+        $modeText = $lineUom . (!empty($item['conversion_text']) ? '<br><span style="font-size: 6.5pt; font-weight: normal;">' . htmlspecialchars($item['conversion_text']) . '</span>' : '');
+
         $badgesHtml = '<span style="border: 0.5px solid #000000; color: #000000; font-size: 7pt; font-weight: bold; padding: 1px 4px; background-color: #ffffff;">&nbsp;' . $modeText . '&nbsp;</span>';
-        
+
         if (!empty($item['batch_required'])) {
-            $badgesHtml .= '<br><span style="border: 0.5px solid #000000; color: #000000; font-size: 6.5pt; font-weight: bold; padding: 1px 3px; background-color: #ffffff;">&nbsp;Batch Req&nbsp;</span>';
+            $badgesHtml .= '<br><span style="border: 0.5px solid #000000; color: #000000; font-size: 6.5pt; font-weight: bold; padding: 1px 3px; background-color: #ffffff;">&nbsp;Batch no. needed&nbsp;</span>';
         }
         if (!empty($item['expiry_required'])) {
-            $badgesHtml .= '<br><span style="border: 0.5px solid #000000; color: #000000; font-size: 6.5pt; font-weight: bold; padding: 1px 3px; background-color: #ffffff;">&nbsp;Expiry Req&nbsp;</span>';
-        }
-        if (!empty($item['serial_required'])) {
-            $badgesHtml .= '<br><span style="border: 0.5px solid #000000; color: #000000; font-size: 6.5pt; font-weight: bold; padding: 1px 3px; background-color: #ffffff;">&nbsp;Serial Req&nbsp;</span>';
+            $badgesHtml .= '<br><span style="border: 0.5px solid #000000; color: #000000; font-size: 6.5pt; font-weight: bold; padding: 1px 3px; background-color: #ffffff;">&nbsp;Expiry date needed&nbsp;</span>';
         }
 
         $qty = (float)($item['quantity'] ?? 0);
         $totalQty += $qty;
-        $qtyFormatted = number_format($qty, 2);
+        $qtyFormatted = po_fmt_qty($qty) . ' ' . $lineUom;
 
         $tableHtml .= '
         <tr style="background-color: #ffffff;">

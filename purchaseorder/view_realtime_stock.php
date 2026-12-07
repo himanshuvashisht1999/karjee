@@ -1,5 +1,7 @@
 <?php
 require_once dirname(__DIR__) . "/connection.php";
+require_once __DIR__ . "/po_common.php";
+po_require_login_page();
 require_once __DIR__ . "/po_functions_v2.php";
 
 if (!isset($krfconn) || !($krfconn instanceof mysqli)) {
@@ -300,7 +302,15 @@ if (!isset($krfconn) || !($krfconn instanceof mysqli)) {
                     </div>
                 </div>
                 <div class="row g-3">
-                    <div class="col-md-8 ms-auto"></div>
+                    <div class="col-md-8 ms-auto d-flex align-items-center justify-content-end">
+                        <div class="form-check form-switch mb-0">
+                            <input class="form-check-input" type="checkbox" id="onlyLowStock" onchange="if (stockTable) stockTable.draw();">
+                            <label class="form-check-label fw-semibold small text-danger" for="onlyLowStock">
+                                <i class="fas fa-exclamation-triangle me-1"></i>Only items below reorder level
+                                (<span id="lowStockCount">0</span>)
+                            </label>
+                        </div>
+                    </div>
                     <!-- <div class="col-md-4 ms-auto">
                         <label class="form-label mb-1 fw-bold small text-muted d-block">&nbsp;</label>
                         <div class="input-group input-group-sm">
@@ -502,6 +512,13 @@ if (!isset($krfconn) || !($krfconn instanceof mysqli)) {
     <script>
         let stockTable;
 
+        // "Only items below reorder level": rows the server marked data-low="1"
+        $.fn.dataTable.ext.search.push(function (settings, data, dataIndex) {
+            if (settings.nTable.id !== 'stockTable' || !$('#onlyLowStock').is(':checked')) return true;
+            const node = settings.aoData[dataIndex].nTr;
+            return !!node && node.getAttribute('data-low') === '1';
+        });
+
         $(document).ready(function () {
             loadStockTable();
 
@@ -545,6 +562,7 @@ if (!isset($krfconn) || !($krfconn instanceof mysqli)) {
                     }
 
                     $('#stockTableBody').html(response.rows);
+                    $('#lowStockCount').text(response.low_count || 0);
 
                     // Initialize DataTable
                     stockTable = $('#stockTable').DataTable({

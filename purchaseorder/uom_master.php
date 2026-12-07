@@ -10,12 +10,16 @@ if (file_exists("../connection.php")) {
     include "connection.php";
 }
 
-// Fallback db connection handling
+require_once __DIR__ . "/po_common.php";
+if (isset($_REQUEST['action'])) { po_require_login_json(); } else { po_require_login_page(); }
+
+// Units live in karjeefarm ($krfconn): the item master and orders read them from there.
+// (This page used to pick $conn = krf_accounting first, so its edits never reached the item form.)
 $dbConn = null;
-if (isset($conn) && $conn instanceof mysqli) {
-    $dbConn = $conn;
-} else if (isset($krfconn) && $krfconn instanceof mysqli) {
+if (isset($krfconn) && $krfconn instanceof mysqli) {
     $dbConn = $krfconn;
+} else if (isset($conn) && $conn instanceof mysqli) {
+    $dbConn = $conn;
 } else if (isset($mconn) && $mconn instanceof mysqli) {
     $dbConn = $mconn;
 }
@@ -60,23 +64,23 @@ function seedDefaultUOMs($conn) {
         ['code' => 'BOX', 'name' => 'Box', 'symbol' => 'Box', 'type' => 'QUANTITY', 'dec' => 0],
         ['code' => 'CTN', 'name' => 'Carton', 'symbol' => 'Ctn', 'type' => 'QUANTITY', 'dec' => 0],
         ['code' => 'BDL', 'name' => 'Bundle', 'symbol' => 'Bdl', 'type' => 'QUANTITY', 'dec' => 0],
-        ['code' => 'ROL', 'name' => 'Roll', 'symbol' => 'Roll', 'type' => 'QUANTITY', 'dec' => 0],
-        ['code' => 'TRY', 'name' => 'Tray', 'symbol' => 'Tray', 'type' => 'QUANTITY', 'dec' => 0],
+        ['code' => 'ROLL', 'name' => 'Roll', 'symbol' => 'Roll', 'type' => 'QUANTITY', 'dec' => 0],
+        ['code' => 'TRAY', 'name' => 'Tray', 'symbol' => 'Tray', 'type' => 'QUANTITY', 'dec' => 0],
         ['code' => 'BTL', 'name' => 'Bottle', 'symbol' => 'Btl', 'type' => 'QUANTITY', 'dec' => 0],
         ['code' => 'CAN', 'name' => 'Can', 'symbol' => 'Can', 'type' => 'QUANTITY', 'dec' => 0],
-        ['code' => 'DRM', 'name' => 'Drum', 'symbol' => 'Drum', 'type' => 'QUANTITY', 'dec' => 0],
+        ['code' => 'DRUM', 'name' => 'Drum', 'symbol' => 'Drum', 'type' => 'QUANTITY', 'dec' => 0],
         ['code' => 'PCH', 'name' => 'Pouch', 'symbol' => 'Pouch', 'type' => 'QUANTITY', 'dec' => 0],
         ['code' => 'SET', 'name' => 'Set', 'symbol' => 'Set', 'type' => 'QUANTITY', 'dec' => 0],
-        ['code' => 'PAR', 'name' => 'Pair', 'symbol' => 'Pr', 'type' => 'QUANTITY', 'dec' => 0],
-        ['code' => 'DZN', 'name' => 'Dozen', 'symbol' => 'Dzn', 'type' => 'QUANTITY', 'dec' => 0],
+        ['code' => 'PAIR', 'name' => 'Pair', 'symbol' => 'Pr', 'type' => 'QUANTITY', 'dec' => 0],
+        ['code' => 'DOZEN', 'name' => 'Dozen', 'symbol' => 'Dzn', 'type' => 'QUANTITY', 'dec' => 0],
         ['code' => 'CRT', 'name' => 'Crate', 'symbol' => 'Crate', 'type' => 'QUANTITY', 'dec' => 0],
-        ['code' => 'UNT', 'name' => 'Unit', 'symbol' => 'Unit', 'type' => 'QUANTITY', 'dec' => 0],
+        ['code' => 'UNIT', 'name' => 'Unit', 'symbol' => 'Unit', 'type' => 'QUANTITY', 'dec' => 0],
 
         // WEIGHT
         ['code' => 'KG', 'name' => 'Kilogram', 'symbol' => 'Kg', 'type' => 'WEIGHT', 'dec' => 2],
         ['code' => 'GM', 'name' => 'Gram', 'symbol' => 'Gm', 'type' => 'WEIGHT', 'dec' => 2],
         ['code' => 'MG', 'name' => 'Milligram', 'symbol' => 'mg', 'type' => 'WEIGHT', 'dec' => 2],
-        ['code' => 'TON', 'name' => 'Metric Ton', 'symbol' => 'Ton', 'type' => 'WEIGHT', 'dec' => 3],
+        ['code' => 'MT', 'name' => 'Metric Ton', 'symbol' => 'Ton', 'type' => 'WEIGHT', 'dec' => 3],
         ['code' => 'QTL', 'name' => 'Quintal', 'symbol' => 'Qtl', 'type' => 'WEIGHT', 'dec' => 2],
 
         // VOLUME
@@ -90,14 +94,14 @@ function seedDefaultUOMs($conn) {
         ['code' => 'CM', 'name' => 'Centimeter', 'symbol' => 'cm', 'type' => 'LENGTH', 'dec' => 2],
         ['code' => 'MM', 'name' => 'Millimeter', 'symbol' => 'mm', 'type' => 'LENGTH', 'dec' => 2],
         ['code' => 'FT', 'name' => 'Feet', 'symbol' => 'ft', 'type' => 'LENGTH', 'dec' => 2],
-        ['code' => 'INC', 'name' => 'Inch', 'symbol' => 'in', 'type' => 'LENGTH', 'dec' => 2],
+        ['code' => 'INCH', 'name' => 'Inch', 'symbol' => 'in', 'type' => 'LENGTH', 'dec' => 2],
         ['code' => 'YRD', 'name' => 'Yard', 'symbol' => 'yd', 'type' => 'LENGTH', 'dec' => 2],
 
         // AREA
-        ['code' => 'SQF', 'name' => 'Square Feet', 'symbol' => 'Sq Ft', 'type' => 'AREA', 'dec' => 2],
+        ['code' => 'SQFT', 'name' => 'Square Feet', 'symbol' => 'Sq Ft', 'type' => 'AREA', 'dec' => 2],
         ['code' => 'SQM', 'name' => 'Square Meter', 'symbol' => 'Sq M', 'type' => 'AREA', 'dec' => 2],
-        ['code' => 'ACR', 'name' => 'Acre', 'symbol' => 'Acre', 'type' => 'AREA', 'dec' => 2],
-        ['code' => 'HEC', 'name' => 'Hectare', 'symbol' => 'Ha', 'type' => 'AREA', 'dec' => 2],
+        ['code' => 'ACRE', 'name' => 'Acre', 'symbol' => 'Acre', 'type' => 'AREA', 'dec' => 2],
+        ['code' => 'HA', 'name' => 'Hectare', 'symbol' => 'Ha', 'type' => 'AREA', 'dec' => 2],
 
         // TIME
         ['code' => 'HRS', 'name' => 'Hours', 'symbol' => 'hrs', 'type' => 'TIME', 'dec' => 2],
@@ -110,13 +114,29 @@ function seedDefaultUOMs($conn) {
         ['code' => 'LOT', 'name' => 'Lot', 'symbol' => 'Lot', 'type' => 'OTHER', 'dec' => 0],
     ];
 
-    $stmt = $conn->prepare("INSERT IGNORE INTO inventory_uom_master (uom_code, uom_name, uom_symbol, uom_type, decimal_places, status) VALUES (?, ?, ?, ?, ?, 1)");
+    $stmt = $conn->prepare("INSERT IGNORE INTO inventory_uom_master (uom_code, uom_name, uom_symbol, uom_type, decimal_places, status, for_items) VALUES (?, ?, ?, ?, ?, 1, ?)");
     if ($stmt) {
         foreach ($default_uoms as $u) {
-            $stmt->bind_param("ssssi", $u['code'], $u['name'], $u['symbol'], $u['type'], $u['dec']);
+            // time, land area and service units are not stock units
+            $forItems = $u['type'] === 'TIME' || in_array($u['code'], ['ACRE', 'HA', 'JOB', 'SRV'], true) ? 0 : 1;
+            $stmt->bind_param("ssssii", $u['code'], $u['name'], $u['symbol'], $u['type'], $u['dec'], $forItems);
             $stmt->execute();
         }
         $stmt->close();
+    }
+    // GST unit code for units that have none yet (same list as sql/03)
+    $uqcMap = ['NOS' => 'NOS', 'PCS' => 'PCS', 'PKT' => 'PAC', 'BAG' => 'BAG', 'BOX' => 'BOX', 'CTN' => 'CTN', 'BDL' => 'BDL',
+               'ROLL' => 'ROL', 'BTL' => 'BTL', 'CAN' => 'CAN', 'DRUM' => 'DRM', 'SET' => 'SET', 'PAIR' => 'PRS', 'DOZEN' => 'DOZ',
+               'UNIT' => 'UNT', 'KG' => 'KGS', 'GM' => 'GMS', 'MT' => 'MTS', 'QTL' => 'QTL', 'LTR' => 'LTR', 'ML' => 'MLT',
+               'GAL' => 'UGS', 'CC' => 'CCM', 'MTR' => 'MTR', 'CM' => 'CMS', 'YRD' => 'YDS', 'SQFT' => 'SQF', 'SQM' => 'SQM'];
+    $up = $conn->prepare("UPDATE inventory_uom_master SET uqc = ? WHERE uom_code = ? AND (uqc IS NULL OR uqc = '')");
+    if ($up) {
+        foreach ($uqcMap as $code => $uqc) {
+            $up->bind_param("ss", $uqc, $code);
+            $up->execute();
+        }
+        $up->close();
+        $conn->query("UPDATE inventory_uom_master SET uqc = 'OTH' WHERE uqc IS NULL OR uqc = ''");
     }
 }
 
@@ -127,6 +147,34 @@ if ($chkResult) {
     if (isset($row['cnt']) && (int)$row['cnt'] === 0) {
         seedDefaultUOMs($dbConn);
     }
+}
+
+// GST unit codes (UQC) used on GST returns / e-way bills, as in Tally
+function uom_uqc_list(): array
+{
+    return [
+        'BAG' => 'Bags', 'BAL' => 'Bale', 'BDL' => 'Bundles', 'BKL' => 'Buckles', 'BOU' => 'Billion of units',
+        'BOX' => 'Box', 'BTL' => 'Bottles', 'BUN' => 'Bunches', 'CAN' => 'Cans', 'CBM' => 'Cubic meters',
+        'CCM' => 'Cubic centimeters', 'CMS' => 'Centimeters', 'CTN' => 'Cartons', 'DOZ' => 'Dozens', 'DRM' => 'Drums',
+        'GGK' => 'Great gross', 'GMS' => 'Grams', 'GRS' => 'Gross', 'GYD' => 'Gross yards', 'KGS' => 'Kilograms',
+        'KLR' => 'Kilolitre', 'KME' => 'Kilometre', 'LTR' => 'Litre', 'MLT' => 'Millilitre', 'MTR' => 'Meters',
+        'MTS' => 'Metric ton', 'NOS' => 'Numbers', 'OTH' => 'Others', 'PAC' => 'Packs', 'PCS' => 'Pieces',
+        'PRS' => 'Pairs', 'QTL' => 'Quintal', 'ROL' => 'Rolls', 'SET' => 'Sets', 'SQF' => 'Square feet',
+        'SQM' => 'Square meters', 'SQY' => 'Square yards', 'TBS' => 'Tablets', 'TGM' => 'Ten gross', 'THD' => 'Thousands',
+        'TON' => 'Tonnes', 'TUB' => 'Tubes', 'UGS' => 'US gallons', 'UNT' => 'Units', 'YDS' => 'Yards',
+    ];
+}
+
+// how many items use this unit as base or alternate unit
+function uom_items_using(mysqli $conn, string $code): int
+{
+    $st = $conn->prepare("SELECT COUNT(*) AS n FROM inventory_purchase_item_master WHERE base_uom = ? OR purchase_uom = ?");
+    if (!$st) return 0;
+    $st->bind_param("ss", $code, $code);
+    $st->execute();
+    $n = (int)($st->get_result()->fetch_assoc()['n'] ?? 0);
+    $st->close();
+    return $n;
 }
 
 // 4. AJAX API Endpoints
@@ -221,6 +269,11 @@ if (isset($_REQUEST['action'])) {
         $uom_type = trim($_POST['uom_type'] ?? 'QUANTITY');
         $decimal_places = isset($_POST['decimal_places']) ? (int)$_POST['decimal_places'] : 2;
         $status = isset($_POST['status']) ? (int)$_POST['status'] : 1;
+        $uqc = strtoupper(trim($_POST['uqc'] ?? ''));
+        if (!isset(uom_uqc_list()[$uqc])) {
+            $uqc = 'OTH';
+        }
+        $for_items = !empty($_POST['for_items']) ? 1 : 0;
         $loginid = isset($_SESSION['loginid']) ? (int)$_SESSION['loginid'] : NULL;
 
         if (empty($uom_code) || empty($uom_name) || empty($uom_symbol)) {
@@ -241,10 +294,24 @@ if (isset($_REQUEST['action'])) {
         $dupStmt->close();
 
         if ($uom_id > 0) {
+            // a unit that items already use keeps its code and stays usable for items
+            $old = $dbConn->query("SELECT uom_code FROM inventory_uom_master WHERE uom_id = " . (int)$uom_id)->fetch_assoc();
+            $used = $old ? uom_items_using($dbConn, $old['uom_code']) : 0;
+            if ($used > 0 && $old['uom_code'] !== $uom_code) {
+                echo json_encode(['status' => 'error', 'message' => "{$old['uom_code']} is the unit of $used item(s), so its code cannot be changed."]);
+                exit;
+            }
+            if ($used > 0 && ($for_items === 0 || $status === 0)) {
+                echo json_encode(['status' => 'error', 'message' => "{$old['uom_code']} is the unit of $used item(s). Change those items first, then switch it off."]);
+                exit;
+            }
+        }
+
+        if ($uom_id > 0) {
             // Update
-            $uSql = "UPDATE inventory_uom_master SET uom_code=?, uom_name=?, uom_symbol=?, uom_type=?, decimal_places=?, status=?, updated_by=?, updated_at=NOW() WHERE uom_id=?";
+            $uSql = "UPDATE inventory_uom_master SET uom_code=?, uom_name=?, uom_symbol=?, uom_type=?, decimal_places=?, status=?, uqc=?, for_items=?, updated_by=?, updated_at=NOW() WHERE uom_id=?";
             $uStmt = $dbConn->prepare($uSql);
-            $uStmt->bind_param("ssssiiii", $uom_code, $uom_name, $uom_symbol, $uom_type, $decimal_places, $status, $loginid, $uom_id);
+            $uStmt->bind_param("ssssiisiii", $uom_code, $uom_name, $uom_symbol, $uom_type, $decimal_places, $status, $uqc, $for_items, $loginid, $uom_id);
             if ($uStmt->execute()) {
                 echo json_encode(['status' => 'success', 'message' => "UOM '{$uom_code}' updated successfully."]);
             } else {
@@ -253,9 +320,9 @@ if (isset($_REQUEST['action'])) {
             $uStmt->close();
         } else {
             // Insert
-            $iSql = "INSERT INTO inventory_uom_master (uom_code, uom_name, uom_symbol, uom_type, decimal_places, status, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NOW())";
+            $iSql = "INSERT INTO inventory_uom_master (uom_code, uom_name, uom_symbol, uom_type, decimal_places, status, uqc, for_items, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())";
             $iStmt = $dbConn->prepare($iSql);
-            $iStmt->bind_param("ssssiii", $uom_code, $uom_name, $uom_symbol, $uom_type, $decimal_places, $status, $loginid);
+            $iStmt->bind_param("ssssiisii", $uom_code, $uom_name, $uom_symbol, $uom_type, $decimal_places, $status, $uqc, $for_items, $loginid);
             if ($iStmt->execute()) {
                 echo json_encode(['status' => 'success', 'message' => "UOM '{$uom_code}' added successfully."]);
             } else {
@@ -270,6 +337,14 @@ if (isset($_REQUEST['action'])) {
     if ($action === 'toggle_status') {
         $uom_id = isset($_POST['uom_id']) ? (int)$_POST['uom_id'] : 0;
         $status = isset($_POST['status']) ? (int)$_POST['status'] : 0;
+        if ($status === 0) {
+            $old = $dbConn->query("SELECT uom_code FROM inventory_uom_master WHERE uom_id = $uom_id")->fetch_assoc();
+            $used = $old ? uom_items_using($dbConn, $old['uom_code']) : 0;
+            if ($used > 0) {
+                echo json_encode(['status' => 'error', 'message' => "{$old['uom_code']} is the unit of $used item(s). Change those items first."]);
+                exit;
+            }
+        }
         $loginid = isset($_SESSION['loginid']) ? (int)$_SESSION['loginid'] : NULL;
 
         $stmt = $dbConn->prepare("UPDATE inventory_uom_master SET status = ?, updated_by = ?, updated_at = NOW() WHERE uom_id = ?");
@@ -287,6 +362,12 @@ if (isset($_REQUEST['action'])) {
     // DELETE UOM
     if ($action === 'delete_uom') {
         $uom_id = isset($_POST['uom_id']) ? (int)$_POST['uom_id'] : 0;
+        $old = $dbConn->query("SELECT uom_code FROM inventory_uom_master WHERE uom_id = $uom_id")->fetch_assoc();
+        $used = $old ? uom_items_using($dbConn, $old['uom_code']) : 0;
+        if ($used > 0) {
+            echo json_encode(['status' => 'error', 'message' => "{$old['uom_code']} is the unit of $used item(s), so it cannot be deleted."]);
+            exit;
+        }
         $stmt = $dbConn->prepare("DELETE FROM inventory_uom_master WHERE uom_id = ?");
         $stmt->bind_param("i", $uom_id);
         if ($stmt->execute()) {
@@ -659,14 +740,16 @@ if (isset($_REQUEST['action'])) {
                             <th>UOM Name</th>
                             <th style="width: 120px;">Symbol</th>
                             <th style="width: 160px;">UOM Type</th>
-                            <th style="width: 130px;" class="text-center">Decimals</th>
-                            <th style="width: 120px;" class="text-center">Status</th>
+                            <th style="width: 100px;" class="text-center">Decimals</th>
+                            <th style="width: 90px;" class="text-center">GST UQC</th>
+                            <th style="width: 110px;" class="text-center">Stock items</th>
+                            <th style="width: 100px;" class="text-center">Status</th>
                             <th style="width: 130px;" class="text-center">Actions</th>
                         </tr>
                     </thead>
                     <tbody id="uomTableBody">
                         <tr>
-                            <td colspan="8" class="text-center py-5 text-muted">
+                            <td colspan="10" class="text-center py-5 text-muted">
                                 <div class="spinner-border text-primary spinner-border-sm me-2" role="status"></div>
                                 Loading Unit of Measurement records...
                             </td>
@@ -730,12 +813,30 @@ if (isset($_REQUEST['action'])) {
                                 <div class="form-text" style="font-size: 0.75rem;">0 for count, 2 or 3 for weight</div>
                             </div>
 
-                            <div class="col-12">
+                            <div class="col-md-6">
+                                <label for="uqc" class="form-label fw-600 small text-uppercase">GST unit code (UQC)</label>
+                                <select class="form-select" id="uqc" name="uqc">
+                                    <?php foreach (uom_uqc_list() as $uqcCode => $uqcName): ?>
+                                        <option value="<?php echo $uqcCode; ?>"<?php echo $uqcCode === 'OTH' ? ' selected' : ''; ?>><?php echo $uqcCode . ' - ' . $uqcName; ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <div class="form-text" style="font-size: 0.75rem;">The code GST returns use (e.g. PKT = PAC, KG = KGS)</div>
+                            </div>
+
+                            <div class="col-md-6">
                                 <label for="status" class="form-label fw-600 small text-uppercase">Status</label>
                                 <select class="form-select" id="status" name="status">
                                     <option value="1" selected>Active</option>
                                     <option value="0">Inactive</option>
                                 </select>
+                            </div>
+
+                            <div class="col-12">
+                                <div class="form-check form-switch">
+                                    <input class="form-check-input" type="checkbox" id="for_items" name="for_items" value="1" checked>
+                                    <label class="form-check-label fw-600 small" for="for_items">Use for stock items</label>
+                                </div>
+                                <div class="form-text" style="font-size: 0.75rem;">Switch off for units that are not stock (hours, days, acres, trips): they will not be offered in the item form.</div>
                             </div>
                         </div>
 
@@ -802,11 +903,11 @@ if (isset($_REQUEST['action'])) {
                             renderTable(res.data);
                             updateKPIs(res.stats);
                         } else {
-                            $("#uomTableBody").html(`<tr><td colspan="8" class="text-center text-danger py-4">Failed to load data.</td></tr>`);
+                            $("#uomTableBody").html(`<tr><td colspan="10" class="text-center text-danger py-4">Failed to load data.</td></tr>`);
                         }
                     },
                     error: function () {
-                        $("#uomTableBody").html(`<tr><td colspan="8" class="text-center text-danger py-4">Server error while loading UOM data.</td></tr>`);
+                        $("#uomTableBody").html(`<tr><td colspan="10" class="text-center text-danger py-4">Server error while loading UOM data.</td></tr>`);
                     }
                 });
             }
@@ -815,7 +916,7 @@ if (isset($_REQUEST['action'])) {
             function renderTable(data) {
                 let html = '';
                 if (data.length === 0) {
-                    html = `<tr><td colspan="8" class="text-center py-5 text-muted">
+                    html = `<tr><td colspan="10" class="text-center py-5 text-muted">
                         <i class="bi bi-inbox fs-2 d-block mb-2 opacity-50"></i>
                         No matching Unit of Measurement (UOM) records found.
                     </td></tr>`;
@@ -839,6 +940,8 @@ if (isset($_REQUEST['action'])) {
                                     </span>
                                 </td>
                                 <td class="text-center fw-bold">${item.decimal_places}</td>
+                                <td class="text-center font-monospace">${escapeHtml(item.uqc || "")}</td>
+                                <td class="text-center">${item.for_items == 0 ? '<span class="badge bg-light text-muted border">No</span>' : '<span class="badge bg-success-subtle text-success border">Yes</span>'}</td>
                                 <td class="text-center">
                                     <div class="form-check form-switch d-flex justify-content-center">
                                         <input class="form-check-input status-toggle-switch" type="checkbox" data-id="${item.uom_id}" ${isChecked} title="Toggle Active Status">
@@ -873,6 +976,8 @@ if (isset($_REQUEST['action'])) {
             $("#btnAddNewUOM").on("click", function () {
                 $("#uomForm")[0].reset();
                 $("#uom_id").val(0);
+                $("#uqc").val("OTH");
+                $("#for_items").prop("checked", true);
                 $("#modalTitle").html('<i class="bi bi-plus-circle-fill me-2"></i>Add New UOM Record');
                 $("#uom_code").prop("readonly", false);
                 const modal = getUomModal();
@@ -896,6 +1001,8 @@ if (isset($_REQUEST['action'])) {
                             $("#uom_symbol").val(d.uom_symbol);
                             $("#uom_type").val(d.uom_type);
                             $("#decimal_places").val(d.decimal_places);
+                            $("#uqc").val(d.uqc || "OTH");
+                            $("#for_items").prop("checked", d.for_items != 0);
                             $("#status").val(d.status);
 
                             $("#modalTitle").html('<i class="bi bi-pencil-square me-2"></i>Edit UOM Record (#' + d.uom_id + ')');

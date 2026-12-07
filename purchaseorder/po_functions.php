@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/po_common.php';
+require_once __DIR__ . '/item_functions.php';
 
 function getPurchaseOrders($conn, $filters = [])
 {
@@ -31,19 +33,18 @@ function getPurchaseOrders($conn, $filters = [])
         }
     }
 
+    // Amount: the order total; when the order has no rates (0) the received bills are shown instead.
     $sql = "SELECT po.*,
                    COALESCE(
                        NULLIF(po.total_amount, 0),
-                       (SELECT SUM(CASE 
-                           WHEN total_price > 0 THEN total_price 
-                           WHEN (quantity * unit_price) > 0 THEN (quantity * unit_price)
-                           ELSE quantity * COALESCE(sm.Price, ipm.purchase_price, 0)
-                        END)
-                        FROM inventory_purchase_order_items poi
-                        LEFT JOIN seed_master sm ON poi.seed_id = sm.SeedID
-                        LEFT JOIN inventory_purchase_item_master ipm ON (poi.seed_id = ipm.item_id OR poi.seed_id = ipm.seed_id)
-                        WHERE poi.po_id = po.po_id
-                       ),
+                       NULLIF((SELECT SUM(CASE
+                                   WHEN poi.total_price > 0 THEN poi.total_price
+                                   ELSE poi.quantity * COALESCE(NULLIF(poi.unit_price, 0), ipm.purchase_price, 0)
+                               END)
+                               FROM inventory_purchase_order_items poi
+                               LEFT JOIN inventory_purchase_item_master ipm ON ipm.item_id = poi.item_id
+                               WHERE poi.po_id = po.po_id), 0),
+                       r.total_receipt_amount,
                        0
                    ) AS calculated_total_amount,
                    r.receipt_id,
@@ -54,9 +55,9 @@ function getPurchaseOrders($conn, $filters = [])
                    r.receipt_created_at,
                    r.total_receipt_amount,
                    r.receipt_count
-            FROM inventory_purchase_orders po 
+            FROM inventory_purchase_orders po
             LEFT JOIN (
-                SELECT 
+                SELECT
                     po_id,
                     MAX(receipt_id) as receipt_id,
                     GROUP_CONCAT(DISTINCT invoice_no ORDER BY receipt_id DESC SEPARATOR ', ') as invoice_no,
@@ -79,7 +80,7 @@ function getPurchaseOrders($conn, $filters = [])
         $term = $conn->real_escape_string($filters['search']);
         $matchingVendorIds = [];
         foreach ($supplierMap as $vId => $vName) {
-            if (stripos($vName, $term) !== false) {
+            if (stripos($vName, $filters['search']) !== false) {
                 $matchingVendorIds[] = "'" . $conn->real_escape_string($vId) . "'";
             }
         }
@@ -103,10 +104,9 @@ function getPurchaseOrders($conn, $filters = [])
 
 function getPurchaseOrderById($conn, $id)
 {
-    if (empty($id) || !$conn || !($conn instanceof mysqli))
+    $id = (int)$id;
+    if ($id <= 0 || !$conn || !($conn instanceof mysqli))
         return null;
-
-    $po = [];
 
     // Fetch Main PO
     $stmt = $conn->prepare("SELECT po.* FROM inventory_purchase_orders po WHERE po.po_id = ?");
@@ -129,7 +129,6 @@ function getPurchaseOrderById($conn, $id)
             $vRes = $accountingDb->query("SELECT paytoname, mobileno FROM supplier_authorizedperson WHERE paytoid = '$vId' LIMIT 1");
             if ($vRes && $vRow = $vRes->fetch_assoc()) {
                 $po['VendorName'] = $vRow['paytoname'];
-                $po['Address'] = '';
                 $po['Phone'] = $vRow['mobileno'];
             }
         }
@@ -144,42 +143,56 @@ function getPurchaseOrderById($conn, $id)
             }
         }
 
-        // Fetch Items
-        $stmtItems = $conn->prepare("SELECT poi.*, 
-                                    COALESCE(i_item.item_id, i_seed.item_id, poi.seed_id) AS item_id,
-                                    COALESCE(i_item.item_id, i_seed.item_id, s.SeedID, poi.seed_id) AS matched_item_id,
-                                    COALESCE(i_item.seed_id, i_seed.seed_id, s.SeedID, 0) AS master_seed_id,
-                                    COALESCE(i_item.item_name, i_seed.item_name, s.SeedName, 'Item') AS item_name,
-                                    COALESCE(i_item.sku, i_seed.sku, s.sku, '') AS sku,
-                                    COALESCE(i_item.unit, i_seed.unit, 'PKT') AS base_uom,
-                                    COALESCE(u.unit, i_item.unit, i_seed.unit, 'BAG') AS purchase_uom,
-                                    COALESCE(u.unit, i_item.unit, i_seed.unit, '') AS unit,
-                                    COALESCE(u.unit_size, i_item.unit_size, i_seed.unit_size, '') AS unit_size,
-                                    COALESCE(i_item.cgst, i_seed.cgst, 0) AS m_cgst,
-                                    COALESCE(i_item.sgst, i_seed.sgst, 0) AS m_sgst,
-                                    COALESCE(i_item.igst, i_seed.igst, 0) AS m_igst,
-                                    COALESCE(i_item.tax_percent, i_seed.tax_percent, 0) AS m_tax_percent,
-                                    COALESCE(i_item.batch_required, i_seed.batch_required, 0) AS batch_required,
-                                    COALESCE(i_item.expiry_required, i_seed.expiry_required, 0) AS expiry_required,
-                                    COALESCE(i_item.serial_required, i_seed.serial_required, 0) AS serial_required
-                                    FROM inventory_purchase_order_items poi 
-                                    LEFT JOIN inventory_purchase_item_master i_item ON (poi.seed_id = i_item.item_id)
-                                    LEFT JOIN inventory_purchase_item_master i_seed ON (poi.seed_id = i_seed.seed_id AND poi.seed_id > 0 AND i_item.item_id IS NULL)
-                                    LEFT JOIN seed_master s ON (poi.seed_id = s.SeedID AND i_item.item_id IS NULL AND i_seed.item_id IS NULL)
+        // GST split on screens: vendor in another state -> IGST, else CGST + SGST
+        $po['vendor_state'] = po_vendor_state_code((string)($po['vendor_id'] ?? ''));
+        $po['company_state'] = po_company_state_code();
+
+        // Order lines: item_id is the item master row, seed_id the seed (only for seed items).
+        // A demand line whose seed has no item yet still shows the seed name.
+        $stmtItems = $conn->prepare("SELECT poi.*,
+                                    poi.item_id AS item_id,
+                                    COALESCE(poi.seed_id, 0) AS master_seed_id,
+                                    COALESCE(im.item_name, s.SeedName, 'Item') AS item_name,
+                                    COALESCE(im.sku, s.sku, '') AS sku,
+                                    COALESCE(NULLIF(im.base_uom, ''), im.unit, 'PKT') AS base_uom,
+                                    COALESCE(NULLIF(im.purchase_uom, ''), NULLIF(im.base_uom, ''), im.unit, 'PKT') AS purchase_uom,
+                                    COALESCE(u.unit, '') AS unit,
+                                    COALESCE(NULLIF(u.unit_size, ''), im.unit_size, '') AS unit_size,
+                                    COALESCE(im.cgst, 0) AS m_cgst,
+                                    COALESCE(im.sgst, 0) AS m_sgst,
+                                    COALESCE(im.igst, 0) AS m_igst,
+                                    COALESCE(im.tax_percent, 0) AS m_tax_percent,
+                                    COALESCE(im.batch_required, 0) AS batch_required,
+                                    COALESCE(im.expiry_required, 0) AS expiry_required,
+                                    COALESCE(im.serial_required, 0) AS serial_required
+                                    FROM inventory_purchase_order_items poi
+                                    LEFT JOIN inventory_purchase_item_master im ON im.item_id = poi.item_id
+                                    LEFT JOIN seed_master s ON s.SeedID = poi.seed_id AND poi.item_id IS NULL
                                     LEFT JOIN inventory_purchase_item_units u ON poi.unit_id = u.item_unit_id
-                                    WHERE poi.po_id = ?");
+                                    WHERE poi.po_id = ?
+                                    ORDER BY poi.po_item_id");
+        $po['items'] = [];
         if ($stmtItems) {
             $stmtItems->bind_param("i", $id);
             $stmtItems->execute();
             $resItems = $stmtItems->get_result();
-
-            $po['items'] = [];
             if ($resItems) {
                 while ($row = $resItems->fetch_assoc()) {
-                    $row['purchase_uom'] = $row['unit'] ?? $row['base_uom'];
+                    // old lines with a pack row (unit_id) keep that pack's unit; new lines use the item's alternate unit
+                    if ($row['unit'] !== '') {
+                        $row['purchase_uom'] = $row['unit'];
+                    }
                     if (empty($row['uom_mode'])) {
                         $row['uom_mode'] = !empty($row['unit_id']) ? 'PURCHASE' : 'BASE';
                     }
+                    $row['conversion_factor'] = (float)($row['conversion_factor'] ?? 1) > 0 ? (float)$row['conversion_factor'] : 1.0;
+                    // the unit this line is ordered / received in, and "1 BOX = 10 NOS" when it is not the base unit
+                    $row['line_uom'] = ($row['uom_mode'] === 'PURCHASE') ? $row['purchase_uom'] : $row['base_uom'];
+                    $row['line_decimals'] = po_unit_decimals($conn, $row['line_uom']);
+                    $row['base_decimals'] = po_unit_decimals($conn, $row['base_uom']);
+                    $row['conversion_text'] = ($row['line_uom'] !== $row['base_uom'] && abs($row['conversion_factor'] - 1) > 0.0000001)
+                        ? '1 ' . $row['line_uom'] . ' = ' . po_fmt_qty($row['conversion_factor']) . ' ' . $row['base_uom']
+                        : '';
                     // Fallback for GST if not already set in PO item record
                     if (empty($row['gst_percent']) || (float)$row['gst_percent'] == 0) {
                         $mCgst = (float)($row['m_cgst'] ?? 0);
@@ -205,22 +218,10 @@ function getPurchaseOrderById($conn, $id)
                     $po['items'][] = $row;
                 }
             }
-        } else {
-            $po['items'] = [];
         }
 
         // Fetch Purchase Receipts / Invoice Records
-        $locationMap = [];
-        global $hrmconn;
-        if (isset($hrmconn) && $hrmconn) {
-            $lRes = $hrmconn->query("SELECT sno, LocationName FROM hrm_AttendanceLocationMaster");
-            if ($lRes) {
-                while ($lRow = $lRes->fetch_assoc()) {
-                    $locationMap[$lRow['sno']] = $lRow['LocationName'];
-                }
-            }
-        }
-
+        $locationMap = po_location_map();
         $recRes = $conn->query("SELECT r.* FROM inventory_purchase_receipts r WHERE r.po_id = $id ORDER BY r.receipt_id DESC");
         $po['receipts'] = [];
         if ($recRes) {
@@ -234,146 +235,113 @@ function getPurchaseOrderById($conn, $id)
     return $po;
 }
 
+/**
+ * Save a manual order. Each line: { item_id, uom_mode (BASE / PURCHASE = the item's alternate unit),
+ * qty (in that unit), price (per that unit), gst_percent }.
+ * The conversion comes from the item master, never from the browser; amounts are worked out here;
+ * the GST rate is split into CGST + SGST or IGST from the vendor's state (GSTIN).
+ * (Old screens sent the item id as "seed_id"; that is still accepted.)
+ */
 function savePurchaseOrder($conn, $data)
 {
-    $vendorId = $data['vendor_id'];
-    $poDate = $data['po_date'];
-    $expDate = $data['expected_date'];
-    $items = $data['items']; // Array of {seed_id, qty, price, unit_id, gst_percent, ...}
-    $totalAmount = 0;
-    $taxableAmount = 0;
-    $gstAmount = 0;
+    $vendorId = (string)($data['vendor_id'] ?? '');
+    $poDate = !empty($data['po_date']) ? $data['po_date'] : date('Y-m-d');
+    $expDate = !empty($data['expected_date']) ? $data['expected_date'] : null;
+    $items = is_array($data['items'] ?? null) ? $data['items'] : [];
 
-    // Calculate totals
+    if ($vendorId === '') {
+        return ["status" => "error", "message" => "Please select a vendor."];
+    }
+    $vendorState = po_vendor_state_code($vendorId);
+    $lines = [];
     foreach ($items as $item) {
+        $itemId = (int)($item['item_id'] ?? ($item['seed_id'] ?? 0));
         $qty = (float)($item['qty'] ?? 0);
-        $price = (float)($item['price'] ?? 0);
-        $taxable = isset($item['taxable_amount']) ? (float)$item['taxable_amount'] : ($qty * $price);
-        $gstPercent = isset($item['gst_percent']) ? (float)$item['gst_percent'] : 0;
-        $gstAmt = isset($item['gst_amount']) ? (float)$item['gst_amount'] : ($taxable * ($gstPercent / 100));
-        $lineTotal = isset($item['total_price']) ? (float)$item['total_price'] : ($taxable + $gstAmt);
-
-        $taxableAmount += $taxable;
-        $gstAmount += $gstAmt;
-        $totalAmount += $lineTotal;
+        if ($itemId <= 0 || $qty <= 0) {
+            continue;
+        }
+        $res = $conn->query("SELECT item_id, item_name, base_uom, purchase_uom, conversion_factor
+                             FROM inventory_purchase_item_master WHERE item_id = $itemId");
+        $im = $res ? $res->fetch_assoc() : null;
+        if (!$im) {
+            return ["status" => "error", "message" => "Item #$itemId was not found. Please reload the page."];
+        }
+        $u = po_item_units($im);
+        $mode = (($item['uom_mode'] ?? '') === 'PURCHASE') ? 'PURCHASE' : 'BASE';
+        if ($mode === 'PURCHASE' && $u['alt'] === '') {
+            return ["status" => "error", "message" => "{$im['item_name']}: no alternate unit is set up (1 {$im['purchase_uom']} = ? {$u['base']}). Order it in {$u['base']} or fill the conversion in the item master."];
+        }
+        $conv = ($mode === 'PURCHASE') ? $u['factor'] : 1.0;
+        $lineUnit = ($mode === 'PURCHASE') ? $u['alt'] : $u['base'];
+        $err = po_qty_decimals_error($conn, $qty, $lineUnit, "Quantity of {$im['item_name']}");
+        if ($err !== '') {
+            return ["status" => "error", "message" => $err];
+        }
+        $price = round((float)($item['price'] ?? 0), 2);
+        $gstPercent = round((float)($item['gst_percent'] ?? 0), 3);
+        if ($price < 0 || $gstPercent < 0 || $gstPercent > 100) {
+            return ["status" => "error", "message" => "{$im['item_name']}: rate or GST % is not valid."];
+        }
+        [$cgst, $sgst, $igst] = po_gst_split($gstPercent, $vendorState);
+        $taxable = round($qty * $price, 2);
+        $gstAmt = round($taxable * $gstPercent / 100, 2);
+        $lines[] = [
+            'item_id' => $itemId,
+            'unit_id' => null,               // old pack rows are not used for new lines
+            'uom_mode' => $mode,
+            'conv' => $conv,
+            'qty' => $qty,
+            'price' => $price,
+            'taxable' => $taxable,
+            'gst' => $gstPercent,
+            'cgst' => $cgst,
+            'sgst' => $sgst,
+            'igst' => $igst,
+            'gst_amt' => $gstAmt,
+            'total' => round($taxable + $gstAmt, 2),
+        ];
+    }
+    if (empty($lines)) {
+        return ["status" => "error", "message" => "Please add at least one item with a quantity."];
     }
 
-    // Generate PO Number (e.g., PO-YYYYMMDD-XXXX)
-    $year = date('Y', strtotime($poDate));
-    $res = $conn->query("SELECT MAX(po_id) as max_id FROM inventory_purchase_orders");
-    $next_id = ($res && $row = $res->fetch_assoc()) ? ((int)($row['max_id'] ?? 0) + 1) : 1;
-    $poNumber = "PO-" . $year . "-" . str_pad($next_id, 4, '0', STR_PAD_LEFT);
+    $taxableAmount = array_sum(array_column($lines, 'taxable'));
+    $gstAmount = array_sum(array_column($lines, 'gst_amt'));
+    $totalAmount = array_sum(array_column($lines, 'total'));
+    $user = po_user();
 
-    $conn->begin_transaction();
+    // The order number is unique; if two people save at the same moment, try the next number.
+    for ($attempt = 1; $attempt <= 3; $attempt++) {
+        $poNumber = po_next_number($conn, $poDate);
+        $res = po_transaction($conn, function (mysqli $c) use ($poNumber, $vendorId, $poDate, $expDate, $taxableAmount, $gstAmount, $totalAmount, $user, $lines) {
+            $stmt = $c->prepare("INSERT INTO inventory_purchase_orders
+                (po_number, vendor_id, po_date, expected_date, taxable_amount, gst_amount, total_amount, status, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'Draft', ?)");
+            $stmt->bind_param("ssssddds", $poNumber, $vendorId, $poDate, $expDate, $taxableAmount, $gstAmount, $totalAmount, $user);
+            $stmt->execute();
+            $poId = (int)$stmt->insert_id;
+            $stmt->close();
 
-    try {
-        // Insert Header
-        $stmt = $conn->prepare("INSERT INTO inventory_purchase_orders (po_number, vendor_id, po_date, expected_date, taxable_amount, gst_amount, total_amount, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'Draft')");
-        $stmt->bind_param("ssssddd", $poNumber, $vendorId, $poDate, $expDate, $taxableAmount, $gstAmount, $totalAmount);
-
-        if (!$stmt->execute()) {
-            throw new Exception("PO Header Insert Failed: " . $stmt->error);
-        }
-        $poId = $stmt->insert_id;
-        $stmt->close();
-
-        // Insert Items
-        $stmtItem = $conn->prepare("INSERT INTO inventory_purchase_order_items 
-            (po_id, seed_id, unit_id, uom_mode, conversion_factor, quantity, unit_price, taxable_amount, gst_percent, cgst_percent, sgst_percent, igst_percent, gst_amount, total_price, received_qty) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)");
-
-        foreach ($items as $item) {
-            $seedId = intval($item['seed_id']);
-            $unitId = !empty($item['unit_id']) ? intval($item['unit_id']) : null;
-            $uomMode = !empty($item['uom_mode']) ? $item['uom_mode'] : 'BASE';
-            $convFactor = !empty($item['conversion_factor']) ? (float)$item['conversion_factor'] : 1.0;
-            $qty = (float)$item['qty'];
-            $price = (float)$item['price'];
-            $taxable = isset($item['taxable_amount']) ? (float)$item['taxable_amount'] : ($qty * $price);
-            $gstPercent = isset($item['gst_percent']) ? (float)$item['gst_percent'] : 0;
-            $cgstPercent = isset($item['cgst_percent']) ? (float)$item['cgst_percent'] : 0;
-            $sgstPercent = isset($item['sgst_percent']) ? (float)$item['sgst_percent'] : 0;
-            $igstPercent = isset($item['igst_percent']) ? (float)$item['igst_percent'] : 0;
-            $gstAmt = isset($item['gst_amount']) ? (float)$item['gst_amount'] : ($taxable * ($gstPercent / 100));
-            $lineTotal = isset($item['total_price']) ? (float)$item['total_price'] : ($taxable + $gstAmt);
-
-            $stmtItem->bind_param(
-                "iiisdddddddddd", 
-                $poId, $seedId, $unitId, $uomMode, $convFactor, $qty, $price, 
-                $taxable, $gstPercent, $cgstPercent, $sgstPercent, $igstPercent, $gstAmt, $lineTotal
-            );
-            if (!$stmtItem->execute()) {
-                throw new Exception("PO Item Insert Failed: " . $stmtItem->error);
+            $stmtItem = $c->prepare("INSERT INTO inventory_purchase_order_items
+                (po_id, item_id, seed_id, unit_id, uom_mode, conversion_factor, quantity, base_quantity, unit_price,
+                 taxable_amount, gst_percent, cgst_percent, sgst_percent, igst_percent, gst_amount, total_price, received_qty)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)");
+            foreach ($lines as $l) {
+                $seedId = po_seed_of_item($c, $l['item_id']);
+                $baseQty = $l['qty'] * $l['conv'];
+                $stmtItem->bind_param(
+                    "iiiisddddddddddd",
+                    $poId, $l['item_id'], $seedId, $l['unit_id'], $l['uom_mode'], $l['conv'], $l['qty'], $baseQty, $l['price'],
+                    $l['taxable'], $l['gst'], $l['cgst'], $l['sgst'], $l['igst'], $l['gst_amt'], $l['total']
+                );
+                $stmtItem->execute();
             }
+            $stmtItem->close();
+            return ["status" => "success", "message" => "Purchase Order ($poNumber) created successfully", "po_id" => $poId];
+        });
+        if ($res['status'] === 'success' || stripos($res['message'] ?? '', 'Duplicate entry') === false) {
+            return $res;
         }
-        $stmtItem->close();
-
-        $conn->commit();
-        return ["status" => "success", "message" => "Purchase Order ($poNumber) created successfully", "po_id" => $poId];
-
-    } catch (Exception $e) {
-        $conn->rollback();
-        return ["status" => "error", "message" => $e->getMessage()];
     }
+    return $res;
 }
-
-function receivePurchaseOrder($conn, $poId, $receivedItems)
-{
-    // receivedItems: { item_id: qty_received, ... }
-
-    $conn->begin_transaction();
-
-    try {
-        foreach ($receivedItems as $itemId => $qty) {
-            if ($qty > 0) {
-                // Update PO Item
-                $stmt = $conn->prepare("UPDATE inventory_purchase_order_items SET received_qty = received_qty + ? WHERE po_item_id = ?");
-                $stmt->bind_param("di", $qty, $itemId);
-                $stmt->execute();
-
-                // Get Seed ID
-                $check = $conn->query("SELECT seed_id FROM inventory_purchase_order_items WHERE po_item_id = $itemId");
-                $seedId = $check->fetch_assoc()['seed_id'];
-
-                // Check Inventory
-                $invCheck = $conn->query("SELECT stock_id FROM inventory_stock WHERE seed_id = $seedId");
-                if ($invCheck->num_rows > 0) {
-                    $conn->query("UPDATE inventory_stock SET current_quantity = current_quantity + $qty WHERE seed_id = $seedId");
-                } else {
-                    $conn->query("INSERT INTO inventory_stock (seed_id, current_quantity) VALUES ($seedId, $qty)");
-                }
-
-                // Log Transaction
-                $stmtLog = $conn->prepare("INSERT INTO inventory_transactions (seed_id, qty_change, trans_type, reference_type, reference_id) VALUES (?, ?, 'IN', 'PO', ?)");
-                $stmtLog->bind_param("idsi", $seedId, $qty, $poId);
-                $stmtLog->execute();
-            }
-        }
-
-        // Update PO Status to Received or Partial
-        $conn->query("UPDATE inventory_purchase_orders SET status = 'Received' WHERE po_id = $poId");
-
-        $conn->commit();
-        return ["status" => "success", "message" => "Items received and inventory updated."];
-
-    } catch (Exception $e) {
-        $conn->rollback();
-        return ["status" => "error", "message" => $e->getMessage()];
-    }
-}
-
-function getInventory($conn)
-{
-    $sql = "SELECT i.*, s.SeedName, s.sku, s.BrandName 
-            FROM inventory_stock i 
-            JOIN seed_master s ON i.seed_id = s.SeedID 
-            ORDER BY s.SeedName";
-    $res = $conn->query($sql);
-    $data = [];
-    while ($row = $res->fetch_assoc()) {
-        $data[] = $row;
-    }
-    return $data;
-}
-
-?>

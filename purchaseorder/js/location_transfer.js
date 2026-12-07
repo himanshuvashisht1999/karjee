@@ -45,7 +45,8 @@ function loadLocationData() {
                 const pending = parseInt(res.stats.pending_transfers) || 0;
                 const dispatched = parseInt(res.stats.dispatched_transfers) || 0;
                 $('#statPendingTransfers').text(pending + dispatched);
-                $('#statTransfersSub').text(`${pending} Pending / ${dispatched} In Transit`);
+                const transitQty = res.stats.in_transit_qty || '0.00';
+                $('#statTransfersSub').text(`${pending} Pending / ${dispatched} On the way (${transitQty} qty not received yet)`);
             }
         } else {
             $('#stockTableBody').html('<tr><td colspan="5" class="text-center py-4 text-danger"><i class="fas fa-exclamation-triangle me-2"></i> Failed to load stock inventory.</td></tr>');

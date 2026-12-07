@@ -4,9 +4,12 @@ error_reporting(0);
 ini_set('display_errors', '0');
 
 require_once dirname(__DIR__) . "/connection.php";
+require_once __DIR__ . "/po_common.php";
 require_once __DIR__ . "/po_functions.php";
+require_once __DIR__ . "/item_functions.php";
 
 header('Content-Type: application/json');
+po_require_login_json();
 
 // Normalize DB connections across all hosting environments
 if (!isset($krfconn) || !($krfconn instanceof mysqli)) {
@@ -28,13 +31,15 @@ if ($action == 'list_pos') {
     // Compute Overall PO Stats across the entire system
     $totalCount = 0;
     $draftCount = 0;
+    $partialCount = 0;
     $receivedCount = 0;
     $cancelledCount = 0;
     $totalVal = 0;
 
-    $statQ = $krfconn->query("SELECT 
+    $statQ = $krfconn->query("SELECT
         COUNT(*) as total_orders,
         SUM(CASE WHEN LOWER(status) = 'draft' OR status IS NULL OR status = '' THEN 1 ELSE 0 END) as draft_orders,
+        SUM(CASE WHEN LOWER(status) = 'partial' THEN 1 ELSE 0 END) as partial_orders,
         SUM(CASE WHEN LOWER(status) = 'received' THEN 1 ELSE 0 END) as received_orders,
         SUM(CASE WHEN LOWER(status) = 'cancelled' THEN 1 ELSE 0 END) as cancelled_orders,
         SUM(CASE WHEN LOWER(status) != 'cancelled' THEN COALESCE(NULLIF(total_amount, 0), (SELECT SUM(total_price) FROM inventory_purchase_order_items WHERE po_id = inventory_purchase_orders.po_id), 0) ELSE 0 END) as total_val
@@ -42,6 +47,7 @@ if ($action == 'list_pos') {
     if ($statQ && $sRow = $statQ->fetch_assoc()) {
         $totalCount = intval($sRow['total_orders'] ?? 0);
         $draftCount = intval($sRow['draft_orders'] ?? 0);
+        $partialCount = intval($sRow['partial_orders'] ?? 0);
         $receivedCount = intval($sRow['received_orders'] ?? 0);
         $cancelledCount = intval($sRow['cancelled_orders'] ?? 0);
         $totalVal = floatval($sRow['total_val'] ?? 0);
@@ -81,12 +87,16 @@ if ($action == 'list_pos') {
             $stLower = strtolower($po['status'] ?? 'draft');
             $isReceived = ($stLower === 'received');
             $isCancelled = ($stLower === 'cancelled');
-            $isDraft = ($stLower === 'draft');
+            $isPartial = ($stLower === 'partial');
+            $isDraft = !$isReceived && !$isCancelled && !$isPartial;
 
             if ($isReceived) {
-                $statusBadge = "<span class='badge bg-success-subtle text-success border border-success-subtle px-3 py-1 rounded-pill fw-bold'><i class='fas fa-check-circle me-1'></i>Received</span>";
+                $doneBy = !empty($po['completed_by']) ? " title='Marked complete by " . htmlspecialchars($po['completed_by'], ENT_QUOTES) . "'" : "";
+                $statusBadge = "<span class='badge bg-success-subtle text-success border border-success-subtle px-3 py-1 rounded-pill fw-bold'{$doneBy}><i class='fas fa-check-circle me-1'></i>Received (complete)</span>";
             } else if ($isCancelled) {
                 $statusBadge = "<span class='badge bg-danger-subtle text-danger border border-danger-subtle px-3 py-1 rounded-pill fw-bold'><i class='fas fa-ban me-1'></i>Cancelled</span>";
+            } else if ($isPartial) {
+                $statusBadge = "<span class='badge bg-info-subtle text-info-emphasis border border-info-subtle px-3 py-1 rounded-pill fw-bold'><i class='fas fa-truck-loading me-1'></i>Part received</span>";
             } else {
                 $statusBadge = "<span class='badge bg-warning-subtle text-warning-emphasis border border-warning-subtle px-3 py-1 rounded-pill fw-bold'><i class='fas fa-clock me-1'></i>Draft</span>";
             }
@@ -101,9 +111,13 @@ if ($action == 'list_pos') {
                 ? "<button class='btn btn-sm btn-outline-danger rounded-2 fw-semibold' onclick='deletePO({$po['po_id']}, \"{$po['po_number']}\")' title='Remove / Cancel Purchase Order'><i class='fas fa-trash-alt me-1'></i>Remove</button>" 
                 : "";
 
-            $receiveBtn = (!$isCancelled)
+            // Goods can be received until the order is marked complete (Received) or cancelled
+            $receiveBtn = ($isDraft || $isPartial)
                 ? "<button class='btn btn-sm btn-outline-success me-1 rounded-2 fw-semibold' onclick='receivePO({$po['po_id']})' title='Receive Goods'><i class='fas fa-box-open me-1'></i>Receive</button>"
                 : "";
+            if ($isPartial) {
+                $receiveBtn .= "<button class='btn btn-sm btn-outline-secondary me-1 rounded-2 fw-semibold' onclick='completePO({$po['po_id']}, \"{$po['po_number']}\")' title='No more goods will come for this order'><i class='fas fa-flag-checkered me-1'></i>Mark complete</button>";
+            }
 
             // Show PDF button only for Draft orders
             $pdfBtn = ($isDraft) 
@@ -201,6 +215,7 @@ if ($action == 'list_pos') {
         'stats' => [
             'total' => $totalCount,
             'draft' => $draftCount,
+            'partial' => $partialCount,
             'received' => $receivedCount,
             'cancelled' => $cancelledCount,
             'total_val' => '₹' . number_format($totalVal, 2)
@@ -311,7 +326,11 @@ if ($action == 'delete_po_item') {
         $poId = intval($item['po_id']);
     }
 
-    // If item was already received (received_qty > 0), do not allow deletion
+    // Lines can only be removed from an order that has not received anything yet
+    if (strtolower((string)($item['po_status'] ?? '')) !== 'draft') {
+        echo json_encode(['status' => 'error', 'message' => 'Lines can only be removed from a Draft order (nothing received yet).']);
+        exit;
+    }
     if ((float)($item['received_qty'] ?? 0) > 0) {
         echo json_encode(['status' => 'error', 'message' => 'Cannot remove item because it has already been received in inventory.']);
         exit;
@@ -380,18 +399,22 @@ if ($action == 'list_vendors') {
     // UPDATED: Fetch from supplier_authorizedperson (Vendor/Supplier List)
     // Table: supplier_authorizedperson (sno as ID, paytoname as Name)
 
-    $res = $conn->query("SELECT paytoid, paytoname FROM supplier_authorizedperson ORDER BY paytoname");
+    $res = $conn->query("SELECT paytoid, paytoname, gstno FROM supplier_authorizedperson ORDER BY paytoname");
 
+    // data-state = first two digits of the vendor's GSTIN: another state than ours -> IGST, else CGST + SGST
     $options = "<option value=''>Select Vendor</option>";
     if ($res) {
         while ($row = $res->fetch_assoc()) {
-            $options .= "<option value='{$row['paytoid']}'>{$row['paytoname']}</option>";
+            $vid = htmlspecialchars((string)$row['paytoid'], ENT_QUOTES);
+            $vnm = htmlspecialchars((string)$row['paytoname'], ENT_QUOTES);
+            $st = po_gstin_state($row['gstno'] ?? '');
+            $options .= "<option value='{$vid}' data-state='{$st}'>{$vnm}</option>";
         }
     } else {
         $options .= "<option disabled>No Vendors Found</option>";
     }
 
-    echo json_encode(['options' => $options]);
+    echo json_encode(['options' => $options, 'company_state' => po_company_state_code()]);
     exit;
 }
 
@@ -417,32 +440,20 @@ if ($action == 'list_items') {
 }
 
 if ($action == 'list_uoms') {
-    $res = $krfconn->query("SELECT uom_code, uom_name, uom_symbol FROM inventory_uom_master WHERE status = 1 ORDER BY uom_name ASC");
+    // active units; for_items = 1 gives only the units that can be an item's unit
+    $onlyItems = !empty($_POST['for_items']);
+    $units = [];
     $options = "<option value=''>Select UOM</option>";
-    if ($res && $res->num_rows > 0) {
-        while ($row = $res->fetch_assoc()) {
-            $options .= "<option value='{$row['uom_code']}'>{$row['uom_name']} ({$row['uom_code']})</option>";
+    foreach (po_units($krfconn) as $u) {
+        if ($u['status'] !== 1 || ($onlyItems && $u['for_items'] !== 1)) {
+            continue;
         }
-    } else {
-        $defaultUoms = [
-            'BAG' => 'Bag (BAG)',
-            'BOX' => 'Box (BOX)',
-            'BTL' => 'Bottle (BTL)',
-            'BDL' => 'Bundle (BDL)',
-            'CAN' => 'Can (CAN)',
-            'GM'  => 'Gram (GM)',
-            'KG'  => 'Kilogram (KG)',
-            'LTR' => 'Litre (LTR)',
-            'NOS' => 'Number (NOS)',
-            'PCS' => 'Piece (PCS)',
-            'PKT' => 'Packet (PKT)',
-            'SET' => 'Set (SET)'
-        ];
-        foreach ($defaultUoms as $code => $label) {
-            $options .= "<option value='{$code}'>{$label}</option>";
-        }
+        $units[] = ['code' => $u['code'], 'name' => $u['name'], 'type' => $u['type'], 'decimals' => $u['decimals'], 'uqc' => $u['uqc']];
+        $code = htmlspecialchars($u['code'], ENT_QUOTES);
+        $nm = htmlspecialchars($u['name'], ENT_QUOTES);
+        $options .= "<option value='$code'>$nm ($code)</option>";
     }
-    echo json_encode(['options' => $options]);
+    echo json_encode(['options' => $options, 'units' => $units]);
     exit;
 }
 
@@ -470,30 +481,25 @@ if ($action == 'get_po') {
         $grandTotal = 0;
 
         foreach ($po['items'] as $item) {
-            $unitDesc = !empty($item['unit']) ? " <small class='text-muted'>({$item['unit']} - {$item['unit_size']})</small>" : "";
-            
-            // UOM Master Badges
-            $baseUomText = !empty($item['base_uom']) ? $item['base_uom'] : 'N/A';
-            $purUomText = !empty($item['purchase_uom']) ? $item['purchase_uom'] : 'N/A';
-            $isPurchaseMode = (!empty($item['uom_mode']) && $item['uom_mode'] === 'PURCHASE');
-            $modeText = $isPurchaseMode ? "PURCHASE UOM ({$purUomText})" : "BASE UOM ({$baseUomText})";
-            $uomBadgeClass = $isPurchaseMode ? "bg-success-subtle text-success border-success-subtle" : "bg-primary-subtle text-primary border-primary-subtle";
-            $uomModeBadge = "<span class='badge {$uomBadgeClass} border me-1'><i class='fas fa-ruler-combined me-1'></i>{$modeText}</span>";
+            $h = function ($s) { return htmlspecialchars((string)$s, ENT_QUOTES); };
+            $unitDesc = !empty($item['unit_size']) ? " <small class='text-muted'>Pack: " . $h($item['unit_size']) . "</small>" : "";
 
-            // Inventory Control & Tracking Badges
+            // the unit the line is ordered in, and its conversion to the stock (base) unit
+            $lineUom = $h($item['line_uom']);
+            $baseUomText = $h($item['base_uom']);
+            $convText = $item['conversion_text'] !== '' ? " &middot; " . $h($item['conversion_text']) : '';
+            $uomModeBadge = "<span class='badge bg-light text-dark border me-1'><i class='fas fa-ruler-combined me-1 text-primary'></i>{$lineUom}{$convText}</span>";
+
             $trackingBadges = "";
             if (!empty($item['batch_required'])) {
-                $trackingBadges .= "<span class='badge bg-info-subtle text-info border me-1' title='Batch tracking required'><i class='fas fa-barcode me-1'></i>Batch Required</span>";
+                $trackingBadges .= "<span class='badge bg-info-subtle text-info border me-1'><i class='fas fa-barcode me-1'></i>Batch no.</span>";
             }
             if (!empty($item['expiry_required'])) {
-                $trackingBadges .= "<span class='badge bg-danger-subtle text-danger border me-1' title='Expiry tracking required'><i class='fas fa-calendar-times me-1'></i>Expiry Required</span>";
-            }
-            if (!empty($item['serial_required'])) {
-                $trackingBadges .= "<span class='badge bg-secondary-subtle text-dark border me-1' title='Serial tracking required'><i class='fas fa-hashtag me-1'></i>Serial Required</span>";
+                $trackingBadges .= "<span class='badge bg-danger-subtle text-danger border me-1'><i class='fas fa-calendar-times me-1'></i>Expiry date</span>";
             }
 
-            $qtyDetail = (!empty($item['base_quantity']) && (float)$item['base_quantity'] > 0 && $isPurchaseMode) 
-                ? " <small class='text-muted d-block font-monospace'><i class='fas fa-calculator me-1 text-info'></i>Converted Base: <strong>{$item['base_quantity']} {$baseUomText}</strong></small>" 
+            $qtyDetail = ($item['conversion_text'] !== '')
+                ? " <small class='text-muted d-block'>= " . po_fmt_qty((float)$item['quantity'] * $item['conversion_factor']) . " {$baseUomText}</small>"
                 : "";
 
             $taxable = (float)($item['taxable_amount'] ?? ((float)$item['quantity'] * (float)$item['unit_price']));
@@ -505,13 +511,17 @@ if ($action == 'get_po') {
             $totalGst += $gstAmt;
             $grandTotal += $lineTot;
 
+            $igstP = (float)($item['igst_percent'] ?? 0);
+            $splitText = $gstP > 0
+                ? ($igstP > 0 ? "IGST " . po_fmt_qty($igstP) . "%" : "CGST " . po_fmt_qty($gstP / 2) . "% + SGST " . po_fmt_qty($gstP / 2) . "%")
+                : '';
             $gstBadge = ($gstP > 0)
-                ? "<span class='badge bg-warning-subtle text-dark border'>{$gstP}% (₹" . number_format($gstAmt, 2) . ")</span>"
+                ? "<span class='badge bg-warning-subtle text-dark border'>" . po_fmt_qty($gstP) . "% (₹" . number_format($gstAmt, 2) . ")</span><small class='text-muted d-block'>{$splitText}</small>"
                 : "<span class='badge bg-light text-muted border'>0%</span>";
 
             $itemsHtml .= "<tr>
                 <td>
-                    <div class='fw-bold text-dark'>{$item['item_name']} <span class='text-muted small'>({$item['sku']})</span></div>
+                    <div class='fw-bold text-dark'>" . $h($item['item_name']) . " <span class='text-muted small'>(" . $h($item['sku']) . ")</span></div>
                     {$unitDesc}
                     <div class='mt-1 d-flex flex-wrap gap-1 align-items-center'>
                         {$uomModeBadge}
@@ -519,14 +529,14 @@ if ($action == 'get_po') {
                     </div>
                 </td>
                 <td>
-                    <span class='fw-bold fs-6 text-dark'>{$item['quantity']}</span>
+                    <span class='fw-bold fs-6 text-dark'>" . po_fmt_qty($item['quantity']) . " {$lineUom}</span>
                     {$qtyDetail}
                 </td>
                 <td class='fw-semibold'>₹" . number_format($item['unit_price'], 2) . "</td>
                 <td>₹" . number_format($taxable, 2) . "</td>
                 <td>{$gstBadge}</td>
                 <td class='fw-bold text-primary'>₹" . number_format($lineTot, 2) . "</td>
-                <td><span class='badge bg-light text-dark border px-2 py-1'>{$item['received_qty']}</span></td>
+                <td><span class='badge bg-light text-dark border px-2 py-1'>" . po_fmt_qty($item['received_qty']) . " {$lineUom}</span></td>
             </tr>";
         }
         $po['items_html'] = $itemsHtml;
@@ -615,17 +625,17 @@ if ($action == 'get_receipt_details') {
 
         // Fetch receipt items
         $itemsRes = $krfconn->query("SELECT ri.*, 
-                                     COALESCE(m_item.item_name, m_seed.item_name, s.SeedName, 'Item') as item_name, 
-                                     COALESCE(m_item.sku, m_seed.sku, s.sku, '') as sku, 
-                                     COALESCE(m_item.unit, m_item.base_uom, m_seed.unit, 'Unit') as base_uom,
-                                     COALESCE(m_item.cgst, m_seed.cgst, 0) as m_cgst,
-                                     COALESCE(m_item.sgst, m_seed.sgst, 0) as m_sgst,
-                                     COALESCE(m_item.igst, m_seed.igst, 0) as m_igst,
-                                     COALESCE(m_item.tax_percent, m_seed.tax_percent, 0) as m_tax_percent
-                                     FROM inventory_purchase_receipt_items ri 
-                                     LEFT JOIN inventory_purchase_item_master m_item ON (m_item.item_id = COALESCE(NULLIF(ri.item_id, 0), ri.seed_id))
-                                     LEFT JOIN inventory_purchase_item_master m_seed ON (m_seed.seed_id = COALESCE(NULLIF(ri.seed_id, 0), ri.item_id) AND COALESCE(NULLIF(ri.seed_id, 0), ri.item_id) > 0 AND m_item.item_id IS NULL)
-                                     LEFT JOIN seed_master s ON (COALESCE(NULLIF(ri.seed_id, 0), ri.item_id) = s.SeedID AND m_item.item_id IS NULL AND m_seed.item_id IS NULL)
+                                     COALESCE(m_item.item_name, CONCAT('Item #', ri.item_id)) as item_name,
+                                     COALESCE(m_item.sku, '') as sku,
+                                     COALESCE(NULLIF(m_item.base_uom, ''), m_item.unit, 'Unit') as base_uom,
+                                     COALESCE(NULLIF(u.unit, ''), NULLIF(m_item.purchase_uom, ''), m_item.base_uom, 'Unit') as alt_uom,
+                                     COALESCE(m_item.cgst, 0) as m_cgst,
+                                     COALESCE(m_item.sgst, 0) as m_sgst,
+                                     COALESCE(m_item.igst, 0) as m_igst,
+                                     COALESCE(m_item.tax_percent, 0) as m_tax_percent
+                                     FROM inventory_purchase_receipt_items ri
+                                     LEFT JOIN inventory_purchase_item_master m_item ON m_item.item_id = ri.item_id
+                                     LEFT JOIN inventory_purchase_item_units u ON u.item_unit_id = ri.unit_id
                                      WHERE ri.receipt_id = $receiptId");
         $itemsHtml = "";
         $recTaxable = 0;
@@ -634,7 +644,19 @@ if ($action == 'get_receipt_details') {
 
         if ($itemsRes && $itemsRes->num_rows > 0) {
             while ($row = $itemsRes->fetch_assoc()) {
-                $uomText = !empty($row['base_uom']) ? $row['base_uom'] : 'Unit';
+                // bill line unit (alternate unit when received in it) and what went into stock
+                $isAlt = (($row['uom_mode'] ?? '') === 'PURCHASE');
+                $uomText = htmlspecialchars($isAlt ? $row['alt_uom'] : $row['base_uom'], ENT_QUOTES);
+                $stockNote = '';
+                if ($isAlt && (float)$row['conversion_factor'] != 1.0 && $row['base_quantity'] !== null) {
+                    $stockNote .= "<small class='text-muted d-block'>= " . po_fmt_qty($row['base_quantity']) . " " . htmlspecialchars($row['base_uom'], ENT_QUOTES) . " in stock</small>";
+                }
+                if (!empty($row['batch_no'])) {
+                    $stockNote .= "<small class='text-muted d-block'>Batch: " . htmlspecialchars($row['batch_no'], ENT_QUOTES) . "</small>";
+                }
+                if (!empty($row['expiry_date'])) {
+                    $stockNote .= "<small class='text-muted d-block'>Expiry: " . htmlspecialchars($row['expiry_date'], ENT_QUOTES) . "</small>";
+                }
                 $taxable = (float)($row['taxable_amount'] ?? ((float)$row['quantity'] * (float)$row['unit_price']));
                 $gstP = (float)($row['gst_percent'] ?? 0);
                 if ($gstP == 0) {
@@ -651,15 +673,19 @@ if ($action == 'get_receipt_details') {
                 $recGst += $gstAmt;
                 $recTotal += $lineTot;
 
+                $igstP = (float)($row['igst_percent'] ?? 0);
+                $splitText = $gstP > 0
+                    ? ($igstP > 0 ? "IGST " . po_fmt_qty($igstP) . "%" : "CGST " . po_fmt_qty($gstP / 2) . "% + SGST " . po_fmt_qty($gstP / 2) . "%")
+                    : '';
                 $gstBadge = ($gstP > 0)
-                    ? "<span class='badge bg-warning-subtle text-dark border'>{$gstP}% (₹" . number_format($gstAmt, 2) . ")</span>"
+                    ? "<span class='badge bg-warning-subtle text-dark border'>" . po_fmt_qty($gstP) . "% (₹" . number_format($gstAmt, 2) . ")</span><small class='text-muted d-block'>{$splitText}</small>"
                     : "<span class='badge bg-light text-muted border'>0%</span>";
 
                 $skuHtml = !empty($row['sku']) ? " <small class='text-muted'>(" . htmlspecialchars($row['sku']) . ")</small>" : "";
 
                 $itemsHtml .= "<tr>
                     <td><span class='fw-bold text-dark'>" . htmlspecialchars($row['item_name']) . "</span>{$skuHtml}</td>
-                    <td>{$row['quantity']} <small class='text-muted'>{$uomText}</small></td>
+                    <td>" . po_fmt_qty($row['quantity']) . " <small class='text-muted'>{$uomText}</small>{$stockNote}</td>
                     <td>₹" . number_format($row['unit_price'], 2) . "</td>
                     <td>₹" . number_format($taxable, 2) . "</td>
                     <td>{$gstBadge}</td>
@@ -680,22 +706,37 @@ if ($action == 'get_receipt_details') {
 
 if ($action == 'receive_po') {
     $data = [
-        'po_id' => $_POST['po_id'],
-        'location_id' => $_POST['location_id'],
-        'invoice_no' => $_POST['invoice_no'],
-        'invoice_date' => $_POST['invoice_date'],
-        'received_date' => $_POST['received_date'],
-        'items' => json_decode($_POST['items'], true)
+        'po_id' => $_POST['po_id'] ?? 0,
+        'location_id' => $_POST['location_id'] ?? 0,
+        'invoice_no' => $_POST['invoice_no'] ?? '',
+        'invoice_date' => $_POST['invoice_date'] ?? '',
+        'received_date' => $_POST['received_date'] ?? '',
+        'mark_complete' => !empty($_POST['mark_complete']) && $_POST['mark_complete'] !== '0',
+        'items' => json_decode($_POST['items'] ?? '[]', true)
     ];
 
     include_once "po_functions_v2.php";
-    if (function_exists('finalizePurchaseReceipt')) {
-        $res = finalizePurchaseReceipt($krfconn, $data);
-    } else {
-        $res = ["status" => "error", "message" => "Finalization logic not found"];
-    }
+    echo json_encode(finalizePurchaseReceipt($krfconn, $data));
+    exit;
+}
 
-    echo json_encode($res);
+// "Mark complete": no more goods will come for a part-received order
+if ($action == 'complete_po') {
+    include_once "po_functions_v2.php";
+    echo json_encode(completePurchaseOrder($krfconn, (int)($_POST['po_id'] ?? 0)));
+    exit;
+}
+
+// Stock used / issued at a location (stock OUT)
+if ($action == 'record_stock_use') {
+    include_once "po_functions_v2.php";
+    echo json_encode(recordStockUse(
+        $krfconn,
+        (int)($_POST['item_id'] ?? 0),
+        (int)($_POST['location_id'] ?? 0),
+        (float)($_POST['qty'] ?? 0),
+        $_POST['note'] ?? ''
+    ));
     exit;
 }
 
@@ -706,6 +747,22 @@ if ($action == 'list_inventory') {
     $dateTo = $_POST['date_to'] ?? null;
     $isRealtime = !empty($_POST['is_realtime']);
     $rows = "";
+    // reorder level (item master "Reorder level"): total stock of the item across all locations below it
+    $lowCount = 0;
+    $lowSeen = [];
+    $lowBadge = function (array $row) use (&$lowCount, &$lowSeen) {
+        $min = (float)($row['reorder_level'] ?? 0);
+        $total = (float)($row['item_total_stock'] ?? 0);
+        if ($min <= 0 || $total >= $min) {
+            return ['', 0];
+        }
+        if (!isset($lowSeen[$row['item_id']])) {
+            $lowSeen[$row['item_id']] = true;
+            $lowCount++;
+        }
+        $u = htmlspecialchars((string)($row['base_uom'] ?? ''), ENT_QUOTES);
+        return ["<span class='badge bg-danger-subtle text-danger border border-danger-subtle mt-1'><i class='fas fa-exclamation-triangle me-1'></i>Below reorder level: " . po_fmt_qty($total) . " of " . po_fmt_qty($min) . " $u</span>", 1];
+    };
 
     // If v2
     include_once "po_functions_v2.php";
@@ -723,13 +780,14 @@ if ($action == 'list_inventory') {
             $locCount = (int)($row['location_count'] ?? 1);
             $seedNameEsc = htmlspecialchars($row['SeedName'], ENT_QUOTES);
             $skuEsc = htmlspecialchars($row['sku'], ENT_QUOTES);
-            $seedId = (int)$row['seed_id'];
+            $seedId = (int)$row['item_id']; // item master id (the screens call it seed_id)
 
+            [$low, $isLow] = $lowBadge($row);
             $locBadge = "<span class='badge-all-locs'><i class='fas fa-layer-group me-1.5 text-primary'></i> All Locations ({$locCount})</span>";
 
-            $rows .= "<tr>
+            $rows .= "<tr data-low='{$isLow}'>
                 <td style='width: 140px;'><span class='stock-sku'>{$row['sku']}</span></td>
-                <td><div class='stock-item-name'>{$row['SeedName']}</div></td>
+                <td><div class='stock-item-name'>{$row['SeedName']}</div>{$low}</td>
                 <td>{$locBadge}</td>
                 <td class='text-end'><span class='stock-num'>" . number_format($totalPurchase, 2) . "</span></td>
                 <td class='text-end'><span class='stock-num text-muted'>" . number_format($totalUsed, 2) . "</span></td>
@@ -742,6 +800,30 @@ if ($action == 'list_inventory') {
                 </td>
             </tr>";
         }
+        // items with a reorder level that have no stock at any location are low too
+        $noStockSql = "SELECT im.item_id, im.item_name, im.sku, im.base_uom, im.min_stock FROM inventory_purchase_item_master im
+                       WHERE im.status = 'Active' AND im.min_stock > 0
+                         AND NOT EXISTS (SELECT 1 FROM inventory_stock_location s WHERE s.item_id = im.item_id AND s.quantity > 0)"
+                     . (($itemId !== null && $itemId !== '' && $itemId !== 'all') ? " AND im.item_id = " . (int)$itemId : '') . " ORDER BY im.item_name";
+        $nsRes = $krfconn->query($noStockSql);
+        while ($nsRes && ($ns = $nsRes->fetch_assoc())) {
+            if (isset($lowSeen[$ns['item_id']])) {
+                continue;
+            }
+            [$low] = $lowBadge(['item_id' => $ns['item_id'], 'reorder_level' => $ns['min_stock'], 'item_total_stock' => 0, 'base_uom' => $ns['base_uom']]);
+            $nm = htmlspecialchars($ns['item_name'], ENT_QUOTES);
+            $sk = htmlspecialchars((string)$ns['sku'], ENT_QUOTES);
+            $rows .= "<tr data-low='1'>
+                <td style='width: 140px;'><span class='stock-sku'>{$sk}</span></td>
+                <td><div class='stock-item-name'>{$nm}</div>{$low}</td>
+                <td><span class='text-muted small'>No stock at any location</span></td>
+                <td class='text-end'><span class='stock-num'>0.00</span></td>
+                <td class='text-end'><span class='stock-num text-muted'>0.00</span></td>
+                <td class='text-end'><span class='stock-num stock-num-primary'>0.00</span></td>
+                <td class='text-end'><span class='stock-num stock-num-success'>0.00</span></td>
+                <td class='text-center'>-</td>
+            </tr>";
+        }
     } else if (function_exists('getInventoryWithLocation')) {
         // Filter by specific location
         $data = getInventoryWithLocation($krfconn, $locId, $itemId, $dateFrom, $dateTo);
@@ -750,17 +832,18 @@ if ($action == 'list_inventory') {
             $lastUpdated = !empty($row['last_updated']) ? date('Y-m-d H:i', strtotime($row['last_updated'])) : '-';
             $seedNameEsc = htmlspecialchars($row['SeedName'], ENT_QUOTES);
             $skuEsc = htmlspecialchars($row['sku'], ENT_QUOTES);
-            $seedId = (int)$row['seed_id'];
+            $seedId = (int)$row['item_id']; // item master id (the screens call it seed_id)
             $locationId = (int)$row['location_id'];
 
             if ($isRealtime) {
                 $totalPurchase = (float)($row['total_purchase'] ?? 0);
                 $totalUsed = (float)($row['total_used'] ?? 0);
+                [$low, $isLow] = $lowBadge($row);
                 $balanceQty = (float)($row['balance_quantity'] ?? ($totalPurchase - $totalUsed));
 
-                $rows .= "<tr>
+                $rows .= "<tr data-low='{$isLow}'>
                     <td style='width: 140px;'><span class='stock-sku'>{$row['sku']}</span></td>
-                    <td><div class='stock-item-name'>{$row['SeedName']}</div></td>
+                    <td><div class='stock-item-name'>{$row['SeedName']}</div>{$low}</td>
                     <td><span class='badge-single-loc'><i class='fas fa-map-marker-alt me-1.5 text-success'></i> {$row['location_name']}</span></td>
                     <td class='text-end'><span class='stock-num'>" . number_format($totalPurchase, 2) . "</span></td>
                     <td class='text-end'><span class='stock-num text-muted'>" . number_format($totalUsed, 2) . "</span></td>
@@ -797,13 +880,14 @@ if ($action == 'list_inventory') {
         $rows = "<tr><td colspan='{$cols}' class='text-center py-4 text-muted'>No stock found for selected criteria.</td></tr>";
     }
 
-    echo json_encode(['rows' => $rows]);
+    echo json_encode(['rows' => $rows, 'low_count' => $lowCount]);
     exit;
 }
 
 if ($action == 'get_item_location_breakdown') {
     include_once "po_functions_v2.php";
-    $seedId = (int)($_POST['seed_id'] ?? 0);
+    // item master id; older screens send it as seed_id
+    $seedId = (int)($_POST['item_id'] ?? ($_POST['seed_id'] ?? 0));
     $dateFrom = $_POST['date_from'] ?? null;
     $dateTo = $_POST['date_to'] ?? null;
 
@@ -819,12 +903,17 @@ if ($action == 'get_item_location_breakdown') {
 
 
 if ($action == 'list_cats') {
-    $res = $krfconn->query("SELECT CategoryID, CategoryName FROM plant_category_master WHERE (LOWER(Status)='active' OR Status IS NULL OR Status='') AND CategoryID != '' AND CategoryID IS NOT NULL ORDER BY CategoryName ASC");
-    $options = "<option value=''>Select Category</option>";
-    while ($row = $res->fetch_assoc()) {
-        $options .= "<option value='{$row['CategoryID']}'>{$row['CategoryName']}</option>";
+    // every category with its type (SEED = seed packs linked to Seed Master, ITEM = plain items)
+    $res = $krfconn->query("SELECT CategoryID, CategoryName, category_type FROM plant_category_master WHERE (LOWER(Status)='active' OR Status IS NULL OR Status='') AND CategoryID != '' AND CategoryID IS NOT NULL ORDER BY CategoryName ASC");
+    $options = "<option value='' data-type=''>Select Category</option>";
+    $types = [];
+    while ($res && ($row = $res->fetch_assoc())) {
+        $type = strtoupper((string)$row['category_type']) === 'SEED' ? 'SEED' : 'ITEM';
+        $types[$row['CategoryID']] = $type;
+        $label = htmlspecialchars($row['CategoryName'], ENT_QUOTES) . ($type === 'SEED' ? ' (Seed)' : '');
+        $options .= "<option value='" . htmlspecialchars($row['CategoryID'], ENT_QUOTES) . "' data-type='$type'>$label</option>";
     }
-    echo json_encode(['options' => $options]);
+    echo json_encode(['options' => $options, 'types' => $types]);
     exit;
 }
 
@@ -837,7 +926,7 @@ if ($action == 'list_subcats') {
         $stmt->execute();
         $res = $stmt->get_result();
         while ($row = $res->fetch_assoc()) {
-            $options .= "<option value='{$row['SubCategoryID']}'>{$row['SubCategoryName']}</option>";
+            $options .= "<option value='" . (int)$row['SubCategoryID'] . "'>" . htmlspecialchars($row['SubCategoryName'], ENT_QUOTES) . "</option>";
         }
     }
     echo json_encode(['options' => $options]);
@@ -863,38 +952,166 @@ if ($action == 'list_locations') {
 }
 
 if ($action == 'save_quick_cat') {
-    $name = trim($_POST['name'] ?? '');
-    if (empty($name)) {
+    $name = trim(preg_replace('/\s+/', ' ', $_POST['name'] ?? ''));
+    $type = strtoupper(trim($_POST['category_type'] ?? ''));
+    if ($name === '') {
         echo json_encode(['status' => 'error', 'message' => 'Category name is required.']);
+        exit;
+    }
+    if (!in_array($type, ['SEED', 'ITEM'], true)) {
+        echo json_encode(['status' => 'error', 'message' => 'Choose the category type: Seed or Item.']);
         exit;
     }
 
     // Check if category already exists
-    $chk = $krfconn->prepare("SELECT CategoryID FROM plant_category_master WHERE LOWER(CategoryName) = LOWER(?)");
+    $chk = $krfconn->prepare("SELECT CategoryID, CategoryName, category_type FROM plant_category_master WHERE LOWER(CategoryName) = LOWER(?)");
     $chk->bind_param("s", $name);
     $chk->execute();
     $chkRes = $chk->get_result();
     if ($chkRes->num_rows > 0) {
         $existing = $chkRes->fetch_assoc();
-        echo json_encode(['status' => 'success', 'new_id' => $existing['CategoryID']]);
+        $exType = strtoupper((string)$existing['category_type']) === 'SEED' ? 'SEED' : 'ITEM';
+        if ($exType !== $type) {
+            echo json_encode(['status' => 'error', 'message' => "Category \"{$existing['CategoryName']}\" already exists as " . ($exType === 'SEED' ? 'a Seed' : 'an Item') . " category."]);
+            exit;
+        }
+        echo json_encode(['status' => 'success', 'new_id' => $existing['CategoryID'], 'message' => 'Category already exists']);
         exit;
     }
 
-    // Generate unique CategoryID and SKU
+    // Generate a CategoryID that is not taken yet (3 letters + 2 digits, then 3 digits)
     $clean = preg_replace('/[^A-Za-z0-9]/', '', $name);
     $prefix = strtoupper(substr($clean, 0, 3));
     if (strlen($prefix) < 3) $prefix = str_pad($prefix, 3, 'C');
-    $catId = $prefix . sprintf("%02d", rand(10, 99));
+    $catId = '';
+    $idChk = $krfconn->prepare("SELECT 1 FROM plant_category_master WHERE CategoryID = ? LIMIT 1");
+    for ($try = 0; $try < 200 && $catId === ''; $try++) {
+        $cand = $prefix . ($try < 90 ? sprintf("%02d", rand(10, 99)) : sprintf("%03d", rand(100, 999)));
+        $idChk->bind_param("s", $cand);
+        $idChk->execute();
+        if (!$idChk->get_result()->fetch_row()) {
+            $catId = $cand;
+        }
+    }
+    if ($catId === '') {
+        echo json_encode(['status' => 'error', 'message' => 'Could not make a free category code. Try another name.']);
+        exit;
+    }
     $sku = $prefix . "01";
     $projectId = isset($_SESSION['projectid']) ? $_SESSION['projectid'] : (isset($_COOKIE['projectid']) ? $_COOKIE['projectid'] : 17);
+    $createdBy = (string)($_SESSION['loginid'] ?? po_user());
 
-    $stmt = $krfconn->prepare("INSERT INTO plant_category_master (CategoryID, sku, CategoryName, ProjectId, Status, CreatedAt) VALUES (?, ?, ?, ?, 'Active', NOW())");
-    $stmt->bind_param("ssss", $catId, $sku, $name, $projectId);
+    $stmt = $krfconn->prepare("INSERT INTO plant_category_master (CategoryID, sku, CategoryName, category_type, ProjectId, Status, CreatedAt, CreatedBy) VALUES (?, ?, ?, ?, ?, 'Active', NOW(), ?)");
+    $stmt->bind_param("ssssss", $catId, $sku, $name, $type, $projectId, $createdBy);
     if ($stmt->execute()) {
-        echo json_encode(['status' => 'success', 'new_id' => $catId]);
+        echo json_encode(['status' => 'success', 'new_id' => $catId, 'category_type' => $type]);
     } else {
         echo json_encode(['status' => 'error', 'message' => $stmt->error]);
     }
+    exit;
+}
+
+if ($action == 'set_cat_type') {
+    // change a category between Seed and Item, only when everything in it fits the new type
+    $catId = trim($_POST['category_id'] ?? '');
+    $type = strtoupper(trim($_POST['category_type'] ?? ''));
+    if ($catId === '' || !in_array($type, ['SEED', 'ITEM'], true)) {
+        echo json_encode(['status' => 'error', 'message' => 'Choose the category and the type.']);
+        exit;
+    }
+    $cur = po_cat_type($krfconn, $catId);
+    if ($cur === '') {
+        echo json_encode(['status' => 'error', 'message' => 'Category not found.']);
+        exit;
+    }
+    if ($cur === $type) {
+        echo json_encode(['status' => 'success', 'message' => 'No change.', 'category_type' => $type]);
+        exit;
+    }
+    $catEsc = $krfconn->real_escape_string($catId);
+    if ($type === 'ITEM') {
+        $n = $krfconn->query("SELECT
+                (SELECT COUNT(*) FROM seed_master WHERE CategoryID = '$catEsc') AS seeds,
+                (SELECT COUNT(*) FROM inventory_purchase_item_master WHERE category_id = '$catEsc'
+                   AND COALESCE(seed_id, '') REGEXP '^[1-9][0-9]*$') AS packs")->fetch_assoc();
+        if ((int)$n['seeds'] > 0 || (int)$n['packs'] > 0) {
+            echo json_encode(['status' => 'error', 'message' => "This category has {$n['seeds']} seed(s) in Seed Master and {$n['packs']} seed pack(s), so it stays a Seed category. Move them to another Seed category first."]);
+            exit;
+        }
+    } else {
+        $n = $krfconn->query("SELECT COUNT(*) AS items FROM inventory_purchase_item_master WHERE category_id = '$catEsc'
+                                AND NOT (COALESCE(seed_id, '') REGEXP '^[1-9][0-9]*$')")->fetch_assoc();
+        if ((int)$n['items'] > 0) {
+            echo json_encode(['status' => 'error', 'message' => "This category has {$n['items']} item(s) that are not seed packs, so it stays an Item category. Move them to another Item category first."]);
+            exit;
+        }
+    }
+    $stmt = $krfconn->prepare("UPDATE plant_category_master SET category_type = ?, UpdateAt = NOW() WHERE CategoryID = ?");
+    $stmt->bind_param("ss", $type, $catId);
+    $stmt->execute();
+    echo json_encode(['status' => 'success', 'message' => 'Category is now ' . ($type === 'SEED' ? 'a Seed' : 'an Item') . ' category.', 'category_type' => $type]);
+    exit;
+}
+
+if ($action == 'list_seeds') {
+    // seeds of a category + crop for the item form's seed picker
+    $catId = trim($_POST['category_id'] ?? '');
+    $subId = (int)($_POST['subcategory_id'] ?? 0);
+    $seeds = [];
+    if ($catId !== '' && $subId > 0) {
+        $subStr = (string)$subId;
+        $stmt = $krfconn->prepare("SELECT s.SeedID, s.SeedName, s.VarietyofSeed, s.TypeOfSeed, s.BrandName, s.CompanyName, s.Status,
+                                          s.WeightPerPacket, s.CountPerPackate, s.growingdays, s.sku,
+                                          (SELECT COUNT(*) FROM inventory_purchase_item_master i WHERE i.seed_id = CONCAT('', s.SeedID)) AS packs
+                                   FROM seed_master s
+                                   WHERE s.CategoryID = ? AND s.SubCategoryID = ?
+                                   ORDER BY (s.Status = 'Inactive'), s.SeedName");
+        $stmt->bind_param("ss", $catId, $subStr);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        while ($row = $res->fetch_assoc()) {
+            $seeds[] = $row;
+        }
+    }
+    echo json_encode(['status' => 'success', 'seeds' => $seeds]);
+    exit;
+}
+
+if ($action == 'get_seed') {
+    $seedId = (int)($_POST['seed_id'] ?? 0);
+    $seed = po_seed_row($krfconn, $seedId);
+    if (!$seed) {
+        echo json_encode(['status' => 'error', 'message' => 'Seed not found.']);
+        exit;
+    }
+    $crop = po_subcat_name($krfconn, (int)$seed['SubCategoryID'], (string)$seed['CategoryID']);
+    $vendor = '';
+    if (trim((string)$seed['VendorID']) !== '') {
+        $st = $krfconn->prepare("SELECT VendorName FROM vendor_master WHERE VendorID = ? LIMIT 1");
+        $st->bind_param("s", $seed['VendorID']);
+        $st->execute();
+        $v = $st->get_result()->fetch_assoc();
+        $vendor = $v ? (string)$v['VendorName'] : '';
+    }
+    echo json_encode(['status' => 'success', 'seed' => [
+        'SeedID' => (int)$seed['SeedID'], 'SeedName' => $seed['SeedName'], 'sku' => $seed['sku'],
+        'CategoryID' => $seed['CategoryID'], 'SubCategoryID' => (int)$seed['SubCategoryID'], 'crop' => (string)$crop,
+        'VarietyofSeed' => $seed['VarietyofSeed'], 'TypeOfSeed' => $seed['TypeOfSeed'], 'BrandName' => $seed['BrandName'],
+        'CompanyName' => $seed['CompanyName'], 'vendor' => $vendor, 'growingdays' => (int)$seed['growingdays'],
+        'WeightPerPacket' => $seed['WeightPerPacket'], 'CountPerPackate' => $seed['CountPerPackate'], 'Status' => $seed['Status'],
+    ], 'packs' => po_seed_packs($krfconn, $seedId)]);
+    exit;
+}
+
+if ($action == 'list_seed_vendors') {
+    // vendors of the Seed Master (karjeefarm.vendor_master)
+    $res = $krfconn->query("SELECT VendorID, VendorName FROM vendor_master
+                            WHERE (Status IS NULL OR Status = '' OR LOWER(Status) = 'active') ORDER BY VendorName");
+    $options = "<option value=''>No vendor</option>";
+    while ($res && ($row = $res->fetch_assoc())) {
+        $options .= "<option value='" . htmlspecialchars($row['VendorID'], ENT_QUOTES) . "'>" . htmlspecialchars($row['VendorName'], ENT_QUOTES) . "</option>";
+    }
+    echo json_encode(['options' => $options]);
     exit;
 }
 
@@ -942,131 +1159,132 @@ if ($action == 'list_item_master') {
         $search = isset($_POST['search']) ? trim($krfconn->real_escape_string($_POST['search'])) : '';
         $catId = isset($_POST['category_id']) ? trim($krfconn->real_escape_string($_POST['category_id'])) : '';
         $status = isset($_POST['status']) ? trim($krfconn->real_escape_string($_POST['status'])) : '';
+        $check = $_POST['check'] ?? '';
 
         $where = [];
-        if (!empty($search)) {
+        if ($search !== '') {
             $where[] = "(i.item_name LIKE '%$search%' OR i.sku LIKE '%$search%' OR i.hsn_code LIKE '%$search%')";
         }
-        if (!empty($catId)) {
+        if ($catId !== '') {
             $where[] = "i.category_id = '$catId'";
         }
-        if (!empty($status)) {
+        if ($status !== '') {
             $where[] = "i.status = '$status'";
         }
-
-        $whereSql = !empty($where) ? "WHERE " . implode(" AND ", $where) : "";
-
-        $res = @$krfconn->query("SELECT i.*, c.CategoryName 
-                               FROM inventory_purchase_item_master i 
-                               LEFT JOIN plant_category_master c ON i.category_id = c.CategoryID 
-                               $whereSql
-                               ORDER BY i.item_name ASC");
-
-        if (!$res) {
-            $res = @$krfconn->query("SELECT i.*, '' AS CategoryName 
-                                   FROM inventory_purchase_item_master i 
-                                   $whereSql
-                                   ORDER BY i.item_name ASC");
+        if ($check === 'conversion') {
+            // an alternate unit was chosen but "1 Box = ? Nos" is still 1
+            $where[] = "COALESCE(i.purchase_uom, '') <> '' AND i.purchase_uom <> i.base_uom AND COALESCE(i.conversion_factor, 1) = 1";
+        } elseif ($check === 'gst') {
+            $where[] = "(i.gst_taxability IS NULL OR i.gst_taxability = '')";
+        } elseif ($check === 'seed') {
+            // item in a Seed category that is not linked to a seed yet
+            $where[] = "c.category_type = 'SEED' AND NOT (COALESCE(i.seed_id, '') REGEXP '^[1-9][0-9]*$')";
         }
+        $whereSql = $where ? "WHERE " . implode(" AND ", $where) : "";
 
-        // Compute Overall Stats
-        $totalRes = @$krfconn->query("SELECT COUNT(*) as total, SUM(CASE WHEN status='Active' THEN 1 ELSE 0 END) as active FROM inventory_purchase_item_master");
-        $totalStats = ($totalRes && $totalRes instanceof mysqli_result) ? $totalRes->fetch_assoc() : ['total' => 0, 'active' => 0];
+        $res = $krfconn->query("SELECT i.*, c.CategoryName, c.category_type, s.SeedName AS seed_name, s.Status AS seed_status
+                                FROM inventory_purchase_item_master i
+                                LEFT JOIN plant_category_master c ON i.category_id = c.CategoryID
+                                LEFT JOIN seed_master s ON i.seed_id = CONCAT('', s.SeedID)
+                                $whereSql
+                                ORDER BY i.item_name ASC");
 
-        $catCountRes = @$krfconn->query("SELECT COUNT(DISTINCT category_id) as total_cats FROM inventory_purchase_item_master WHERE category_id != '' AND category_id IS NOT NULL");
-        $catStats = ($catCountRes && $catCountRes instanceof mysqli_result) ? $catCountRes->fetch_assoc() : ['total_cats' => 0];
+        $totalStats = $krfconn->query("SELECT COUNT(*) AS total, SUM(im.status = 'Active') AS active,
+                                              SUM(COALESCE(im.purchase_uom, '') <> '' AND im.purchase_uom <> im.base_uom AND COALESCE(im.conversion_factor, 1) = 1) AS conv_missing,
+                                              SUM(im.gst_taxability IS NULL OR im.gst_taxability = '') AS gst_missing,
+                                              SUM(c2.category_type = 'SEED' AND NOT (COALESCE(im.seed_id, '') REGEXP '^[1-9][0-9]*$')) AS seed_missing
+                                       FROM inventory_purchase_item_master im
+                                       LEFT JOIN plant_category_master c2 ON c2.CategoryID = im.category_id")->fetch_assoc();
+        $catStats = $krfconn->query("SELECT COUNT(DISTINCT category_id) AS total_cats FROM inventory_purchase_item_master WHERE category_id <> '' AND category_id IS NOT NULL")->fetch_assoc();
 
         $rows = "";
-        if ($res && $res instanceof mysqli_result && $res->num_rows > 0) {
-            while ($row = $res->fetch_assoc()) {
-                $itemId = $row['item_id'];
-                $isStatusActive = strtolower($row['status']) == 'active';
-                $statusBadge = $isStatusActive 
-                    ? "<span class='badge-status active'><i class='fas fa-check-circle me-1'></i>Active</span>" 
-                    : "<span class='badge-status inactive'><i class='fas fa-times-circle me-1'></i>Inactive</span>";
-
-                $photoHtml = !empty($row['photo_path']) 
-                    ? "<img src='../{$row['photo_path']}' class='item-photo-thumb shadow-sm' alt='Item Photo'>" 
-                    : "<div class='item-photo-placeholder'><i class='fas fa-box-open text-muted fs-6'></i></div>";
-
-                $skuHtml = !empty($row['sku']) 
-                    ? "<span class='sku-pill'>{$row['sku']}</span>" 
-                    : "<span class='text-muted small'>N/A</span>";
-
-                $catHtml = !empty($row['CategoryName']) 
-                    ? "<span class='category-pill'><i class='fas fa-tag me-1 text-primary opacity-75'></i>{$row['CategoryName']}</span>" 
-                    : "<span class='text-muted small'>Uncategorized</span>";
-
-                // Fetch Unit Info
-                $uRes = @$krfconn->query("SELECT * FROM inventory_purchase_item_units WHERE item_id = '$itemId' ORDER BY item_unit_id ASC");
-                $unitPills = "";
-                $firstPrice = "-";
-                $unitCount = 0;
-
-                if ($uRes && $uRes instanceof mysqli_result && $uRes->num_rows > 0) {
-                    $unitCount = $uRes->num_rows;
-                    $uRow = $uRes->fetch_assoc();
-                    $unitPills = "<span class='unit-pill'>{$uRow['unit']} <small class='opacity-75'>({$uRow['unit_size']})</small></span>";
-                    $firstPrice = "₹" . number_format((float)$uRow['purchase_price'], 2);
-
-                    if ($unitCount > 1) {
-                        $unitPills .= " <span class='badge-variation-count'>+" . ($unitCount - 1) . " var</span>";
-                    }
+        $shown = 0;
+        while ($res && ($row = $res->fetch_assoc())) {
+            $shown++;
+            $itemId = (int)$row['item_id'];
+            $h = function ($v) { return htmlspecialchars((string)$v, ENT_QUOTES); };
+            $isActive = strtolower((string)$row['status']) === 'active';
+            $statusBadge = $isActive
+                ? "<span class='badge-status active'><i class='fas fa-check-circle me-1'></i>Active</span>"
+                : "<span class='badge-status inactive'><i class='fas fa-times-circle me-1'></i>Inactive</span>";
+            $photoHtml = !empty($row['photo_path'])
+                ? "<img src='../" . $h($row['photo_path']) . "' class='item-photo-thumb shadow-sm' alt='Item Photo'>"
+                : "<div class='item-photo-placeholder'><i class='fas fa-box-open text-muted fs-6'></i></div>";
+            $catHtml = !empty($row['CategoryName'])
+                ? "<span class='category-pill'><i class='fas fa-tag me-1 text-primary opacity-75'></i>" . $h($row['CategoryName']) . "</span>"
+                : "<span class='text-muted small'>Uncategorized</span>";
+            // seed pack: which seed, main pack; Seed category item without a seed is flagged
+            $seedHtml = '';
+            if (strtoupper((string)$row['category_type']) === 'SEED') {
+                if (!empty($row['seed_name'])) {
+                    $seedHtml = "<div class='super-small mt-1'><i class='fas fa-seedling text-success me-1'></i>Seed: " . $h($row['seed_name'])
+                        . ((int)$row['is_main_pack'] === 1 ? " <span class='badge bg-success-subtle text-success border border-success-subtle' title='Demand orders buy this pack'>Main pack</span>" : '')
+                        . (strcasecmp((string)$row['seed_status'], 'Inactive') === 0 ? " <span class='badge bg-secondary'>Seed inactive</span>" : '')
+                        . "</div>";
                 } else {
-                    $unitPills = "<span class='text-muted small'>No Units</span>";
+                    $seedHtml = "<div class='mt-1'><span class='badge bg-danger-subtle text-danger border border-danger-subtle' title='Edit the item and choose its seed (or make a new seed)'>Seed not linked</span></div>";
                 }
-
-                $baseUomPill = !empty($row['base_uom']) ? "<span class='badge bg-light text-dark border me-1'>Base: {$row['base_uom']}</span>" : "";
-                $purUomPill = !empty($row['purchase_uom']) ? "<span class='badge bg-primary-subtle text-primary border border-primary-subtle me-1'>Pur: {$row['purchase_uom']}</span>" : "";
-                $saleUomPill = !empty($row['sale_uom']) ? "<span class='badge bg-success-subtle text-success border border-success-subtle me-1'>Sale: {$row['sale_uom']}</span>" : "";
-                $convFactorText = !empty($row['conversion_factor']) ? (float)$row['conversion_factor'] : 1;
-
-                $uomMasterHtml = ($baseUomPill || $purUomPill || $saleUomPill) 
-                    ? "<div class='super-small mt-1'>{$baseUomPill}{$purUomPill}{$saleUomPill}<span class='text-muted ms-1'>Factor: {$convFactorText}</span></div>" 
-                    : "";
-
-                $safeItemName = htmlspecialchars($row['item_name'] ?? '', ENT_QUOTES);
-                $skuVal = htmlspecialchars($row['sku'] ?? '', ENT_QUOTES);
-                $statusActionBtn = $isStatusActive 
-                    ? "<button class='btn btn-sm btn-action-deactivate' onclick='toggleItemStatus({$itemId}, \"Inactive\")' title='Deactivate Item'><i class='fas fa-ban me-1'></i>Deactivate</button>" 
-                    : "<button class='btn btn-sm btn-action-activate' onclick='toggleItemStatus({$itemId}, \"Active\")' title='Activate Item'><i class='fas fa-check me-1'></i>Activate</button>";
-
-                $deleteBtn = "<button class='btn btn-sm btn-action-delete' onclick='deleteItemMaster({$itemId}, \"{$safeItemName}\")' title='Delete Item Permanently'><i class='fas fa-trash me-1'></i>Delete</button>";
-
-                $rows .= "<tr data-sku='{$skuVal}'>
-                    <td class='text-center'>{$photoHtml}</td>
-                    <td>
-                        <div class='d-flex align-items-center gap-2 flex-wrap'>
-                            <div class='fw-bold text-dark item-name-title'>{$row['item_name']}</div>
-                            {$catHtml}
-                        </div>
-                        " . (!empty($row['hsn_code']) ? "<div class='text-muted super-small mt-1'><i class='fas fa-barcode me-1'></i>HSN: {$row['hsn_code']}</div>" : "") . "
-                        {$uomMasterHtml}
-                    </td>
-                    <td>{$unitPills}</td>
-                    <td><span class='price-tag'>{$firstPrice}</span></td>
-                    <td>{$statusBadge}</td>
-                    <td class='text-center' style='white-space: nowrap; min-width: 215px;'>
-                        <div class='d-inline-flex align-items-center gap-1 justify-content-center flex-nowrap'>
-                            <button class='btn btn-sm btn-action-edit' onclick='editItem({$itemId})' title='Edit Item Details'>
-                                <i class='fas fa-pen me-1'></i>Edit
-                            </button>
-                            {$statusActionBtn}
-                            {$deleteBtn}
-                        </div>
-                    </td>
-                </tr>";
             }
-        } else {
-            $rows = "<tr>
-                <td colspan='6' class='text-center py-4 text-muted'>
-                    <div class='empty-state-box'>
-                        <i class='fas fa-inbox fs-3 d-block mb-2 opacity-25 text-primary'></i>
-                        <h6 class='fw-bold text-secondary mb-1' style='font-size:0.85rem;'>No Item Master Records Found</h6>
-                        <p class='super-small text-muted mb-0'>Try adjusting your search query or filter settings.</p>
+            $codeHtml = !empty($row['sku']) ? "<span class='text-muted super-small me-2'>Code: " . $h($row['sku']) . "</span>" : "";
+            $hsnHtml = !empty($row['hsn_code']) ? "<span class='text-muted super-small'>HSN: " . $h($row['hsn_code']) . "</span>" : "";
+
+            // units: base + alternate ("1 Box = 10 Nos")
+            $u = po_item_units($row);
+            $base = $u['base'] !== '' ? $u['base'] : '?';
+            $unitHtml = "<span class='unit-pill'>" . $h($base) . "</span>";
+            if ($u['alt'] !== '') {
+                $unitHtml .= " <span class='badge bg-light text-dark border'>1 " . $h($u['alt']) . " = " . (float)$u['factor'] . " " . $h($base) . "</span>";
+            } elseif ($u['conversion_missing']) {
+                $unitHtml .= " <span class='badge bg-danger-subtle text-danger border border-danger-subtle' title='Edit the item and fill in the conversion'>Set: 1 " . $h($row['purchase_uom']) . " = ? " . $h($base) . "</span>";
+            }
+            if (trim((string)$row['unit_size']) !== '') {
+                $unitHtml .= "<div class='super-small text-muted mt-1'>Pack: " . $h($row['unit_size']) . "</div>";
+            }
+            // GST
+            $tax = (string)($row['gst_taxability'] ?? '');
+            if ($tax === 'Taxable') {
+                $gstHtml = "<span class='badge bg-light text-dark border'>GST " . (float)$row['tax_percent'] . "%</span>";
+            } elseif ($tax !== '') {
+                $gstHtml = "<span class='badge bg-light text-dark border'>" . $h($tax) . "</span>";
+            } else {
+                $gstHtml = "<span class='badge bg-warning-subtle text-dark border border-warning-subtle' title='Edit the item and choose Taxable, Exempt or Nil Rated'>GST not set</span>";
+            }
+            $rate = (float)$row['purchase_price'];
+            $rateHtml = $rate > 0 ? "<span class='price-tag'>&#8377;" . number_format($rate, 2) . "</span><div class='super-small text-muted'>per " . $h($base) . "</div>" : "<span class='text-muted small'>-</span>";
+            if ((float)$row['mrp'] > 0) {
+                $rateHtml .= "<div class='super-small text-muted'>MRP &#8377;" . number_format((float)$row['mrp'], 2) . "</div>";
+            }
+
+            $safeItemName = $h($row['item_name']);
+            $statusActionBtn = $isActive
+                ? "<button class='btn btn-sm btn-action-deactivate' onclick='toggleItemStatus({$itemId}, \"Inactive\")' title='Deactivate Item'><i class='fas fa-ban me-1'></i>Deactivate</button>"
+                : "<button class='btn btn-sm btn-action-activate' onclick='toggleItemStatus({$itemId}, \"Active\")' title='Activate Item'><i class='fas fa-check me-1'></i>Activate</button>";
+            $deleteBtn = "<button class='btn btn-sm btn-action-delete' onclick='deleteItemMaster({$itemId}, \"{$safeItemName}\")' title='Delete Item Permanently'><i class='fas fa-trash me-1'></i>Delete</button>";
+
+            $rows .= "<tr data-sku='" . $h($row['sku']) . "'>
+                <td class='text-center'>{$photoHtml}</td>
+                <td>
+                    <div class='d-flex align-items-center gap-2 flex-wrap'>
+                        <div class='fw-bold text-dark item-name-title'>{$safeItemName}</div>
+                        {$catHtml}
+                    </div>
+                    <div class='mt-1'>{$codeHtml}{$hsnHtml}</div>
+                    {$seedHtml}
+                </td>
+                <td>{$unitHtml}<div class='mt-1'>{$gstHtml}</div></td>
+                <td>{$rateHtml}</td>
+                <td>{$statusBadge}</td>
+                <td class='text-center' style='white-space: nowrap; min-width: 215px;'>
+                    <div class='d-inline-flex align-items-center gap-1 justify-content-center flex-nowrap'>
+                        <button class='btn btn-sm btn-action-edit' onclick='editItem({$itemId})' title='Edit Item Details'><i class='fas fa-pen me-1'></i>Edit</button>
+                        {$statusActionBtn}
+                        {$deleteBtn}
                     </div>
                 </td>
             </tr>";
+        }
+        if ($shown === 0) {
+            $rows = "<tr><td colspan='6' class='text-center py-4 text-muted'>No items found. Try another search or filter.</td></tr>";
         }
 
         echo json_encode([
@@ -1074,7 +1292,11 @@ if ($action == 'list_item_master') {
             'stats' => [
                 'total' => (int)($totalStats['total'] ?? 0),
                 'active' => (int)($totalStats['active'] ?? 0),
-                'categories' => (int)($catStats['total_cats'] ?? 0)
+                'categories' => (int)($catStats['total_cats'] ?? 0),
+                'conversion_missing' => (int)($totalStats['conv_missing'] ?? 0),
+                'gst_missing' => (int)($totalStats['gst_missing'] ?? 0),
+                'seed_missing' => (int)($totalStats['seed_missing'] ?? 0),
+                'shown' => $shown
             ]
         ]);
     } catch (Throwable $e) {
@@ -1126,16 +1348,21 @@ if ($action == 'check_item_name') {
 }
 
 if ($action == 'get_item_details') {
-    $id = $_POST['item_id'];
-    $res = $krfconn->query("SELECT * FROM inventory_purchase_item_master WHERE item_id = '$id'");
+    $id = (int)($_POST['item_id'] ?? 0);
+    $res = $krfconn->query("SELECT * FROM inventory_purchase_item_master WHERE item_id = $id");
     if ($res && $row = $res->fetch_assoc()) {
-        // Fetch Units
-        $unitsRes = $krfconn->query("SELECT * FROM inventory_purchase_item_units WHERE item_id = '$id'");
-        $units = [];
-        while ($uRow = $unitsRes->fetch_assoc()) {
-            $units[] = $uRow;
-        }
-        $row['units'] = $units;
+        $u = po_item_units($row);
+        $row['alt_uom'] = $u['alt'];                 // '' when there is no working alternate unit
+        $row['alt_factor'] = $u['factor'];           // 1 alternate unit = alt_factor base units
+        $row['conversion_missing'] = $u['conversion_missing'];
+        $row['base_decimals'] = po_unit_decimals($krfconn, $u['base']);
+        $row['alt_decimals'] = $u['alt'] !== '' ? po_unit_decimals($krfconn, $u['alt']) : null;
+        $row['opening'] = po_item_opening($krfconn, $id);
+        $row['units'] = [];                          // old pack rows are not used any more (one pack size = one item)
+        // seed pack: category type, its seed and the seed's other packs
+        $row['category_type'] = po_cat_type($krfconn, (string)$row['category_id']);
+        $row['seed_id'] = po_seed_id_value($row['seed_id']);
+        $row['seed_packs'] = $row['seed_id'] > 0 ? po_seed_packs($krfconn, $row['seed_id']) : [];
         echo json_encode(['status' => 'success', 'data' => $row]);
     } else {
         echo json_encode(['status' => 'error', 'message' => 'Item not found']);
@@ -1144,155 +1371,9 @@ if ($action == 'get_item_details') {
 }
 
 if ($action == 'save_purchase_item' || $action == 'save_item') {
+    // shared Tally-style item form (partials/item_form_modal.php); rules in item_functions.php
     if (ob_get_length()) ob_clean();
-    $id = $_POST['edit_item_id'] ?? ($_POST['item_id'] ?? '');
-    $name = trim($_POST['item_name'] ?? '');
-    $escapedName = $krfconn->real_escape_string($name);
-
-    if (empty($name)) {
-        echo json_encode(['status' => 'error', 'message' => 'Item Name is required.']);
-        exit;
-    }
-
-    // Check for duplicate item_name in master database
-    $idFilter = (!empty($id) && (int)$id > 0) ? " AND item_id != '" . (int)$id . "'" : "";
-    $dupCheck = @$krfconn->query("SELECT item_id, item_name, sku FROM inventory_purchase_item_master WHERE LOWER(item_name) = LOWER('$escapedName') $idFilter LIMIT 1");
-    if ($dupCheck && $dupCheck instanceof mysqli_result && $dupCheck->num_rows > 0) {
-        $dupItem = $dupCheck->fetch_assoc();
-        $skuText = !empty($dupItem['sku']) ? " (SKU: {$dupItem['sku']})" : "";
-        echo json_encode([
-            'status' => 'error',
-            'message' => "Duplicate Item Name: An item with the name '{$dupItem['item_name']}'{$skuText} already exists in the master catalog."
-        ]);
-        exit;
-    }
-
-    $sku = $_POST['sku'];
-    $cat = $_POST['category_id'];
-    $subcat = $_POST['subcategory_id'] ?? 0;
-    $base_uom = $_POST['base_uom'] ?? '';
-    $purchase_uom = $_POST['purchase_uom'] ?? '';
-    $sale_uom = $_POST['sale_uom'] ?? '';
-    $conversion_factor = !empty($_POST['conversion_factor']) ? (float)$_POST['conversion_factor'] : 1.0000;
-    $hsn = $_POST['hsn_code'];
-    $cgst = $_POST['cgst'] ?: 0;
-    $sgst = $_POST['sgst'] ?: 0;
-    $igst = $_POST['igst'] ?: 0;
-    $min_stock = $_POST['min_stock'] ?: 0;
-    $batch_required = !empty($_POST['batch_required']) ? 1 : 0;
-    $expiry_required = !empty($_POST['expiry_required']) ? 1 : 0;
-    $serial_required = !empty($_POST['serial_required']) ? 1 : 0;
-    $desc = $_POST['description'];
-
-    // Handle Photo Upload
-    $photo_path = "";
-    if (isset($_FILES['item_photo']) && $_FILES['item_photo']['error'] == 0) {
-        $target_dir = "../uploads/items/";
-        if (!file_exists($target_dir)) {
-            mkdir($target_dir, 0777, true);
-        }
-        $file_ext = pathinfo($_FILES["item_photo"]["name"], PATHINFO_EXTENSION);
-        $file_name = "item_" . time() . "_" . rand(1000, 9999) . "." . $file_ext;
-        $target_file = $target_dir . $file_name;
-
-        if (move_uploaded_file($_FILES["item_photo"]["tmp_name"], $target_file)) {
-            $photo_path = "uploads/items/" . $file_name;
-        }
-    }
-
-    if (empty($sku)) {
-        $sku = "ITEM-" . strtoupper(substr($name, 0, 3)) . rand(100, 999);
-    }
-
-    if (!empty($id)) {
-        $sql = "UPDATE inventory_purchase_item_master SET
-                item_name=?, sku=?, category_id=?, subcategory_id=?,
-                base_uom=?, purchase_uom=?, sale_uom=?, conversion_factor=?,
-                hsn_code=?, cgst=?, sgst=?, igst=?, min_stock=?,
-                batch_required=?, expiry_required=?, serial_required=?,
-                description=?";
-
-        $params = [$name, $sku, $cat, $subcat, $base_uom, $purchase_uom, $sale_uom, $conversion_factor, $hsn, $cgst, $sgst, $igst, $min_stock, $batch_required, $expiry_required, $serial_required, $desc];
-        $types = "sssisssddsdddiiis";
-
-        if (!empty($photo_path)) {
-            $sql .= ", photo_path=?";
-            $params[] = $photo_path;
-            $types .= "s";
-        }
-
-        $sql .= " WHERE item_id=?";
-        $params[] = $id;
-        $types .= "i";
-
-        $stmt = $krfconn->prepare($sql);
-        $stmt->bind_param($types, ...$params);
-    } else {
-        $stmt = $krfconn->prepare("INSERT INTO inventory_purchase_item_master
-            (item_name, sku, category_id, subcategory_id, base_uom, purchase_uom, sale_uom, conversion_factor, hsn_code, cgst, sgst, igst, min_stock, batch_required, expiry_required, serial_required, description, photo_path)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-        $stmt->bind_param("sssisssdsddddiiiss", $name, $sku, $cat, $subcat, $base_uom, $purchase_uom, $sale_uom, $conversion_factor, $hsn, $cgst, $sgst, $igst, $min_stock, $batch_required, $expiry_required, $serial_required, $desc, $photo_path);
-    }
-
-    if ($stmt->execute()) {
-        $itemId = !empty($id) ? $id : $stmt->insert_id;
-
-        // Fetch Category Name to check if it's Seed
-        $catName = '';
-        $catCheck = $krfconn->query("SELECT CategoryName FROM plant_category_master WHERE CategoryID = '$cat'");
-        if ($catCheck && $cRow = $catCheck->fetch_assoc()) {
-            $catName = strtolower(trim($cRow['CategoryName']));
-        }
-
-        // Synchronize with seed_master if category is Rootstock (RTSK11) or Seed
-        if ($cat == 'RTSK11' || $catName == 'seed' || $catName == 'seeds') {
-            // Check current link
-            $checkLink = $krfconn->query("SELECT seed_id FROM inventory_purchase_item_master WHERE item_id = '$itemId'");
-            $linkData = $checkLink->fetch_assoc();
-            $sid = $linkData['seed_id'] ?? 0;
-
-            if ($sid == 0) {
-                // Find in seed_master by Category, SubCategory, and Item Name
-                $escapedName = $krfconn->real_escape_string($name);
-                $checkSeed = $krfconn->query("SELECT SeedID FROM seed_master WHERE CategoryID = '$cat' AND SubCategoryID = '$subcat' AND SeedName = '$escapedName' LIMIT 1");
-                if ($checkSeed && $rowS = $checkSeed->fetch_assoc()) {
-                    $sid = $rowS['SeedID'];
-                } 
-            }
-            // Update link in item master
-            $krfconn->query("UPDATE inventory_purchase_item_master SET seed_id = '$sid' WHERE item_id = '$itemId'");
-        }
-
-        // Save Unit Variations
-        // Clear existing if updating
-        if (!empty($id)) {
-            $krfconn->query("DELETE FROM inventory_purchase_item_units WHERE item_id = '$id'");
-        }
-
-        if (isset($_POST['u_unit'])) {
-            $units = $_POST['u_unit'];
-            $sizes = $_POST['u_size'];
-            $p_qtys = $_POST['u_pack_qty'];
-            $p_prices = $_POST['u_pur_price'];
-            $mrps = $_POST['u_mrp'];
-
-            $stmtU = $krfconn->prepare("INSERT INTO inventory_purchase_item_units (item_id, unit, unit_size, pack_qty, purchase_price, mrp) VALUES (?, ?, ?, ?, ?, ?)");
-            foreach ($units as $k => $uName) {
-                if (empty($uName))
-                    continue;
-                $size = $sizes[$k];
-                $p_qty = $p_qtys[$k] ?: 1.00;
-                $p_price = $p_prices[$k] ?: 0;
-                $m_price = $mrps[$k] ?: 0;
-                $stmtU->bind_param("issddd", $itemId, $uName, $size, $p_qty, $p_price, $m_price);
-                $stmtU->execute();
-            }
-        }
-
-        echo json_encode(['status' => 'success', 'message' => 'Item and units saved successfully', 'new_id' => $itemId, 'new_name' => $name, 'sku' => $sku]);
-    } else {
-        echo json_encode(['status' => 'error', 'message' => 'Error: ' . $stmt->error]);
-    }
+    echo json_encode(po_save_item($krfconn, $_POST, $_FILES));
     exit;
 }
 
@@ -1304,6 +1385,17 @@ if ($action == 'toggle_item_status') {
     if ($id <= 0) {
         echo json_encode(['status' => 'error', 'message' => 'Invalid Item ID.']);
         exit;
+    }
+    // a pack of an Inactive seed stays Inactive (the seed is switched on in Seed Master)
+    if ($newStatus === 'Active') {
+        $sRow = $krfconn->query("SELECT s.SeedName, s.Status FROM inventory_purchase_item_master i
+                                 JOIN seed_master s ON i.seed_id = CONCAT('', s.SeedID)
+                                 WHERE i.item_id = $id LIMIT 1");
+        $sRow = $sRow ? $sRow->fetch_assoc() : null;
+        if ($sRow && strcasecmp((string)$sRow['Status'], 'Inactive') === 0) {
+            echo json_encode(['status' => 'error', 'message' => "Seed \"{$sRow['SeedName']}\" is Inactive in Seed Master. Make the seed Active there first."]);
+            exit;
+        }
     }
 
     $stmt = $krfconn->prepare("UPDATE inventory_purchase_item_master SET status = ? WHERE item_id = ?");
@@ -1326,20 +1418,34 @@ if ($action == 'delete_item_master') {
     }
 
     // Check if used in Purchase Orders or Receipts
-    $poCheck = @$krfconn->query("SELECT COUNT(*) as cnt FROM inventory_purchase_order_items WHERE seed_id = '$id'");
-    $poCnt = ($poCheck && $poCheck instanceof mysqli_result) ? (int)$poCheck->fetch_assoc()['cnt'] : 0;
+    // Used anywhere? (orders, receipts, stock, transfers, stock log) -> only deactivate
+    $linkSql = "SELECT
+        (SELECT COUNT(*) FROM inventory_purchase_order_items WHERE item_id = $id) +
+        (SELECT COUNT(*) FROM inventory_purchase_receipt_items WHERE item_id = $id) +
+        (SELECT COUNT(*) FROM inventory_stock_location WHERE item_id = $id) +
+        (SELECT COUNT(*) FROM inventory_transfer_items WHERE master_item_id = $id) +
+        (SELECT COUNT(*) FROM inventory_transactions_log WHERE item_id = $id) AS cnt";
+    $linkRes = $krfconn->query($linkSql);
+    $totalLinked = ($linkRes && $linkRes instanceof mysqli_result) ? (int)$linkRes->fetch_assoc()['cnt'] : -1;
 
-    $rcptCheck = @$krfconn->query("SELECT COUNT(*) as cnt FROM inventory_purchase_receipt_items WHERE seed_id = '$id'");
-    $rcptCnt = ($rcptCheck && $rcptCheck instanceof mysqli_result) ? (int)$rcptCheck->fetch_assoc()['cnt'] : 0;
-
-    $totalLinked = $poCnt + $rcptCnt;
-
-    if ($totalLinked > 0) {
+    if ($totalLinked !== 0) {
         echo json_encode([
-            'status' => 'error', 
-            'message' => "Cannot delete item. It is linked to {$totalLinked} purchase order / receipt record(s). You can deactivate it instead."
+            'status' => 'error',
+            'message' => $totalLinked > 0
+                ? "Cannot delete item. It is used in {$totalLinked} order / receipt / stock / transfer record(s). You can deactivate it instead."
+                : "Could not check where this item is used, so it was not deleted. You can deactivate it instead."
         ]);
         exit;
+    }
+
+    // seed pack: a seed keeps at least one pack; deleting the main pack makes another pack main
+    $packSeedId = po_seed_of_item($krfconn, $id) ?? 0;
+    if ($packSeedId > 0) {
+        $packs = po_seed_packs($krfconn, $packSeedId);
+        if (count($packs) <= 1) {
+            echo json_encode(['status' => 'error', 'message' => 'This is the only pack of its seed, so it cannot be deleted. Make it Inactive, or make the seed Inactive in Seed Master.']);
+            exit;
+        }
     }
 
     // Delete photo if exists
@@ -1356,6 +1462,10 @@ if ($action == 'delete_item_master') {
     $stmt = $krfconn->prepare("DELETE FROM inventory_purchase_item_master WHERE item_id = ?");
     $stmt->bind_param("i", $id);
     if ($stmt->execute()) {
+        if ($packSeedId > 0) {
+            po_seed_set_main_pack($krfconn, $packSeedId, 0);
+            po_seed_sync_from_main_pack($krfconn, $packSeedId);
+        }
         echo json_encode(['status' => 'success', 'message' => 'Item deleted permanently.']);
     } else {
         echo json_encode(['status' => 'error', 'message' => $stmt->error]);
@@ -1533,21 +1643,19 @@ if ($action == 'list_location_inventory_and_transactions') {
         $whereSearch = "";
         if (!empty($search)) {
             $sEsc = $krfconn->real_escape_string($search);
-            $whereSearch = " AND (s_item.item_name LIKE '%$sEsc%' OR s_seed.item_name LIKE '%$sEsc%' OR sm.SeedName LIKE '%$sEsc%' OR s_item.sku LIKE '%$sEsc%' OR s_seed.sku LIKE '%$sEsc%')";
+            $whereSearch = " AND (s_item.item_name LIKE '%$sEsc%' OR s_item.sku LIKE '%$sEsc%')";
         }
-        $sqlStock = "SELECT 
-            isl.seed_id,
+        $sqlStock = "SELECT
+            isl.item_id AS seed_id,
             isl.location_id,
             isl.quantity as stock_qty,
             isl.last_updated,
-            COALESCE(s_item.item_name, s_seed.item_name, sm.SeedName, CONCAT('Item #', isl.seed_id)) as item_name,
-            COALESCE(s_item.sku, s_seed.sku, sm.sku, '') as sku,
-            COALESCE(s_item.category_id, s_seed.category_id, 'General') as category,
-            COALESCE(s_item.base_uom, s_item.unit, s_seed.unit, 'Unit') as unit
+            COALESCE(s_item.item_name, CONCAT('Item #', isl.item_id)) as item_name,
+            COALESCE(s_item.sku, '') as sku,
+            COALESCE(s_item.category_id, 'General') as category,
+            COALESCE(s_item.base_uom, s_item.unit, 'Unit') as unit
         FROM inventory_stock_location isl
-        LEFT JOIN inventory_purchase_item_master s_item ON (isl.seed_id = s_item.item_id)
-        LEFT JOIN inventory_purchase_item_master s_seed ON (isl.seed_id = s_seed.seed_id AND isl.seed_id > 0 AND s_item.item_id IS NULL)
-        LEFT JOIN seed_master sm ON (isl.seed_id = sm.SeedID AND s_item.item_id IS NULL AND s_seed.item_id IS NULL)
+        LEFT JOIN inventory_purchase_item_master s_item ON s_item.item_id = isl.item_id
         WHERE isl.location_id = $locId $whereSearch
         ORDER BY item_name ASC";
 
@@ -1590,7 +1698,7 @@ if ($action == 'list_location_inventory_and_transactions') {
     }
     if (!empty($search)) {
         $sEsc = $krfconn->real_escape_string($search);
-        $whereTx .= " AND (s_item.item_name LIKE '%$sEsc%' OR s_seed.item_name LIKE '%$sEsc%' OR sm.SeedName LIKE '%$sEsc%' OR s_item.sku LIKE '%$sEsc%' OR s_seed.sku LIKE '%$sEsc%' OR t.notes LIKE '%$sEsc%' OR t.reference_id LIKE '%$sEsc%')";
+        $whereTx .= " AND (s_item.item_name LIKE '%$sEsc%' OR s_item.sku LIKE '%$sEsc%' OR t.notes LIKE '%$sEsc%' OR t.reference_id LIKE '%$sEsc%')";
     }
     if ($trans_type_filter === 'in') {
         $whereTx .= " AND t.qty_change > 0";
@@ -1608,13 +1716,13 @@ if ($action == 'list_location_inventory_and_transactions') {
         t.reference_id,
         t.notes,
         t.created_at,
-        COALESCE(s_item.item_name, s_seed.item_name, sm.SeedName, CONCAT('Item #', t.seed_id)) as item_name,
-        COALESCE(s_item.sku, s_seed.sku, sm.sku, '') as sku,
-        COALESCE(s_item.base_uom, s_item.unit, s_seed.unit, 'Unit') as unit
+        COALESCE(s_item.item_name, CONCAT('Item #', t.item_id)) as item_name,
+        COALESCE(s_item.sku, '') as sku,
+        COALESCE(s_item.base_uom, s_item.unit, 'Unit') as unit,
+        tr.request_number
     FROM inventory_transactions_log t
-    LEFT JOIN inventory_purchase_item_master s_item ON (t.seed_id = s_item.item_id)
-    LEFT JOIN inventory_purchase_item_master s_seed ON (t.seed_id = s_seed.seed_id AND t.seed_id > 0 AND s_item.item_id IS NULL)
-    LEFT JOIN seed_master sm ON (t.seed_id = sm.SeedID AND s_item.item_id IS NULL AND s_seed.item_id IS NULL)
+    LEFT JOIN inventory_purchase_item_master s_item ON s_item.item_id = t.item_id
+    LEFT JOIN inventory_transfer_requests tr ON t.reference_type = 'TR_REQ' AND tr.request_id = t.reference_id
     $whereTx
     ORDER BY t.created_at DESC, t.log_id DESC
     LIMIT 200";
@@ -1644,7 +1752,7 @@ if ($action == 'list_location_inventory_and_transactions') {
             $uom = htmlspecialchars($t['unit'] ?: 'Unit');
 
             $rawType = strtoupper(trim($t['trans_type'] ?? ''));
-            if (empty($rawType)) {
+            if (empty($rawType) || ($rawType === 'ADJ' && ($t['reference_type'] ?? '') === 'OPENING')) {
                 $rawType = strtoupper(trim($t['reference_type'] ?? ''));
             }
 
@@ -1658,7 +1766,13 @@ if ($action == 'list_location_inventory_and_transactions') {
                 $outHtml = "<span class='stock-num text-danger fw-bold'>-" . number_format(abs($qty), 2) . "</span> <small class='text-muted'>{$uom}</small>";
             }
 
-            $refId = !empty($t['reference_id']) ? htmlspecialchars($t['reference_id']) : '-';
+            if (!empty($t['request_number'])) {
+                $refId = htmlspecialchars($t['request_number']);
+            } else if (($t['reference_type'] ?? '') === 'RECEIPT' && !empty($t['reference_id'])) {
+                $refId = 'Receipt #' . (int)$t['reference_id'];
+            } else {
+                $refId = !empty($t['reference_id']) ? htmlspecialchars($t['reference_id']) : '-';
+            }
             $notes = !empty($t['notes']) ? htmlspecialchars($t['notes']) : '-';
 
             $txRows .= "<tr>
@@ -1695,6 +1809,13 @@ if ($action == 'list_location_inventory_and_transactions') {
         else if ($tr['status'] === 'Dispatched') $dispatchedTransfers++;
         else if ($tr['status'] === 'Completed') $completedTransfers++;
     }
+    // quantity sent but not yet received (to this location, or to any location for "all")
+    $inTransitQty = 0;
+    foreach (getInTransitStock($krfconn) as $byLoc) {
+        foreach ($byLoc as $toLoc => $q) {
+            if ($isAll || (int)$toLoc === $locId) $inTransitQty += $q;
+        }
+    }
 
     echo json_encode([
         'status' => 'success',
@@ -1709,7 +1830,8 @@ if ($action == 'list_location_inventory_and_transactions') {
             'total_out_count' => $totalOutCount,
             'pending_transfers' => $pendingTransfers,
             'dispatched_transfers' => $dispatchedTransfers,
-            'completed_transfers' => $completedTransfers
+            'completed_transfers' => $completedTransfers,
+            'in_transit_qty' => number_format($inTransitQty, 2)
         ]
     ]);
     exit;
@@ -1802,26 +1924,13 @@ if ($action == 'receive_transfer') {
 }
 
 if ($action == 'get_stock') {
-    $seedId = intval($_POST['seed_id'] ?? 0);
+    // item master id; older screens send it as seed_id
+    $itemId = intval($_POST['item_id'] ?? ($_POST['seed_id'] ?? 0));
     $locationId = intval($_POST['location_id'] ?? 0);
     $stock = 0;
 
-    if ($krfconn && $seedId > 0 && $locationId > 0) {
-        $allIds = [$seedId];
-        $imQ = $krfconn->query("SELECT item_id, seed_id FROM inventory_purchase_item_master WHERE item_id = $seedId OR seed_id = '$seedId'");
-        if ($imQ) {
-            while ($imR = $imQ->fetch_assoc()) {
-                if (!empty($imR['item_id'])) $allIds[] = intval($imR['item_id']);
-                if (!empty($imR['seed_id'])) $allIds[] = intval($imR['seed_id']);
-            }
-        }
-        $allIds = array_unique(array_filter($allIds));
-        $idStr = implode(',', $allIds);
-
-        $res = $krfconn->query("SELECT SUM(quantity) as total_qty FROM inventory_stock_location WHERE seed_id IN ($idStr) AND location_id = $locationId");
-        if ($res && $row = $res->fetch_assoc()) {
-            $stock = (float)($row['total_qty'] ?? 0);
-        }
+    if ($krfconn && $itemId > 0 && $locationId > 0) {
+        $stock = po_stock_qty($krfconn, $itemId, $locationId);
     }
 
     echo json_encode(['status' => 'success', 'stock' => $stock]);
@@ -1945,12 +2054,13 @@ if ($action == 'save_supplier') {
 }
 
 if ($action == 'get_stock_details') {
-    $seed_id = intval($_POST['seed_id'] ?? 0);
+    // item master id; older screens send it as seed_id
+    $item_id = intval($_POST['item_id'] ?? ($_POST['seed_id'] ?? 0));
     $location_id = intval($_POST['location_id'] ?? 0);
 
-    $sql = "SELECT created_at as transaction_date, trans_type as transaction_type, qty_change as quantity, reference_id, reference_type, notes 
-            FROM inventory_transactions_log 
-            WHERE seed_id = $seed_id 
+    $sql = "SELECT created_at as transaction_date, trans_type as transaction_type, qty_change as quantity, reference_id, reference_type, notes
+            FROM inventory_transactions_log
+            WHERE item_id = $item_id
             AND location_id = $location_id
             ORDER BY created_at DESC";
     $res = $krfconn->query($sql);

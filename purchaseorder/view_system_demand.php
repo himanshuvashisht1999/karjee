@@ -365,6 +365,7 @@ function renderDemandTable(data) {
                 <td class="text-center font-weight-bold">${demandQty.toLocaleString(undefined, {minimumFractionDigits: 0, maximumFractionDigits: 2})}</td>
                 <td class="text-center">
                     <span class="badge badge-pill badge-primary">${packets} Pkts</span>
+                    ${row.need_packets !== null && row.need_packets !== undefined ? `<div class="small text-muted text-nowrap" title="Packets needed for sowing, packets in stock (all locations), packets already on open orders">need ${parseInt(row.need_packets, 10) || 0} &middot; stock ${parseFloat(row.stock_qty) || 0} &middot; on order ${parseFloat(row.on_order_qty) || 0}</div>` : ''}
                 </td>
                 <td class="text-center font-weight-bold text-success">${changeDateFormatYmd_dMY(row.sowing_date)}</td>
                 <td class="text-center">

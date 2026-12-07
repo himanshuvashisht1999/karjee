@@ -1,4 +1,4 @@
-<?php require_once dirname(__DIR__) . "/connection.php"; ?>
+<?php require_once dirname(__DIR__) . "/connection.php"; require_once __DIR__ . "/po_common.php"; po_require_login_page(); ?>
 <!DOCTYPE html>
 <html lang="en">
 
@@ -273,8 +273,14 @@
                         </div>
                     </div>
                     <div class="col-12 col-sm-6 col-lg">
-                        <div class="card border-0 shadow-sm rounded-3 p-3 bg-white border-start border-success border-4 po-stat-card" data-status="Received" onclick="setPoStatusFilter('Received')" title="Click to view Received Orders">
-                            <span class="text-muted small text-uppercase font-monospace fw-bold">Received Orders</span>
+                        <div class="card border-0 shadow-sm rounded-3 p-3 bg-white border-start border-info border-4 po-stat-card" data-status="Partial" onclick="setPoStatusFilter('Partial')" title="Orders that got some goods and are still open for more">
+                            <span class="text-muted small text-uppercase font-monospace fw-bold">Part Received</span>
+                            <h3 class="fw-bold text-info mb-0 mt-1" id="statPartialOrders">0</h3>
+                        </div>
+                    </div>
+                    <div class="col-12 col-sm-6 col-lg">
+                        <div class="card border-0 shadow-sm rounded-3 p-3 bg-white border-start border-success border-4 po-stat-card" data-status="Received" onclick="setPoStatusFilter('Received')" title="Orders marked complete (nothing more to receive)">
+                            <span class="text-muted small text-uppercase font-monospace fw-bold">Received (Complete)</span>
                             <h3 class="fw-bold text-success mb-0 mt-1" id="statReceivedOrders">0</h3>
                         </div>
                     </div>
@@ -303,7 +309,8 @@
                                 <select id="filterStatus" class="form-select" onchange="handleFilterStatusChange()">
                                     <option value="">All Status</option>
                                     <option value="Draft" selected>Draft</option>
-                                    <option value="Received">Received</option>
+                                    <option value="Partial">Part received</option>
+                                    <option value="Received">Received (complete)</option>
                                     <option value="Cancelled">Cancelled</option>
                                 </select>
                             </div>
@@ -366,8 +373,8 @@
 
                             <div class="border-top pt-3 mb-3 d-flex justify-content-between align-items-center flex-wrap gap-2">
                                 <div>
-                                    <h6 class="fw-bold text-primary mb-0"><i class="fas fa-boxes-packing me-2"></i>Order Items & Unit Variants</h6>
-                                    <small class="text-muted d-block mt-1"><i class="fas fa-info-circle me-1 text-info"></i> Select items and pack units. Base & Purchase UOM definitions will be loaded automatically.</small>
+                                    <h6 class="fw-bold text-primary mb-0"><i class="fas fa-boxes-packing me-2"></i>Order Items</h6>
+                                    <small class="text-muted d-block mt-1"><i class="fas fa-info-circle me-1 text-info"></i> Order in the item's base unit or its alternate unit (e.g. 1 BOX = 10 NOS). The rate follows the unit; stock is always kept in the base unit.</small>
                                 </div>
                                 <button type="button" class="btn btn-outline-primary btn-sm rounded-2 fw-semibold" onclick="addItemRow()">
                                     <i class="fas fa-plus me-1"></i> Add Item Line
@@ -378,13 +385,12 @@
                                 <table class="table table-bordered table-sm align-middle" id="poItemsTable">
                                     <thead class="table-light">
                                         <tr>
-                                            <th style="width: 24%;">Item / Product</th>
-                                            <th style="width: 18%;">Unit / Pack Variant</th>
-                                            <th style="width: 13%;">Order UOM Mode</th>
-                                            <th style="width: 8%;" class="text-center">Quantity</th>
-                                            <th style="width: 10%;" class="text-end">Unit Price (₹)</th>
-                                            <th style="width: 8%;" class="text-center">GST %</th>
-                                            <th style="width: 15%;" class="text-end">Total (₹)</th>
+                                            <th style="width: 32%;">Item</th>
+                                            <th style="width: 16%;">Unit</th>
+                                            <th style="width: 10%;" class="text-center">Quantity</th>
+                                            <th style="width: 12%;" class="text-end">Rate per unit (₹)</th>
+                                            <th style="width: 12%;" class="text-center">GST %</th>
+                                            <th style="width: 14%;" class="text-end">Total (₹)</th>
                                             <th style="width: 4%;"></th>
                                         </tr>
                                     </thead>
@@ -682,11 +688,12 @@
                                 <table class="table table-bordered table-sm align-middle text-center" id="receiveTable">
                                     <thead class="table-dark small">
                                         <tr>
-                                            <th style="width: 30%;">Item / Product</th>
-                                            <th style="width: 8%;">Ordered</th>
-                                            <th style="width: 12%;">Receiving</th>
-                                            <th style="width: 13%;">Rate (₹)</th>
-                                            <th style="width: 12%;">GST %</th>
+                                            <th style="width: 27%;">Item / Product</th>
+                                            <th style="width: 7%;">Ordered</th>
+                                            <th style="width: 8%;">Received before</th>
+                                            <th style="width: 11%;">Receiving now</th>
+                                            <th style="width: 12%;">Rate per unit (₹)</th>
+                                            <th style="width: 10%;">GST %</th>
                                             <th style="width: 20%;">Total (₹)</th>
                                             <th style="width: 5%;"></th>
                                         </tr>
@@ -694,7 +701,7 @@
                                     <tbody id="receiveInputsBody" class="small"></tbody>
                                     <tfoot>
                                         <tr class="table-light">
-                                            <td colspan="7" class="text-start">
+                                            <td colspan="8" class="text-start">
                                                 <button type="button" class="btn btn-link btn-sm text-decoration-none"
                                                     onclick="addReceiveRow()">
                                                     <i class="fas fa-plus-circle"></i> Add Item not in PO
@@ -702,7 +709,7 @@
                                             </td>
                                         </tr>
                                         <tr class="fw-bold">
-                                            <td colspan="5" class="text-end">Invoice Total:</td>
+                                            <td colspan="6" class="text-end">Invoice Total:</td>
                                             <td id="recTotalDisplay" class="text-end">₹0.00</td>
                                             <td></td>
                                         </tr>
@@ -712,8 +719,21 @@
 
                             <div class="alert alert-info py-2 small mb-3">
                                 <i class="fas fa-info-circle me-1"></i>
-                                Note: You can change the quantity, rate, or GST % to match your physical invoice. New inventory
-                                will be added based on "Receiving" column.
+                                Change the quantity, rate or GST % to match the vendor's bill. Stock is added from the
+                                "Receiving now" column. You may receive more than ordered. The <i class="fas fa-times text-danger"></i>
+                                only takes a line off this bill; the order itself is not changed.
+                            </div>
+
+                            <div class="form-check border rounded p-2 ps-5 mb-3 bg-white" id="recCompleteBox">
+                                <input class="form-check-input" type="checkbox" id="recMarkComplete">
+                                <label class="form-check-label fw-bold text-dark" for="recMarkComplete">
+                                    This order is complete &mdash; no more goods will come
+                                </label>
+                                <div class="small text-muted">
+                                    Tick this with the last bill. The order is then closed as "Received" and nothing more can be
+                                    received against it. Leave it empty if more goods are still to come; the order stays
+                                    "Part received".
+                                </div>
                             </div>
 
                             <button type="button" class="btn btn-success w-100 fw-bold" onclick="submitReceive()">
@@ -807,181 +827,8 @@
         </div>
     </div>
 
-    <!-- New Item Modal -->
-    <div class="modal fade" id="newItemModal">
-        <div class="modal-dialog modal-xl" style="max-width: 95%;">
-            <div class="modal-content">
-                <div class="modal-header bg-success text-white">
-                    <h5 class="modal-title">Create New Item</h5>
-                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body">
-                    <form id="newItemForm">
-                        <input type="hidden" name="action" value="save_purchase_item">
-                        <input type="hidden" id="edit_item_id" name="item_id" value="">
-                        <div class="row g-3">
-                            <div class="col-md-8">
-                                <label class="form-label">Item / Product Name *</label>
-                                <input type="text" class="form-control" name="item_name" required id="pItemName">
-                            </div>
-                            <div class="col-md-4">
-                                <label class="form-label">SKU / Item Code</label>
-                                <input type="text" class="form-control" name="sku" id="pSku"
-                                    placeholder="Auto-generated if blank">
-                            </div>
-                            <div class="col-md-6">
-                                <div class="d-flex justify-content-between">
-                                    <label class="form-label">Category *</label>
-                                    <div>
-                                        <button class="btn btn-link btn-sm p-0 text-primary text-decoration-none me-2"
-                                            type="button" onclick="refreshCats()" title="Refresh Categories"><i
-                                                class="fas fa-sync-alt"></i></button>
-                                        <button class="btn btn-link btn-sm p-0 text-success text-decoration-none"
-                                            type="button" onclick="openAddCatModal()"><i class="fas fa-plus-circle"></i>
-                                            Add
-                                            New</button>
-                                    </div>
-                                </div>
-                                <select class="form-select" name="category_id" id="newItemCat" required
-                                    onchange="loadSubCats(this.value)">
-                                    <option value="">Select</option>
-                                </select>
-                            </div>
-                            <div class="col-md-6">
-                                <div class="d-flex justify-content-between">
-                                    <label class="form-label">Sub Category</label>
-                                    <div>
-                                        <button class="btn btn-link btn-sm p-0 text-primary text-decoration-none me-2"
-                                            type="button" onclick="refreshSubCats()" title="Refresh SubCategories"><i
-                                                class="fas fa-sync-alt"></i></button>
-                                        <button class="btn btn-link btn-sm p-0 text-success text-decoration-none"
-                                            type="button" onclick="openAddSubCatModal()"><i
-                                                class="fas fa-plus-circle"></i>
-                                            Add New</button>
-                                    </div>
-                                </div>
-                                <select class="form-select" name="subcategory_id" id="newItemSubCat">
-                                    <option value="">Select Category First</option>
-                                </select>
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label">HSN Code</label>
-                                <input type="text" class="form-control" name="hsn_code" id="pHsn">
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label">CGST %</label>
-                                <input type="number" step="0.01" class="form-control" name="cgst" id="pCgst"
-                                    value="0.00">
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label">SGST %</label>
-                                <input type="number" step="0.01" class="form-control" name="sgst" id="pSgst"
-                                    value="0.00">
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label">IGST %</label>
-                                <input type="number" step="0.01" class="form-control" name="igst" id="pIgst"
-                                    value="0.00">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label">Item Photo (Optional)</label>
-                                <input type="file" class="form-control" name="item_photo" id="pPhoto" accept="image/*">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label">Min Stock level</label>
-                                <input type="number" step="0.01" class="form-control" name="min_stock" id="pMinStock"
-                                    value="0.00">
-                            </div>
-                            <div class="col-12">
-                                <label class="form-label">Brief Description</label>
-                                <textarea class="form-control" name="description" id="pDesc" rows="2"></textarea>
-                            </div>
-
-                            <!-- Unit Variations Section -->
-                            <div class="col-12">
-                                <h6
-                                    class="border-bottom pb-2 mt-3 mb-3 text-primary d-flex justify-content-between align-items-center">
-                                    <span><i class="fas fa-layer-group me-2"></i>Unit & Price Variations</span>
-                                    <button type="button" class="btn btn-outline-primary btn-xs"
-                                        onclick="addUnitRow()"><i class="fas fa-plus"></i> Add Variation</button>
-                                </h6>
-                                <div class="table-responsive">
-                                    <table class="table table-bordered table-sm align-middle">
-                                        <thead class="table-light">
-                                            <tr>
-                                                <th style="width: 20%;">Unit</th>
-                                                <th style="width: 20%;">Size (e.g. 500g)</th>
-                                                <th style="width: 15%;">Qty/Pack</th>
-                                                <th style="width: 20%;">Pur. Price (₹)</th>
-                                                <th style="width: 20%;">MRP (₹)</th>
-                                                <th style="width: 5%;"></th>
-                                            </tr>
-                                        </thead>
-                                        <tbody id="unitVariationRows">
-                                            <!-- Dynamic rows here -->
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                        </div>
-                    </form>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="button" class="btn btn-success" onclick="saveNewItem()">Save New Item</button>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Quick Add Category Modal -->
-    <div class="modal fade" id="addCatModal" tabindex="-1" style="z-index: 2000;">
-        <div class="modal-dialog modal-sm">
-            <div class="modal-content">
-                <div class="modal-header bg-secondary text-white">
-                    <h6 class="modal-title">Add New Category</h6>
-                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body">
-                    <div class="mb-3">
-                        <label class="form-label small">Category Name</label>
-                        <input type="text" class="form-control" id="newCatName">
-                    </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-primary btn-sm w-100" onclick="saveQuickCat()">Save
-                        Category</button>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Quick Add SubCategory Modal -->
-    <div class="modal fade" id="addSubCatModal" tabindex="-1" style="z-index: 2000;">
-        <div class="modal-dialog modal-sm">
-            <div class="modal-content">
-                <div class="modal-header bg-secondary text-white">
-                    <h6 class="modal-title">Add New SubCategory</h6>
-                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body">
-                    <div class="mb-3">
-                        <label class="form-label small">Selected Category</label>
-                        <input type="text" class="form-control" id="targetCatName" readonly disabled>
-                        <input type="hidden" id="targetCatId">
-                    </div>
-                    <div class="mb-3">
-                        <label class="form-label small">SubCategory Name</label>
-                        <input type="text" class="form-control" id="newSubCatName">
-                    </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn btn-primary btn-sm w-100" onclick="saveQuickSubCat()">Save
-                        SubCategory</button>
-                </div>
-            </div>
-        </div>
-    </div>
+    <!-- Add / Edit item: shared Tally-style form (same as the Item Master page) -->
+    <?php include __DIR__ . '/partials/item_form_modal.php'; ?>
 
     <!-- Add New Supplier Modal -->
     <div class="modal fade" id="addSupplierModal" tabindex="-1" style="z-index: 1060;">
@@ -1089,6 +936,7 @@
     <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+    <script src="js/item_form.js?v=<?php echo filemtime(__DIR__ . '/js/item_form.js'); ?>"></script>
 
     <script>
         let itemsListOptions = "";
@@ -1158,10 +1006,6 @@
             // Wait for items to load before adding first row to avoid empty select2
             // logic inside loadItemsList handles initial row
 
-            // Load Modal Dropdowns once
-            $.post('ajax_po.php', { action: 'list_cats' }, function (res) {
-                $('#newItemCat').html(res.options);
-            }, 'json');
 
             loadLocations();
 
@@ -1174,9 +1018,6 @@
 
             $.fn.modal.Constructor.prototype.enforceFocus = function() {};
 
-            $('#newItemCat').select2({ theme: 'bootstrap-5', width: '100%', dropdownParent: $('#newItemCat').parent(), placeholder: 'Select...' });
-            $('#newItemSubCat').select2({ theme: 'bootstrap-5', width: '100%', dropdownParent: $('#newItemSubCat').parent(), placeholder: 'Select...' });
-            $('#newItemVendor').select2({ theme: 'bootstrap-5', width: '100%', dropdownParent: $('#newItemVendor').parent(), placeholder: 'Select...' });
 
             // Preload Transfer Items
             $.post('ajax_po.php', { action: 'list_items' }, function (res) {
@@ -1200,89 +1041,8 @@
                 });
             }
 
-            // GST Logic
-            $('#pCgst').on('input', function () {
-                let val = parseFloat($(this).val()) || 0;
-                if (val > 0) {
-                    $('#pSgst').val(val.toFixed(2)).prop('readonly', true);
-                    $('#pIgst').val('0.00');
-                } else {
-                    $('#pSgst').prop('readonly', false);
-                }
-            });
-
-            $('#pIgst').on('input', function () {
-                let val = parseFloat($(this).val()) || 0;
-                if (val > 0) {
-                    $('#pCgst').val('0.00');
-                    $('#pSgst').val('0.00').prop('readonly', false);
-                }
-            });
         });
 
-        function openNewItemModal() {
-            $('#newItemForm')[0].reset();
-            $('#edit_item_id').val('');
-            $('#newItemSubCat').html('<option value="">Select Category First</option>');
-            $('#unitVariationRows').empty();
-            $('#pSgst').prop('readonly', false); // Reset readonly
-            addUnitRow(); // Add at least one row
-            $('.modal-title', '#newItemModal').text('Add New Purchase Item');
-            new bootstrap.Modal('#newItemModal').show();
-        }
-
-        const unitOptions = `
-            <option value="Kg">Kg</option>
-            <option value="Gm">Gm</option>
-            <option value="mg">mg</option>
-            <option value="Ton">Ton</option>
-            <option value="Quintal">Quintal</option>
-            <option value="Litre">Litre</option>
-            <option value="mL">mL</option>
-            <option value="Nos">Nos</option>
-            <option value="Pcs">Pcs</option>
-            <option value="Packet">Packet</option>
-            <option value="Bag">Bag</option>
-            <option value="Box">Box</option>
-            <option value="Carton">Carton</option>
-            <option value="Bundle">Bundle</option>
-            <option value="Roll">Roll</option>
-            <option value="Tray">Tray</option>
-            <option value="Bottle">Bottle</option>
-            <option value="Can">Can</option>
-            <option value="Drum">Drum</option>
-            <option value="Pouch">Pouch</option>
-            <option value="Set">Set</option>
-            <option value="Pair">Pair</option>
-            <option value="Dozen">Dozen</option>
-            <option value="Meter">Meter</option>
-            <option value="Feet">Feet</option>
-            <option value="Sq Ft">Sq Ft</option>
-        `;
-
-        function addUnitRow(data = null) {
-            let rowId = Date.now() + Math.random();
-            let html = `
-            <tr id="unit_row_${rowId}">
-                <td>
-                    <select class="form-select form-select-sm" name="u_unit[]" required>
-                        <option value="">Select</option>
-                        ${unitOptions}
-                    </select>
-                </td>
-                <td><input type="text" class="form-control form-control-sm" name="u_size[]" value="${data ? data.unit_size : ''}" placeholder="e.g. 500g"></td>
-                <td><input type="number" step="0.01" class="form-control form-control-sm" name="u_pack_qty[]" value="${data ? data.pack_qty : '1.00'}"></td>
-                <td><input type="number" step="0.01" class="form-control form-control-sm" name="u_pur_price[]" value="${data ? data.purchase_price : '0.00'}"></td>
-                <td><input type="number" step="0.01" class="form-control form-control-sm" name="u_mrp[]" value="${data ? data.mrp : '0.00'}"></td>
-                <td class="text-center">
-                    <button type="button" class="btn btn-link btn-sm text-danger p-0" onclick="$('#unit_row_${rowId}').remove()"><i class="fas fa-times"></i></button>
-                </td>
-            </tr>`;
-            $('#unitVariationRows').append(html);
-            if (data) {
-                $('#unit_row_' + rowId).find('select[name="u_unit[]"]').val(data.unit);
-            }
-        }
 
         function loadItemMaster() {
             $.post('ajax_po.php', { action: 'list_item_master' }, function (res) {
@@ -1290,123 +1050,12 @@
             }, 'json');
         }
 
-        function editItem(id) {
-            $.post('ajax_po.php', { action: 'get_item_details', item_id: id }, function (res) {
-                if (res.status === 'success') {
-                    let item = res.data;
-                    $('#edit_item_id').val(item.item_id);
-                    $('#pItemName').val(item.item_name);
-                    $('#pSku').val(item.sku);
-                    $('#newItemCat').val(item.category_id).trigger('change');
-
-                    // Delay subcat selection to allow ajax load
-                    setTimeout(() => {
-                        $('#newItemSubCat').val(item.subcategory_id).trigger('change');
-                    }, 500);
-
-                    $('#pHsn').val(item.hsn_code);
-                    $('#pCgst').val(item.cgst);
-                    $('#pSgst').val(item.sgst);
-                    $('#pIgst').val(item.igst);
-                    $('#pPhoto').val(''); // Clear file input on edit
-                    $('#pMinStock').val(item.min_stock);
-                    $('#pDesc').val(item.description);
-
-                    // Trigger GST logic to set readonly if needed
-                    $('#pCgst').trigger('input');
-
-                    // Handle units
-                    $('#unitVariationRows').empty();
-                    if (item.units && item.units.length > 0) {
-                        item.units.forEach(u => addUnitRow(u));
-                    } else {
-                        addUnitRow();
-                    }
-
-                    $('.modal-title', '#newItemModal').text('Edit Purchase Item');
-                    new bootstrap.Modal('#newItemModal').show();
-                }
-            }, 'json');
-        }
-
-        // Quick Add Category/SubCat Logic
-        function openAddCatModal() {
-            $('#newCatName').val('');
-            new bootstrap.Modal('#addCatModal').show();
-        }
-
-        function saveQuickCat() {
-            let name = $('#newCatName').val().trim();
-            if (!name) return;
-            $.post('ajax_po.php', { action: 'save_quick_cat', name: name }, function (res) {
-                if (res.status === 'success') {
-                    Swal.fire('Added', 'Category created', 'success');
-                    $('#addCatModal').modal('hide');
-                    refreshCats(res.new_id);
-                } else {
-                    Swal.fire('Error', res.message, 'error');
-                }
-            }, 'json');
-        }
-
-        function refreshCats(selectedId = null) {
-            $.post('ajax_po.php', { action: 'list_cats' }, function (res) {
-                $('#newItemCat').html(res.options);
-                if (selectedId) {
-                    $('#newItemCat').val(selectedId).trigger('change');
-                }
-            }, 'json');
-        }
-
-        function openAddSubCatModal() {
-            let catId = $('#newItemCat').val();
-            let catName = $('#newItemCat option:selected').text();
-            if (!catId) {
-                Swal.fire('Select Category', 'Please select a parent category first.', 'warning');
-                return;
-            }
-            $('#targetCatId').val(catId);
-            $('#targetCatName').val(catName);
-            $('#newSubCatName').val('');
-            new bootstrap.Modal('#addSubCatModal').show();
-        }
-
-        function saveQuickSubCat() {
-            let name = $('#newSubCatName').val().trim();
-            let catId = $('#targetCatId').val();
-            if (!name || !catId) return;
-            $.post('ajax_po.php', { action: 'save_quick_subcat', name: name, category_id: catId }, function (res) {
-                if (res.status === 'success') {
-                    Swal.fire('Added', 'SubCategory created', 'success');
-                    $('#addSubCatModal').modal('hide');
-                    loadSubCats(catId);
-                    setTimeout(() => { $('#newItemSubCat').val(res.new_id).trigger('change'); }, 500);
-                } else {
-                    Swal.fire('Error', res.message, 'error');
-                }
-            }, 'json');
-        }
-
-        function refreshSubCats() {
-            let catId = $('#newItemCat').val();
-            if (catId) {
-                loadSubCats(catId);
-            } else {
-                Swal.fire('Note', 'Select a category first to refresh sub-categories', 'info');
-            }
-        }
-
-        function loadSubCats(catKb) {
-            $.post('ajax_po.php', { action: 'list_subcats', cat_id: catKb }, function (res) {
-                $('#newItemSubCat').html(res.options).trigger('change');
-            }, 'json');
-        }
 
         // Modified to populate dropdowns
         function loadVendors() {
             $.post('ajax_po.php', { action: 'list_vendors' }, function (res) {
+                poCompanyState = res.company_state || '';
                 $('#poVendor').html(res.options).trigger('change');
-                $('#newItemVendor').html(res.options).trigger('change'); // Also populate in New Item Modal
             }, 'json');
         }
 
@@ -1446,7 +1095,7 @@
         }
 
         // Modified to handle Select2 re-init
-        function loadItemsList() {
+        function loadItemsList(done) {
             $.post('ajax_po.php', { action: 'list_items' }, function (res) {
                 if (res && res.items) {
                     cachedTransferItems = res.items;
@@ -1465,6 +1114,7 @@
                 } else {
                     initSelect2(); // Re-init existing
                 }
+                if (typeof done === 'function') done();
             }, 'json');
         }
 
@@ -1478,43 +1128,53 @@
         });
         */
 
-        function saveNewItem() {
-            let form = $('#newItemForm');
-            if (!form[0].checkValidity()) {
-                form[0].reportValidity();
-                return;
-            }
-
-            let formData = new FormData(form[0]);
-
-            $.ajax({
-                url: 'ajax_po.php',
-                type: 'POST',
-                data: formData,
-                processData: false,
-                contentType: false,
-                dataType: 'json',
-                success: function (res) {
-                    if (res.status === 'success') {
-                        Swal.fire('Saved', res.message, 'success');
-                        $('#newItemModal').modal('hide');
-                        form[0].reset();
-
-                        loadItemsList();
-                        if ($('#items-tab').hasClass('active')) {
-                            loadItemMaster();
-                        }
-                    } else {
-                        Swal.fire('Error', res.message, 'error');
-                    }
+        // the shared item form (js/item_form.js) calls this after a save
+        // (an item made from an order line is picked in that line)
+        window.onItemSaved = function (res) {
+            let rowId = poPendingItemRow;
+            poPendingItemRow = null;
+            loadItemsList(function () {
+                if (rowId && res && res.new_id && $('#row_' + rowId).length) {
+                    $('#row_' + rowId + ' .item-select').val(String(res.new_id)).trigger('change');
                 }
             });
+            if ($('#items-tab').hasClass('active')) {
+                loadItemMaster();
+            }
+        };
+
+        // ---------- Order lines (Tally style) ----------
+        // Each item has a base unit (stock is counted in it) and may have one alternate unit:
+        // "1 BOX = 10 NOS". A line is ordered in either unit; the rate follows the unit chosen.
+        // The server takes the conversion from the item master, not from this page.
+        let poCompanyState = '';
+        let poPendingItemRow = null;     // order line that asked for "Create New Item"
+
+        function poFmt(n) {
+            n = parseFloat(n) || 0;
+            return String(Math.round(n * 10000) / 10000);
+        }
+
+        function poStepFor(dec) {
+            dec = parseInt(dec, 10) || 0;
+            return dec <= 0 ? '1' : (1 / Math.pow(10, dec)).toFixed(dec);
+        }
+
+        // "CGST 9% + SGST 9%" or "IGST 18%" from the vendor's GSTIN state
+        function poGstSplitText(rate) {
+            rate = parseFloat(rate) || 0;
+            if (rate <= 0) return '';
+            let st = String($('#poVendor option:selected').data('state') || '');
+            if (st && poCompanyState && st !== poCompanyState) {
+                return 'IGST ' + poFmt(rate) + '% (other state)';
+            }
+            return 'CGST ' + poFmt(rate / 2) + '% + SGST ' + poFmt(rate / 2) + '%' + (st ? '' : ' (vendor GSTIN not set)');
         }
 
         function addItemRow() {
-            let rowId = Date.now();
+            let rowId = Date.now() + Math.floor(Math.random() * 1000);
             let html = `
-            <tr class="item-row" id="row_${rowId}" data-conversion_factor="1.0000" data-pack_price="0.00" data-cgst="0" data-sgst="0" data-igst="0" data-gst_percent="0">
+            <tr class="item-row" id="row_${rowId}" data-row-id="${rowId}">
                 <td>
                     <select class="form-select form-select-sm item-select" name="item_id[]" required onchange="handleItemChange(this, ${rowId})">
                         ${itemsListOptions}
@@ -1522,24 +1182,21 @@
                     <div class="uom-info-container mt-1" id="uom_info_${rowId}"></div>
                 </td>
                 <td>
-                    <select class="form-select form-select-sm item-unit-select" name="item_unit_id[]" required onchange="handleUnitChange(this, ${rowId})">
-                        <option value="">Select Item First</option>
+                    <select class="form-select form-select-sm item-uom-mode" name="uom_mode[]" onchange="applyUnitMode(${rowId})">
+                        <option value="BASE">Select item first</option>
                     </select>
                 </td>
                 <td>
-                    <select class="form-select form-select-sm item-uom-mode" name="uom_mode[]" onchange="handleUomModeChange(this, ${rowId})">
-                        <option value="BASE">Base UOM</option>
-                        <option value="PURCHASE">Purchase UOM</option>
-                    </select>
+                    <input type="number" class="form-control form-control-sm item-qty text-center" name="qty[]" min="0" step="1" value="1" oninput="calculateTotal()">
+                    <span class="super-small text-muted d-block text-center base-hint"></span>
                 </td>
                 <td>
-                    <input type="number" class="form-control form-control-sm item-qty text-center" name="qty[]" min="0.01" step="0.01" value="1.00" oninput="calculateTotal()">
+                    <input type="number" class="form-control form-control-sm item-price text-end" name="price[]" min="0" step="0.01" value="0.00" oninput="onRateInput(${rowId})">
+                    <span class="super-small text-muted d-block text-end rate-hint"></span>
                 </td>
                 <td>
-                    <input type="number" class="form-control form-control-sm item-price text-end" name="price[]" min="0" step="0.01" value="0.00" oninput="calculateTotal()">
-                </td>
-                <td>
-                    <input type="number" class="form-control form-control-sm item-gst text-center" name="gst_percent[]" min="0" max="100" step="0.01" value="0.00" oninput="calculateTotal()">
+                    <input type="number" class="form-control form-control-sm item-gst text-center" name="gst_percent[]" min="0" max="100" step="0.01" value="0" oninput="calculateTotal()">
+                    <span class="super-small text-muted d-block text-center gst-split"></span>
                 </td>
                 <td class="text-end">
                     <span class="fw-bold line-total d-block">₹0.00</span>
@@ -1551,131 +1208,116 @@
             </tr>`;
             $('#itemRows').append(html);
             $('#row_' + rowId).find('.item-select').select2({ theme: 'bootstrap-5', width: '100%', placeholder: 'Select or Search Item' });
+            return rowId;
+        }
+
+        function resetItemRow(rowId) {
+            let row = $('#row_' + rowId);
+            row.removeData('base alt factor base-dec alt-dec rate-base');
+            row.find('.item-uom-mode').html('<option value="BASE">Select item first</option>');
+            row.find('.item-qty').attr('step', '1').val('1');
+            row.find('.item-price').val('0.00');
+            row.find('.item-gst').val('0');
+            $('#uom_info_' + rowId).empty();
+            calculateTotal();
         }
 
         function handleItemChange(itemSelect, rowId) {
             let itemId = $(itemSelect).val();
-            let unitSelect = $(`#row_${rowId} .item-unit-select`);
-            let uomModeSelect = $(`#row_${rowId} .item-uom-mode`);
-            let uomContainer = $(`#uom_info_${rowId}`);
-            let gstInput = $(`#row_${rowId} .item-gst`);
+            let row = $('#row_' + rowId);
 
             if (itemId === 'NEW_ITEM') {
                 $(itemSelect).val('').trigger('change.select2');
+                poPendingItemRow = rowId;
                 openNewItemModal();
                 return;
             }
-
             if (!itemId) {
-                unitSelect.html('<option value="">Select Item First</option>');
-                uomContainer.empty();
-                $(`#row_${rowId}`).data('conversion_factor', 1.0000).data('pack_price', 0.00).data('pack_qty', 1.00)
-                    .data('cgst', 0).data('sgst', 0).data('igst', 0).data('gst_percent', 0);
-                gstInput.val('0.00');
-                calculateTotal();
+                resetItemRow(rowId);
                 return;
             }
 
             $.post('ajax_po.php', { action: 'get_item_details', item_id: itemId }, function (res) {
-                if (res.status === 'success') {
-                    let units = res.data.units;
-                    let baseUom = res.data.base_uom || 'Unit';
-                    let purUom = res.data.purchase_uom || 'Box';
-                    let factor = parseFloat(res.data.conversion_factor) || 1.0000;
-
-                    let cgst = parseFloat(res.data.cgst) || 0;
-                    let sgst = parseFloat(res.data.sgst) || 0;
-                    let igst = parseFloat(res.data.igst) || 0;
-                    let tax_percent = parseFloat(res.data.tax_percent) || 0;
-
-                    let effectiveGst = 0;
-                    if (igst > 0) {
-                        effectiveGst = igst;
-                    } else if (cgst > 0 || sgst > 0) {
-                        effectiveGst = cgst + sgst;
-                    } else if (tax_percent > 0) {
-                        effectiveGst = tax_percent;
-                    }
-
-                    $(`#row_${rowId}`)
-                        .data('base_uom', baseUom)
-                        .data('purchase_uom', purUom)
-                        .data('conversion_factor', factor)
-                        .data('cgst', cgst)
-                        .data('sgst', sgst)
-                        .data('igst', igst)
-                        .data('gst_percent', effectiveGst);
-
-                    gstInput.val(effectiveGst.toFixed(2));
-
-                    // Update UOM Mode option labels
-                    uomModeSelect.html(`
-                        <option value="BASE">Base UOM (${baseUom})</option>
-                        <option value="PURCHASE">Purchase UOM (${purUom})</option>
-                    `);
-
-                    let options = '<option value="">Select Unit</option>';
-                    if (units && units.length > 0) {
-                        units.forEach(u => {
-                            options += `<option value="${u.item_unit_id}" data-price="${u.purchase_price}" data-pack_qty="${u.pack_qty}">${u.unit} (${u.unit_size} - Pack: ${u.pack_qty}) - ₹${u.purchase_price}</option>`;
-                        });
-                    }
-                    unitSelect.html(options);
-
-                    // Auto select first unit if available
-                    if (units && units.length > 0) {
-                        unitSelect.val(units[0].item_unit_id).trigger('change');
-                    }
-
-                    // Show UOM Master Info Badge + GST Info
-                    let gstBadgeText = effectiveGst > 0 ? `${effectiveGst}%` : '0%';
-                    if (cgst > 0 || sgst > 0) {
-                        gstBadgeText += ` (CGST: ${cgst}%, SGST: ${sgst}%)`;
-                    } else if (igst > 0) {
-                        gstBadgeText += ` (IGST: ${igst}%)`;
-                    }
-
-                    uomContainer.html(`
-                        <span class="uom-badge me-1"><i class="fas fa-ruler me-1 text-primary"></i>Base: <strong>${baseUom}</strong></span>
-                        <span class="uom-badge me-1"><i class="fas fa-shopping-bag me-1 text-success"></i>Pur: <strong>${purUom}</strong></span>
-                        <span class="uom-badge me-1"><i class="fas fa-calculator me-1 text-info"></i>Factor: <strong>${factor}</strong></span>
-                        <span class="uom-badge"><i class="fas fa-percent me-1 text-warning"></i>GST: <strong>${gstBadgeText}</strong></span>
-                    `);
-
-                    calculateTotal();
+                if (res.status !== 'success') {
+                    Swal.fire('Error', res.message || 'Item details could not be loaded.', 'error');
+                    return;
                 }
+                let d = res.data;
+                let base = d.base_uom || 'NOS';
+                let alt = d.alt_uom || '';
+                let factor = parseFloat(d.alt_factor) || 1;
+                row.data('base', base).data('alt', alt).data('factor', factor)
+                    .data('base-dec', parseInt(d.base_decimals, 10) || 0)
+                    .data('alt-dec', parseInt(d.alt_decimals, 10) || 0)
+                    .data('rate-base', parseFloat(d.purchase_price) || 0);
+
+                // unit choice: base unit, and the alternate unit when "1 ALT = x BASE" is set
+                let opts = `<option value="BASE">${escHtml(base)}</option>`;
+                if (alt) {
+                    opts += `<option value="PURCHASE">${escHtml(alt)} (1 ${escHtml(alt)} = ${poFmt(factor)} ${escHtml(base)})</option>`;
+                }
+                row.find('.item-uom-mode').html(opts).val(alt ? 'PURCHASE' : 'BASE');
+
+                // GST rate from the item (only when Taxable); the split follows the vendor
+                let tax = d.gst_taxability || '';
+                let rate = (tax === 'Taxable' || (tax === '' && parseFloat(d.tax_percent) > 0)) ? (parseFloat(d.tax_percent) || 0) : 0;
+                row.find('.item-gst').val(poFmt(rate));
+
+                let info = '';
+                if (d.unit_size) info += `<span class="uom-badge me-1"><i class="fas fa-box me-1 text-success"></i>Pack: <strong>${escHtml(d.unit_size)}</strong></span>`;
+                info += `<span class="uom-badge me-1"><i class="fas fa-ruler me-1 text-primary"></i>Stock in <strong>${escHtml(base)}</strong></span>`;
+                if (tax === 'Exempt' || tax === 'Nil Rated') info += `<span class="uom-badge me-1">GST: <strong>${tax}</strong></span>`;
+                if (tax === '') info += `<span class="badge bg-warning-subtle text-dark border super-small me-1">GST not set in item</span>`;
+                if (d.conversion_missing) {
+                    info += `<div class="super-small text-danger mt-1">1 ${escHtml(d.purchase_uom)} = ? ${escHtml(base)} is not filled in the item, so it can be ordered in ${escHtml(base)} only.</div>`;
+                }
+                $('#uom_info_' + rowId).html(info);
+
+                applyUnitMode(rowId);
             }, 'json');
         }
 
-        function handleUnitChange(unitSelect, rowId) {
-            let selectedOpt = $(unitSelect).find(':selected');
-            let price = parseFloat(selectedOpt.data('price')) || 0;
-            let packQty = parseFloat(selectedOpt.data('pack_qty')) || 1.0;
-
-            $(`#row_${rowId}`).data('pack_price', price).data('pack_qty', packQty);
-            handleUomModeChange($(`#row_${rowId} .item-uom-mode`), rowId);
-        }
-
-        function handleUomModeChange(modeSelect, rowId) {
-            let mode = $(modeSelect).val();
-            let selectedOpt = $(`#row_${rowId} .item-unit-select option:selected`);
-            let selectedPrice = parseFloat(selectedOpt.data('price')) || 0;
-            let selectedPackQty = parseFloat(selectedOpt.data('pack_qty')) || 1.0;
-
-            let storedPackPrice = parseFloat($(`#row_${rowId}`).data('pack_price')) || 0;
-            let packPrice = storedPackPrice > 0 ? storedPackPrice : selectedPrice;
-
-            let factor = parseFloat($(`#row_${rowId}`).data('conversion_factor')) || 1.0;
-            let effectiveFactor = (factor > 1) ? factor : (selectedPackQty > 1 ? selectedPackQty : 1.0);
-
-            if (mode === 'PURCHASE') {
-                let purPrice = packPrice * effectiveFactor;
-                $(`#row_${rowId} .item-price`).val(purPrice.toFixed(2));
-            } else {
-                $(`#row_${rowId} .item-price`).val(packPrice.toFixed(2));
-            }
+        // unit changed: rate and quantity step follow the unit
+        function applyUnitMode(rowId) {
+            let row = $('#row_' + rowId);
+            if (!row.data('base')) return;
+            let isAlt = row.find('.item-uom-mode').val() === 'PURCHASE';
+            let factor = isAlt ? (parseFloat(row.data('factor')) || 1) : 1;
+            let dec = isAlt ? row.data('alt-dec') : row.data('base-dec');
+            let step = poStepFor(dec);
+            row.find('.item-qty').attr('step', step).attr('min', step);
+            let rateBase = parseFloat(row.data('rate-base')) || 0;
+            row.find('.item-price').val((rateBase * factor).toFixed(2));
             calculateTotal();
         }
+
+        // rate typed: remember it per base unit so a unit change converts it
+        function onRateInput(rowId) {
+            let row = $('#row_' + rowId);
+            let isAlt = row.find('.item-uom-mode').val() === 'PURCHASE';
+            let factor = isAlt ? (parseFloat(row.data('factor')) || 1) : 1;
+            row.data('rate-base', (parseFloat(row.find('.item-price').val()) || 0) / factor);
+            calculateTotal();
+        }
+
+        // decimals allowed by the line's unit; '' when the quantity is fine
+        function poQtyError(row) {
+            if (!row.data('base')) return '';
+            let isAlt = row.find('.item-uom-mode').val() === 'PURCHASE';
+            let unit = isAlt ? row.data('alt') : row.data('base');
+            let dec = parseInt(isAlt ? row.data('alt-dec') : row.data('base-dec'), 10) || 0;
+            let qty = parseFloat(row.find('.item-qty').val()) || 0;
+            let p = Math.pow(10, dec);
+            if (Math.abs(Math.round(qty * p) / p - qty) > 1e-9) {
+                return dec === 0 ? `${unit} is counted in whole numbers` : `${unit} allows ${dec} decimal places`;
+            }
+            return '';
+        }
+
+        // vendor changed: the GST split (CGST + SGST or IGST) changes
+        $(document).on('change', '#poVendor', function () {
+            calculateTotal();
+        });
 
         // ... LoadPOs, calculateTotal, submitPO, viewPO, receivePO, submitReceive ...
 
@@ -1719,6 +1361,7 @@
                 if (res.stats) {
                     $('#statTotalOrders').text(res.stats.total || 0);
                     $('#statDraftOrders').text(res.stats.draft || 0);
+                    $('#statPartialOrders').text(res.stats.partial || 0);
                     $('#statReceivedOrders').text(res.stats.received || 0);
                     $('#statCancelledOrders').text(res.stats.cancelled || 0);
                     $('#statTotalValue').text(res.stats.total_val || '₹0.00');
@@ -1741,16 +1384,29 @@
             let grandTotal = 0;
 
             $('.item-row').each(function () {
-                let qty = parseFloat($(this).find('.item-qty').val()) || 0;
-                let price = parseFloat($(this).find('.item-price').val()) || 0;
-                let gstPercent = parseFloat($(this).find('.item-gst').val()) || 0;
+                let row = $(this);
+                let qty = parseFloat(row.find('.item-qty').val()) || 0;
+                let price = parseFloat(row.find('.item-price').val()) || 0;
+                let gstPercent = parseFloat(row.find('.item-gst').val()) || 0;
 
-                let taxable = qty * price;
-                let gstAmt = taxable * (gstPercent / 100);
+                let taxable = Math.round(qty * price * 100) / 100;
+                let gstAmt = Math.round(taxable * gstPercent) / 100;
                 let lineTotal = taxable + gstAmt;
 
-                $(this).find('.line-total').text('₹' + lineTotal.toFixed(2));
-                $(this).find('.line-tax-detail').html(`Taxable: ₹${taxable.toFixed(2)} | GST: ₹${gstAmt.toFixed(2)}`);
+                row.find('.line-total').text('₹' + lineTotal.toFixed(2));
+                row.find('.line-tax-detail').html(`Taxable: ₹${taxable.toFixed(2)} | GST: ₹${gstAmt.toFixed(2)}`);
+                row.find('.gst-split').text(poGstSplitText(gstPercent));
+
+                // "= 20 NOS" under the quantity and "₹5 per NOS" under the rate when ordered in the alternate unit
+                let isAlt = row.find('.item-uom-mode').val() === 'PURCHASE' && row.data('alt');
+                let factor = parseFloat(row.data('factor')) || 1;
+                let err = poQtyError(row);
+                if (err) {
+                    row.find('.base-hint').html(`<span class="text-danger">${escHtml(err)}</span>`);
+                } else {
+                    row.find('.base-hint').text(isAlt ? '= ' + poFmt(qty * factor) + ' ' + row.data('base') : '');
+                }
+                row.find('.rate-hint').text(isAlt ? '₹' + (price / factor).toFixed(2) + ' per ' + row.data('base') : '');
 
                 totalTaxable += taxable;
                 totalGst += gstAmt;
@@ -1770,41 +1426,29 @@
             }
 
             let items = [];
+            let problems = [];
             $('.item-row').each(function () {
-                let id = $(this).find('.item-select').val();
-                let unit_id = $(this).find('.item-unit-select').val();
-                let uom_mode = $(this).find('.item-uom-mode').val() || 'BASE';
-                let conversion_factor = $(this).data('conversion_factor') || 1.0;
-                let qty = parseFloat($(this).find('.item-qty').val()) || 0;
-                let price = parseFloat($(this).find('.item-price').val()) || 0;
-                let gst_percent = parseFloat($(this).find('.item-gst').val()) || 0;
-                let cgst = parseFloat($(this).data('cgst')) || 0;
-                let sgst = parseFloat($(this).data('sgst')) || 0;
-                let igst = parseFloat($(this).data('igst')) || 0;
-
-                let taxable = qty * price;
-                let gst_amount = taxable * (gst_percent / 100);
-                let total_price = taxable + gst_amount;
-
-                if (id && id !== 'NEW_ITEM') {
-                    items.push({ 
-                        seed_id: id, 
-                        unit_id: unit_id, 
-                        uom_mode: uom_mode, 
-                        conversion_factor: conversion_factor, 
-                        qty: qty, 
-                        price: price,
-                        gst_percent: gst_percent,
-                        cgst_percent: cgst,
-                        sgst_percent: sgst,
-                        igst_percent: igst,
-                        taxable_amount: taxable,
-                        gst_amount: gst_amount,
-                        total_price: total_price
-                    });
-                }
+                let row = $(this);
+                let id = row.find('.item-select').val();
+                if (!id || id === 'NEW_ITEM') return;
+                let name = row.find('.item-select option:selected').text();
+                let qty = parseFloat(row.find('.item-qty').val()) || 0;
+                if (qty <= 0) { problems.push(`${name}: enter a quantity.`); return; }
+                let err = poQtyError(row);
+                if (err) { problems.push(`${name}: ${err}.`); return; }
+                items.push({
+                    item_id: id,
+                    uom_mode: row.find('.item-uom-mode').val() === 'PURCHASE' ? 'PURCHASE' : 'BASE',
+                    qty: qty,
+                    price: parseFloat(row.find('.item-price').val()) || 0,
+                    gst_percent: parseFloat(row.find('.item-gst').val()) || 0
+                });
             });
 
+            if (problems.length) {
+                Swal.fire('Please check', problems.map(escHtml).join('<br>'), 'warning');
+                return;
+            }
             if (items.length === 0) {
                 Swal.fire('Error', 'Please add at least one item', 'error');
                 return;
@@ -1820,6 +1464,7 @@
                 if (res.status == 'success') {
                     Swal.fire('Created!', res.message, 'success');
                     $('#createPOForm')[0].reset();
+                    $('#poVendor').val('').trigger('change');
                     $('#itemRows').empty();
                     new bootstrap.Tab(document.querySelector('#orders-tab')).show();
                     loadPOs();
@@ -1886,7 +1531,9 @@
                     $('#viewDate').text(po.po_date);
                     let st = (po.status || 'Draft').toLowerCase();
                     let badgeClass = (st == 'received' ? 'success' : (st == 'cancelled' ? 'danger' : (st == 'partial' ? 'warning' : 'primary')));
-                    $('#viewStatus').text(po.status).attr('class', 'badge bg-' + badgeClass);
+                    let stText = (st == 'partial') ? 'Part received' : (st == 'received' ? 'Received (complete)' : po.status);
+                    if (st == 'received' && po.completed_by) stText += ' - by ' + po.completed_by;
+                    $('#viewStatus').text(stText).attr('class', 'badge bg-' + badgeClass);
                     if (st === 'draft') {
                         $('#modalPoPdfBtn').removeClass('d-none').attr('href', 'generate_po_pdf.php?po_id=' + id);
                     } else {
@@ -1946,15 +1593,43 @@
         window.previewInvoice = previewInvoice;
         window.printInvoiceDocument = printInvoiceDocument;
 
+        function escHtml(s) {
+            return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        // Tick "order complete" by itself when every order line will be fully received with this bill
+        // (only until the user touches the box).
+        let recCompleteTouched = false;
+        function updateCompleteHint() {
+            if (recCompleteTouched) return;
+            let rows = $('.rec-row[data-po-item-id!=""]');
+            if (rows.length === 0) { $('#recMarkComplete').prop('checked', false); return; }
+            let allDone = true;
+            rows.each(function () {
+                let ordered = parseFloat($(this).data('ordered')) || 0;
+                let before = parseFloat($(this).data('received-before')) || 0;
+                let now = parseFloat($(this).find('.rec-qty').val()) || 0;
+                if (before + now < ordered) allDone = false;
+            });
+            $('#recMarkComplete').prop('checked', allDone);
+        }
+
         function receivePO(id) {
             $.post('ajax_po.php', { action: 'get_po', po_id: id }, function (res) {
                 if (res.status == 'success') {
                     let po = res.data;
+                    let st = (po.status || 'Draft');
+                    if (st === 'Received' || st === 'Cancelled') {
+                        Swal.fire('Cannot receive', st === 'Received'
+                            ? 'This order is marked complete. Nothing more can be received against it.'
+                            : 'This order is cancelled.', 'info');
+                        return;
+                    }
                     $('#viewPoNum').text(po.po_number);
                     $('#viewVendor').text(po.VendorName);
                     $('#viewDate').text(po.po_date);
-                    let badgeClass = (po.status == 'Received' ? 'success' : (po.status == 'Partial' ? 'warning' : 'primary'));
-                    $('#viewStatus').text(po.status).attr('class', 'badge bg-' + badgeClass);
+                    let badgeClass = (st == 'Partial' ? 'info' : 'warning');
+                    $('#viewStatus').text(st == 'Partial' ? 'Part received' : st).attr('class', 'badge bg-' + badgeClass);
                     $('#modalPoPdfBtn').addClass('d-none');
                     $('#viewReceiptsContainer').html(po.receipts_html || '');
                     $('#viewItemsBody').html(po.items_html);
@@ -1962,6 +1637,8 @@
                     $('#receivePoId').val(id);
                     $('#recInvoiceNo').val('');
                     $('#receiveInputsBody').empty();
+                    recCompleteTouched = false;
+                    $('#recMarkComplete').prop('checked', false);
 
                     $.post('ajax_po.php', { action: 'list_locations' }, function (locRes) {
                         let locHtml = `<select class="form-select form-select-sm border-primary" id="receiveLocation" required>
@@ -1971,49 +1648,54 @@
                     }, 'json');
 
                     let html = "";
+                    recVendorState = String(po.vendor_state || '');
+                    if (po.company_state) poCompanyState = String(po.company_state);
                     if (po.items && po.items.length > 0) {
                         po.items.forEach(item => {
-                            let remaining = (parseFloat(item.quantity) || 0) - (parseFloat(item.received_qty) || 0);
-                            if (remaining > 0) {
-                                let uomModeText = item.uom_mode === 'PURCHASE' ? (item.purchase_uom || 'PURCHASE') : (item.base_uom || 'BASE');
-                                let uomBadge = `<span class="badge bg-light text-dark border super-small me-1"><i class="fas fa-ruler-combined me-1 text-primary"></i>${uomModeText}</span>`;
-                                let trackingInfo = "";
-                                if (item.batch_required == 1) trackingInfo += `<span class="badge bg-info-subtle text-info border super-small me-1"><i class="fas fa-barcode me-1"></i>Batch Req</span>`;
-                                if (item.expiry_required == 1) trackingInfo += `<span class="badge bg-danger-subtle text-danger border super-small me-1"><i class="fas fa-calendar-times me-1"></i>Expiry Req</span>`;
-                                if (item.serial_required == 1) trackingInfo += `<span class="badge bg-secondary-subtle text-dark border super-small me-1"><i class="fas fa-hashtag me-1"></i>Serial Req</span>`;
+                            // quantities are in the order line's unit (base unit, or the alternate unit e.g. BOX)
+                            let ordered = parseFloat(item.quantity) || 0;
+                            let receivedBefore = parseFloat(item.received_qty) || 0;
+                            let remaining = Math.max(0, ordered - receivedBefore);
+                            // every line is shown: more than ordered may be received until the order is complete
+                            let unit = item.line_uom || item.base_uom || '';
+                            let factor = item.conversion_text ? (parseFloat(item.conversion_factor) || 1) : 1;
+                            let unitBadge = `<span class="badge bg-light text-dark border super-small me-1"><i class="fas fa-ruler-combined me-1 text-primary"></i>${escHtml(unit)}${item.conversion_text ? ' &middot; ' + escHtml(item.conversion_text) : ''}</span>`;
+                            let gstPercent = parseFloat(item.gst_percent) || 0;
 
-                                let gstPercent = parseFloat(item.gst_percent) || 0;
-                                if (gstPercent === 0) {
-                                    let cgst = parseFloat(item.m_cgst) || 0;
-                                    let sgst = parseFloat(item.m_sgst) || 0;
-                                    let igst = parseFloat(item.m_igst) || 0;
-                                    let tax_pct = parseFloat(item.m_tax_percent) || 0;
-                                    if (igst > 0) gstPercent = igst;
-                                    else if (cgst > 0 || sgst > 0) gstPercent = cgst + sgst;
-                                    else if (tax_pct > 0) gstPercent = tax_pct;
-                                }
+                            let noItem = !(parseInt(item.item_id) > 0);
+                            let noItemNote = noItem ? `<div class="super-small text-danger">This seed has no item in the Item Master yet; one is made when you save.</div>` : '';
+                            let doneNote = (remaining <= 0) ? `<span class="badge bg-success-subtle text-success border super-small ms-1">fully received</span>` : '';
 
-                                html += `
-                                <tr class="rec-row" data-po-item-id="${item.po_item_id}" data-cgst="${item.cgst_percent || 0}" data-sgst="${item.sgst_percent || 0}" data-igst="${item.igst_percent || 0}">
-                                    <td class="text-start">
-                                        <div class="fw-bold text-dark">${item.item_name} <small class="text-muted">(${item.sku})</small></div>
-                                        <div class="mt-1">${uomBadge}${trackingInfo}</div>
-                                        <small class="text-muted super-small">Ordered: <strong>${item.quantity}</strong> | Previously Rec'd: <strong>${item.received_qty}</strong></small>
-                                    </td>
-                                    <td><span class="badge bg-light text-dark border">${item.quantity}</span></td>
-                                    <td><input type="number" class="form-control form-control-sm rec-qty" value="${remaining}" oninput="calculateRecTotal()" data-item-id="${item.item_id || item.matched_item_id || item.seed_id}" data-seed-id="${item.seed_id}" data-master-seed-id="${item.master_seed_id || ''}" data-unit-id="${item.unit_id}"></td>
-                                    <td><input type="number" class="form-control form-control-sm rec-price" value="${item.unit_price}" oninput="calculateRecTotal()"></td>
-                                    <td><input type="number" class="form-control form-control-sm rec-gst" value="${gstPercent.toFixed(2)}" oninput="calculateRecTotal()"></td>
-                                    <td class="text-end">
-                                        <span class="fw-bold rec-line-total d-block">₹0.00</span>
-                                        <span class="super-small text-muted rec-line-tax-detail">Taxable: ₹0.00</span>
-                                    </td>
-                                    <td><button type="button" class="btn btn-link link-danger p-0" onclick="removeReceiveRow(this)" title="Remove item entry"><i class="fas fa-times"></i></button></td>
-                                </tr>`;
-                            }
+                            html += `
+                            <tr class="rec-row" data-po-item-id="${item.po_item_id}" data-ordered="${ordered}" data-received-before="${receivedBefore}"
+                                data-factor="${factor}" data-unit="${escHtml(unit)}" data-base="${escHtml(item.base_uom || '')}"
+                                data-dec="${parseInt(item.line_decimals, 10) || 0}" data-base-dec="${parseInt(item.base_decimals, 10) || 0}">
+                                <td class="text-start">
+                                    <div class="fw-bold text-dark">${escHtml(item.item_name)} <small class="text-muted">${item.sku ? '(' + escHtml(item.sku) + ')' : ''}</small>${doneNote}</div>
+                                    <div class="mt-1">${unitBadge}</div>
+                                    ${noItemNote}
+                                    ${recTrackInputs(item.batch_required == 1, item.expiry_required == 1)}
+                                </td>
+                                <td><span class="badge bg-light text-dark border">${poFmt(ordered)} ${escHtml(unit)}</span></td>
+                                <td><span class="badge bg-light text-dark border">${poFmt(receivedBefore)}</span></td>
+                                <td>
+                                    <input type="number" min="0" step="${poStepFor(item.line_decimals)}" class="form-control form-control-sm rec-qty" value="${poFmt(remaining)}" oninput="calculateRecTotal()" data-item-id="${item.item_id || ''}">
+                                    <span class="super-small text-muted d-block rec-base-hint"></span>
+                                </td>
+                                <td><input type="number" min="0" step="0.01" class="form-control form-control-sm rec-price" value="${item.unit_price}" oninput="calculateRecTotal()"></td>
+                                <td>
+                                    <input type="number" min="0" max="100" step="0.01" class="form-control form-control-sm rec-gst" value="${poFmt(gstPercent)}" oninput="calculateRecTotal()">
+                                    <span class="super-small text-muted d-block rec-gst-split"></span>
+                                </td>
+                                <td class="text-end">
+                                    <span class="fw-bold rec-line-total d-block">₹0.00</span>
+                                    <span class="super-small text-muted rec-line-tax-detail">Taxable: ₹0.00</span>
+                                </td>
+                                <td><button type="button" class="btn btn-link link-danger p-0" onclick="removeReceiveRow(this)" title="Take this line off this bill (the order is not changed)"><i class="fas fa-times"></i></button></td>
+                            </tr>`;
                         });
                     }
-                    $('#receiveInputsBody').html(html || '<tr><td colspan="7" class="text-muted py-3 text-center">No pending items to receive for this PO.</td></tr>');
+                    $('#receiveInputsBody').html(html || '<tr><td colspan="8" class="text-muted py-3 text-center">This order has no lines. Use "Add Item not in PO".</td></tr>');
                     $('#receiveSection').removeClass('d-none');
                     calculateRecTotal();
 
@@ -2031,60 +1713,78 @@
         window.viewPO = viewPO;
         window.receivePO = receivePO;
 
+        // Takes the line off THIS bill only. The order line stays on the order (it used to be deleted).
         function removeReceiveRow(btn) {
-            let row = $(btn).closest('tr');
-            let poItemId = row.data('po-item-id') || '';
-            let poId = $('#receivePoId').val() || '';
-
-            if (!poItemId) {
-                // New unpersisted row, simply remove from DOM
-                row.remove();
-                calculateRecTotal();
-                return;
-            }
-
-            // Persisted PO item entry in database
-            Swal.fire({
-                title: 'Remove Item from PO?',
-                text: 'Are you sure you want to permanently remove this item from the Purchase Order?',
-                icon: 'warning',
-                showCancelButton: true,
-                confirmButtonColor: '#ef4444',
-                cancelButtonColor: '#64748b',
-                confirmButtonText: '<i class="fas fa-trash-alt me-1"></i> Yes, Remove Item',
-                cancelButtonText: 'Cancel'
-            }).then((result) => {
-                if (result.isConfirmed) {
-                    $.post('ajax_po.php', {
-                        action: 'delete_po_item',
-                        po_item_id: poItemId,
-                        po_id: poId
-                    }, function (res) {
-                        if (res.status === 'success') {
-                            Swal.fire({
-                                icon: 'success',
-                                title: 'Removed!',
-                                text: res.message,
-                                timer: 1500,
-                                showConfirmButton: false
-                            });
-                            if (poId) {
-                                receivePO(poId);
-                                loadPOs();
-                            } else {
-                                row.remove();
-                                calculateRecTotal();
-                            }
-                        } else {
-                            Swal.fire('Cannot Remove', res.message || 'Failed to remove item.', 'error');
-                        }
-                    }, 'json').fail(function () {
-                        Swal.fire('Error', 'Server communication error while removing item.', 'error');
-                    });
-                }
-            });
+            $(btn).closest('tr').remove();
+            calculateRecTotal();
         }
         window.removeReceiveRow = removeReceiveRow;
+
+        $(document).on('change', '#recMarkComplete', function () {
+            recCompleteTouched = true;
+        });
+
+        // "Mark complete" from the list: no more goods will come for a part-received order
+        function completePO(id, poNumber) {
+            Swal.fire({
+                title: 'Mark order complete?',
+                html: `Order <strong>${escHtml(poNumber || '')}</strong> will be closed as <strong>Received</strong>.<br>Nothing more can be received against it.`,
+                icon: 'question',
+                showCancelButton: true,
+                confirmButtonColor: '#198754',
+                confirmButtonText: 'Yes, mark complete',
+                cancelButtonText: 'No'
+            }).then((r) => {
+                if (!r.isConfirmed) return;
+                $.post('ajax_po.php', { action: 'complete_po', po_id: id }, function (res) {
+                    Swal.fire(res.status === 'success' ? 'Done' : 'Error', res.message || '', res.status === 'success' ? 'success' : 'error');
+                    loadPOs();
+                }, 'json').fail(function () {
+                    Swal.fire('Error', 'Server communication error.', 'error');
+                });
+            });
+        }
+        window.completePO = completePO;
+
+        // ---------- Receive lines ----------
+        // Qty is in the line's unit; stock gets qty x conversion in the base unit (shown under the qty).
+        // Batch no. / expiry date are asked only for items that keep them.
+        let recVendorState = '';
+
+        function recTrackInputs(batchReq, expReq) {
+            let h = '';
+            if (batchReq) h += `<input type="text" maxlength="60" class="form-control form-control-sm mt-1 rec-batch" placeholder="Batch no. *">`;
+            if (expReq) h += `<div class="input-group input-group-sm mt-1"><span class="input-group-text super-small">Expiry *</span><input type="date" class="form-control rec-expiry"></div>`;
+            return `<div class="rec-track">${h}</div>`;
+        }
+
+        function recGstSplitText(rate) {
+            rate = parseFloat(rate) || 0;
+            if (rate <= 0) return '';
+            if (recVendorState && poCompanyState && recVendorState !== poCompanyState) return 'IGST ' + poFmt(rate) + '%';
+            return 'CGST ' + poFmt(rate / 2) + '% + SGST ' + poFmt(rate / 2) + '%';
+        }
+
+        // '' when the quantity fits the unit's decimals (and the base quantity fits the base unit's)
+        function recQtyError(row) {
+            let qty = parseFloat(row.find('.rec-qty').val()) || 0;
+            let unit = row.data('unit') || '';
+            if (!unit) return '';
+            let check = function (q, dec, u) {
+                dec = parseInt(dec, 10) || 0;
+                let p = Math.pow(10, dec);
+                if (Math.abs(Math.round(q * p) / p - q) > 1e-9) {
+                    return dec === 0 ? `${u} is counted in whole numbers` : `${u} allows ${dec} decimal places`;
+                }
+                return '';
+            };
+            let err = check(qty, row.data('dec'), unit);
+            let factor = parseFloat(row.data('factor')) || 1;
+            if (!err && factor !== 1) {
+                err = check(Math.round(qty * factor * 1000) / 1000, row.data('base-dec'), row.data('base'));
+            }
+            return err;
+        }
 
         function handleRecItemChange(select) {
             let itemId = $(select).val();
@@ -2094,19 +1794,26 @@
                 openNewItemModal();
                 return;
             }
+            row.data('unit', '').data('factor', 1);
+            row.find('.rec-track').html('');
+            row.find('.rec-unit-label').text('');
             if (itemId) {
-                let optSeedId = $(select).find('option:selected').data('seed-id') || 0;
-                row.data('item-id', itemId).data('seed-id', optSeedId);
+                row.data('item-id', itemId);
                 $.post('ajax_po.php', { action: 'get_item_details', item_id: itemId }, function (res) {
                     if (res.status === 'success') {
-                        let sid = res.data.seed_id || optSeedId || 0;
-                        let cgst = parseFloat(res.data.cgst) || 0;
-                        let sgst = parseFloat(res.data.sgst) || 0;
-                        let igst = parseFloat(res.data.igst) || 0;
-                        let tax_percent = parseFloat(res.data.tax_percent) || 0;
-                        let effGst = igst > 0 ? igst : ((cgst > 0 || sgst > 0) ? (cgst + sgst) : tax_percent);
-                        row.find('.rec-gst').val(effGst.toFixed(2));
-                        row.data('item-id', res.data.item_id || itemId).data('seed-id', sid).data('cgst', cgst).data('sgst', sgst).data('igst', igst);
+                        let d = res.data;
+                        // extra lines are received in the base unit
+                        let base = d.base_uom || '';
+                        row.data('unit', base).data('base', base).data('factor', 1)
+                            .data('dec', parseInt(d.base_decimals, 10) || 0).data('base-dec', parseInt(d.base_decimals, 10) || 0);
+                        row.find('.rec-unit-label').text(base ? 'in ' + base : '');
+                        row.find('.rec-qty').attr('step', poStepFor(d.base_decimals));
+                        row.find('.rec-price').val((parseFloat(d.purchase_price) || 0).toFixed(2));
+                        let tax = d.gst_taxability || '';
+                        let rate = (tax === 'Taxable' || (tax === '' && parseFloat(d.tax_percent) > 0)) ? (parseFloat(d.tax_percent) || 0) : 0;
+                        row.find('.rec-gst').val(poFmt(rate));
+                        row.find('.rec-track').replaceWith(recTrackInputs(d.batch_required == 1, d.expiry_required == 1));
+                        row.data('item-id', d.item_id || itemId);
                         calculateRecTotal();
                     }
                 }, 'json');
@@ -2115,18 +1822,26 @@
         }
 
         function addReceiveRow() {
-            let rowId = Date.now();
             let html = `
-            <tr class="rec-row" data-po-item-id="" data-cgst="0" data-sgst="0" data-igst="0">
-                <td>
+            <tr class="rec-row" data-po-item-id="" data-factor="1">
+                <td class="text-start">
                     <select class="form-select form-select-sm rec-item-select" onchange="handleRecItemChange(this)">
                         ${itemsListOptions}
                     </select>
+                    <div class="rec-track"></div>
                 </td>
-                <td>0</td>
-                <td><input type="number" class="form-control form-control-sm rec-qty" value="1" oninput="calculateRecTotal()"></td>
-                <td><input type="number" class="form-control form-control-sm rec-price" value="0.00" oninput="calculateRecTotal()"></td>
-                <td><input type="number" class="form-control form-control-sm rec-gst" value="0.00" oninput="calculateRecTotal()"></td>
+                <td><span class="text-muted super-small">not in order</span></td>
+                <td>-</td>
+                <td>
+                    <input type="number" min="0" step="1" class="form-control form-control-sm rec-qty" value="1" oninput="calculateRecTotal()">
+                    <span class="super-small text-muted d-block rec-unit-label"></span>
+                    <span class="super-small text-muted d-block rec-base-hint"></span>
+                </td>
+                <td><input type="number" min="0" step="0.01" class="form-control form-control-sm rec-price" value="0.00" oninput="calculateRecTotal()"></td>
+                <td>
+                    <input type="number" min="0" max="100" step="0.01" class="form-control form-control-sm rec-gst" value="0" oninput="calculateRecTotal()">
+                    <span class="super-small text-muted d-block rec-gst-split"></span>
+                </td>
                 <td class="text-end">
                     <span class="fw-bold rec-line-total d-block">₹0.00</span>
                     <span class="super-small text-muted rec-line-tax-detail">Taxable: ₹0.00</span>
@@ -2142,15 +1857,27 @@
             let totalGst = 0;
             let total = 0;
             $('.rec-row').each(function () {
-                let qty = parseFloat($(this).find('.rec-qty').val()) || 0;
-                let price = parseFloat($(this).find('.rec-price').val()) || 0;
-                let gstPercent = parseFloat($(this).find('.rec-gst').val()) || 0;
-                let taxable = qty * price;
-                let gstAmt = taxable * (gstPercent / 100);
+                let row = $(this);
+                let qty = parseFloat(row.find('.rec-qty').val()) || 0;
+                let price = parseFloat(row.find('.rec-price').val()) || 0;
+                let gstPercent = parseFloat(row.find('.rec-gst').val()) || 0;
+                let taxable = Math.round(qty * price * 100) / 100;
+                let gstAmt = Math.round(taxable * gstPercent) / 100;
                 let lineTotal = taxable + gstAmt;
 
-                $(this).find('.rec-line-total').text('₹' + lineTotal.toFixed(2));
-                $(this).find('.rec-line-tax-detail').html(`Taxable: ₹${taxable.toFixed(2)} | GST: ₹${gstAmt.toFixed(2)}`);
+                row.find('.rec-line-total').text('₹' + lineTotal.toFixed(2));
+                row.find('.rec-line-tax-detail').html(`Taxable: ₹${taxable.toFixed(2)} | GST: ₹${gstAmt.toFixed(2)}`);
+                row.find('.rec-gst-split').text(recGstSplitText(gstPercent));
+
+                let factor = parseFloat(row.data('factor')) || 1;
+                let err = recQtyError(row);
+                if (err) {
+                    row.find('.rec-base-hint').html(`<span class="text-danger">${escHtml(err)}</span>`);
+                } else if (factor !== 1 && qty > 0) {
+                    row.find('.rec-base-hint').text('= ' + poFmt(qty * factor) + ' ' + (row.data('base') || '') + ' added to stock');
+                } else {
+                    row.find('.rec-base-hint').text('');
+                }
 
                 totalTaxable += taxable;
                 totalGst += gstAmt;
@@ -2160,86 +1887,109 @@
                 <span class="text-dark d-block">₹${total.toFixed(2)}</span>
                 <span class="super-small text-muted fw-normal d-block">Taxable: ₹${totalTaxable.toFixed(2)} | GST: ₹${totalGst.toFixed(2)}</span>
             `);
+            updateCompleteHint();
         }
 
         function submitReceive() {
             let items = [];
-            let isValid = true;
+            let problems = [];
 
             $('.rec-row').each(function () {
-                let po_item_id = $(this).data('po-item-id') || '';
-                let qty = parseFloat($(this).find('.rec-qty').val()) || 0;
-                let price = parseFloat($(this).find('.rec-price').val()) || 0;
-                let gst_percent = parseFloat($(this).find('.rec-gst').val()) || 0;
-                let cgst = parseFloat($(this).data('cgst')) || 0;
-                let sgst = parseFloat($(this).data('sgst')) || 0;
-                let igst = parseFloat($(this).data('igst')) || 0;
-                let taxable = qty * price;
-                let gst_amount = taxable * (gst_percent / 100);
-                let total_price = taxable + gst_amount;
+                let row = $(this);
+                let po_item_id = row.data('po-item-id') || '';
+                let qty = parseFloat(row.find('.rec-qty').val()) || 0;
+                if (qty <= 0) return;
 
-                let item_id = 0;
-                let seed_id = 0;
-                let unit_id = 0;
-
-                if (po_item_id) {
-                    item_id = $(this).find('.rec-qty').data('item-id') || $(this).find('.rec-qty').data('seed-id') || 0;
-                    seed_id = $(this).find('.rec-qty').data('master-seed-id') || $(this).find('.rec-qty').data('seed-id') || 0;
-                    unit_id = $(this).find('.rec-qty').data('unit-id') || 0;
-                } else {
-                    item_id = $(this).find('.rec-item-select').val() || $(this).data('item-id') || 0;
-                    seed_id = $(this).find('.rec-item-select option:selected').data('seed-id') || $(this).data('seed-id') || 0;
-                    if (!item_id) isValid = false;
+                // Order lines: the server takes the item and unit from the order line itself.
+                // Extra lines: the item chosen in the list (item master id), in its base unit.
+                let item_id = po_item_id
+                    ? (row.find('.rec-qty').data('item-id') || 0)
+                    : (row.find('.rec-item-select').val() || row.data('item-id') || 0);
+                let name = po_item_id ? row.find('td:first .fw-bold').first().text().trim() : row.find('.rec-item-select option:selected').text();
+                if (!po_item_id && (!item_id || item_id === 'NEW_ITEM')) {
+                    problems.push('Please select the item for every extra line.');
+                    return;
                 }
+                let err = recQtyError(row);
+                if (err) { problems.push(`${name}: ${err}.`); return; }
 
-                if (qty > 0) {
-                    items.push({
-                        po_item_id: po_item_id,
-                        item_id: item_id,
-                        seed_id: seed_id,
-                        unit_id: unit_id,
-                        qty: qty,
-                        price: price,
-                        gst_percent: gst_percent,
-                        cgst_percent: cgst,
-                        sgst_percent: sgst,
-                        igst_percent: igst,
-                        taxable_amount: taxable,
-                        gst_amount: gst_amount,
-                        total_price: total_price
-                    });
-                }
+                let batchInput = row.find('.rec-batch');
+                let expiryInput = row.find('.rec-expiry');
+                let batch_no = batchInput.length ? (batchInput.val() || '').trim() : '';
+                let expiry_date = expiryInput.length ? (expiryInput.val() || '') : '';
+                if (batchInput.length && !batch_no) problems.push(`${name}: enter the batch number.`);
+                if (expiryInput.length && !expiry_date) problems.push(`${name}: enter the expiry date.`);
+
+                items.push({
+                    po_item_id: po_item_id,
+                    item_id: item_id,
+                    qty: qty,
+                    price: parseFloat(row.find('.rec-price').val()) || 0,
+                    gst_percent: parseFloat(row.find('.rec-gst').val()) || 0,
+                    batch_no: batch_no,
+                    expiry_date: expiry_date
+                });
             });
 
-            if (!isValid || items.length === 0) {
-                Swal.fire('Error', 'Please ensure all items are selected and have quantity.', 'warning');
+            if (problems.length) {
+                Swal.fire('Please check', problems.map(escHtml).join('<br>'), 'warning');
                 return;
             }
-
-            let invoiceNo = $('#recInvoiceNo').val();
+            if (items.length === 0) {
+                Swal.fire('Error', 'Please enter the quantity received for at least one item.', 'warning');
+                return;
+            }
+            let invoiceNo = ($('#recInvoiceNo').val() || '').trim();
             if (!invoiceNo) {
                 Swal.fire('Invoice Required', 'Please enter the Invoice Number from the vendor.', 'warning');
                 return;
             }
+            if (!$('#receiveLocation').val()) {
+                Swal.fire('Location Required', 'Please select the location where the goods arrived.', 'warning');
+                return;
+            }
 
-            $.post('ajax_po.php', {
-                action: 'receive_po',
-                po_id: $('#receivePoId').val(),
-                location_id: $('#receiveLocation').val(),
-                invoice_no: invoiceNo,
-                invoice_date: $('#recInvoiceDate').val(),
-                received_date: $('#recDate').val(),
-                items: JSON.stringify(items)
-            }, function (res) {
-                if (res.status == 'success') {
-                    Swal.fire('Success!', res.message, 'success');
-                    $('#viewPOModal').modal('hide');
-                    loadPOs();
-                    loadInventory();
-                } else {
-                    Swal.fire('Error', res.message, 'error');
-                }
-            }, 'json');
+            let markComplete = $('#recMarkComplete').is(':checked') && !!$('#receivePoId').val();
+            let send = function () {
+                let btn = $('#receiveSection button[onclick="submitReceive()"]').prop('disabled', true);
+                $.post('ajax_po.php', {
+                    action: 'receive_po',
+                    po_id: $('#receivePoId').val(),
+                    location_id: $('#receiveLocation').val(),
+                    invoice_no: invoiceNo,
+                    invoice_date: $('#recInvoiceDate').val(),
+                    received_date: $('#recDate').val(),
+                    mark_complete: markComplete ? 1 : 0,
+                    items: JSON.stringify(items)
+                }, function (res) {
+                    btn.prop('disabled', false);
+                    if (res.status == 'success') {
+                        Swal.fire('Saved', res.message, 'success');
+                        $('#viewPOModal').modal('hide');
+                        loadPOs();
+                        loadInventory();
+                    } else {
+                        Swal.fire('Not saved', res.message, 'error');
+                    }
+                }, 'json').fail(function () {
+                    btn.prop('disabled', false);
+                    Swal.fire('Error', 'Server communication error. Nothing was saved.', 'error');
+                });
+            };
+
+            if (markComplete) {
+                Swal.fire({
+                    title: 'Close this order?',
+                    text: 'You ticked "order complete". After saving, nothing more can be received against this order.',
+                    icon: 'question',
+                    showCancelButton: true,
+                    confirmButtonColor: '#198754',
+                    confirmButtonText: 'Yes, save and close',
+                    cancelButtonText: 'Go back'
+                }).then((r) => { if (r.isConfirmed) send(); });
+            } else {
+                send();
+            }
         }
 
         // --- Transfer Logic ---

@@ -1,5 +1,7 @@
 <?php
 require_once dirname(__DIR__) . "/connection.php";
+require_once __DIR__ . "/po_common.php";
+po_require_login_page();
 require_once __DIR__ . "/transfer_functions.php";
 require_once __DIR__ . "/po_functions_v2.php";
 
@@ -336,6 +338,9 @@ $locations = getLocations($krfconn);
                         <button class="btn btn-success shadow-sm px-3 fw-semibold me-2" onclick="openRequestModal()">
                             <i class="fas fa-plus-circle me-1"></i> New Stock Request
                         </button>
+                        <button class="btn btn-outline-danger shadow-sm px-3 fw-semibold me-2" onclick="openUseModal()" title="Take stock out when it is used (e.g. seeds sown)">
+                            <i class="fas fa-minus-circle me-1"></i> Record Stock Use
+                        </button>
                         <button class="btn btn-outline-secondary shadow-sm px-3" onclick="refreshAllData()" title="Reload Data">
                             <i class="fas fa-sync-alt me-1"></i> Refresh
                         </button>
@@ -520,6 +525,55 @@ $locations = getLocations($krfconn);
                         </div>
                     </div>
 
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Record Stock Use Modal (stock OUT: used / sown / issued) -->
+    <div class="modal fade" id="useModal" tabindex="-1">
+        <div class="modal-dialog">
+            <div class="modal-content border-0 shadow">
+                <div class="modal-header bg-danger text-white py-3">
+                    <h5 class="modal-title fw-bold"><i class="fas fa-minus-circle me-2"></i>Record Stock Use</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-muted mb-3">Use this when stock is used up at a location (for example seed packets sown). The quantity is taken out of that location's stock and shown as OUT in the movements.</p>
+                    <div class="mb-2">
+                        <label class="form-label fw-semibold mb-1">Location</label>
+                        <select id="useLocation" class="form-select">
+                            <option value="">Select location</option>
+                            <?php foreach ($locations as $l): ?>
+                                <option value="<?php echo (int)$l['location_id']; ?>"><?php echo htmlspecialchars($l['location_name']); ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label fw-semibold mb-1">Item</label>
+                        <select id="useItem" class="form-select">
+                            <option value="">Select item</option>
+                            <?php
+                            $useItems = $krfconn ? $krfconn->query("SELECT item_id, item_name, sku FROM inventory_purchase_item_master WHERE status = 'Active' ORDER BY item_name") : false;
+                            while ($useItems && ($ui = $useItems->fetch_assoc())):
+                            ?>
+                                <option value="<?php echo (int)$ui['item_id']; ?>"><?php echo htmlspecialchars($ui['item_name'] . (!empty($ui['sku']) ? ' (' . $ui['sku'] . ')' : '')); ?></option>
+                            <?php endwhile; ?>
+                        </select>
+                        <div class="small mt-1" id="useStockInfo"></div>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label fw-semibold mb-1">Quantity used</label>
+                        <input type="number" min="0" step="any" id="useQty" class="form-control" placeholder="0">
+                    </div>
+                    <div class="mb-1">
+                        <label class="form-label fw-semibold mb-1">Note</label>
+                        <input type="text" id="useNote" class="form-control" maxlength="200" placeholder="e.g. sown for order KFP1234">
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-light" data-bs-dismiss="modal">Close</button>
+                    <button type="button" class="btn btn-danger fw-semibold" id="btnSaveUse" onclick="saveStockUse()"><i class="fas fa-check me-1"></i>Save</button>
                 </div>
             </div>
         </div>
@@ -751,6 +805,54 @@ $locations = getLocations($krfconn);
     <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
     
     <!-- Custom Transfer & Location Inventory Logic -->
-    <script src="js/location_transfer.js"></script>
+    <script src="js/location_transfer.js?v=<?php echo filemtime(__DIR__ . '/js/location_transfer.js'); ?>"></script>
+    <script>
+        // Record Stock Use (stock OUT)
+        function openUseModal() {
+            const loc = $('#filterLocation').val();
+            $('#useLocation').val(loc && loc !== 'all' ? loc : '');
+            $('#useItem').val('');
+            $('#useQty').val('');
+            $('#useNote').val('');
+            $('#useStockInfo').html('');
+            bootstrap.Modal.getOrCreateInstance(document.getElementById('useModal')).show();
+        }
+        function showUseStock() {
+            const item = $('#useItem').val(), loc = $('#useLocation').val();
+            if (!item || !loc) { $('#useStockInfo').html(''); return; }
+            $.post('ajax_po.php', { action: 'get_stock', item_id: item, location_id: loc }, function (res) {
+                const s = parseFloat(res.stock) || 0;
+                $('#useStockInfo').html(`<span class="${s > 0 ? 'text-success' : 'text-danger'} fw-semibold">In stock here: ${s}</span>`);
+            }, 'json');
+        }
+        $(document).on('change', '#useItem, #useLocation', showUseStock);
+        function saveStockUse() {
+            const data = {
+                action: 'record_stock_use',
+                location_id: $('#useLocation').val(),
+                item_id: $('#useItem').val(),
+                qty: $('#useQty').val(),
+                note: $('#useNote').val()
+            };
+            if (!data.location_id || !data.item_id || !(parseFloat(data.qty) > 0)) {
+                Swal.fire('Missing details', 'Please choose the location, the item and a quantity above 0.', 'warning');
+                return;
+            }
+            $('#btnSaveUse').prop('disabled', true);
+            $.post('ajax_po.php', data, function (res) {
+                $('#btnSaveUse').prop('disabled', false);
+                if (res.status === 'success') {
+                    bootstrap.Modal.getOrCreateInstance(document.getElementById('useModal')).hide();
+                    Swal.fire('Saved', res.message, 'success');
+                    if (typeof loadLocationData === 'function') loadLocationData();
+                } else {
+                    Swal.fire('Not saved', res.message || 'Could not save.', 'error');
+                }
+            }, 'json').fail(function () {
+                $('#btnSaveUse').prop('disabled', false);
+                Swal.fire('Error', 'Server communication error. Nothing was saved.', 'error');
+            });
+        }
+    </script>
 </body>
 </html>

@@ -14,6 +14,87 @@ require_once(__DIR__ . "/../functions/order_balance_functions.php");
 require_once(__DIR__ . "/../functions/allocation_swap_functions.php");
 date_default_timezone_set("Asia/Calcutta");
 
+/* ---------- Advance transfer between two orders of the same farmer ---------- */
+if (!function_exists('advTrfOrder')) {
+    function advTrfOrder(mysqli $db, string $psono): ?array
+    {
+        if ($psono === '') return null;
+        $stmt = $db->prepare("SELECT psono, companyid, subcompanyid, projectid, clientid, clientname, status FROM krf_provisional_sales_order WHERE psono = ? AND (tedit IS NULL OR tedit = '') LIMIT 1");
+        if (!$stmt) return null;
+        $stmt->bind_param("s", $psono);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!$row) {
+            // a few orders have only the sale order header (no provisional order row)
+            $stmt = $db->prepare("SELECT psono, companyid, subcompanyid, projectid, clientid, clientname, status FROM krf_sales_order WHERE psono = ? ORDER BY CASE WHEN invoicetype = 'sale' THEN 1 ELSE 2 END, id DESC LIMIT 1");
+            if ($stmt) {
+                $stmt->bind_param("s", $psono);
+                $stmt->execute();
+                $row = $stmt->get_result()->fetch_assoc();
+                $stmt->close();
+            }
+        }
+        return $row ?: null;
+    }
+
+    function advTrfIsCancelled(array $ord): bool
+    {
+        return in_array(strtolower(trim((string)($ord['status'] ?? ''))), ['cancel', 'cancelled', 'deleted', 'removed'], true);
+    }
+
+    /** Cancels both rows of one advance transfer, if the receiving order has not used the money in a saved bill. */
+    function advTrfCancel(mysqli $db, array $tx, string $cancelRemark): array
+    {
+        $ref = trim((string)$tx['paymentref_no']);
+        $db->begin_transaction();
+        try {
+            $stmt = $db->prepare("SELECT sno, advanceamount, invoiceno, tedit FROM advance_payment_transactions WHERE paymentref_no = ? AND purposeofpayment = 'advancetransfer' FOR UPDATE");
+            if (!$stmt) throw new RuntimeException("Prepare failed: " . $db->error);
+            $stmt->bind_param("s", $ref);
+            $stmt->execute();
+            $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+            $stmt->close();
+            $out = null;
+            $in = null;
+            foreach ($rows as $r) {
+                if ((float)$r['advanceamount'] < 0) $out = $r; else $in = $r;
+            }
+            if (count($rows) !== 2 || !$out || !$in) {
+                throw new RuntimeException("This advance move ({$ref}) is incomplete. Ask Accounts to check it.");
+            }
+            $outActive = trim((string)($out['tedit'] ?? '')) === '';
+            $inActive = trim((string)($in['tedit'] ?? '')) === '';
+            if (!$outActive && !$inActive) throw new RuntimeException("This advance move ({$ref}) is already cancelled.");
+            if (!$outActive || !$inActive) {
+                throw new RuntimeException("One side of this advance move ({$ref}) was already changed (order cancelled or refunded). Ask Accounts to check it.");
+            }
+            $amt = round((float)$in['advanceamount'], 2);
+            $toPsono = (string)$in['invoiceno'];
+            $free = ob_free_advance($db, $toPsono, true);
+            if ($free['free'] + 0.009 < $amt) {
+                throw new RuntimeException("Order {$toPsono} has already used this advance in its bill (free there now: ₹ " . number_format($free['free'], 2) . "). Cancel that bill first.");
+            }
+            $upd = $db->prepare("UPDATE advance_payment_transactions SET tedit = '1', teditremark = ?, transaction_type = 'Cancel' WHERE sno IN (?, ?)");
+            if (!$upd) throw new RuntimeException("Prepare failed: " . $db->error);
+            $outSno = (int)$out['sno'];
+            $inSno = (int)$in['sno'];
+            $upd->bind_param("sii", $cancelRemark, $outSno, $inSno);
+            if (!$upd->execute()) throw new RuntimeException("Cancel failed: " . $upd->error);
+            $upd->close();
+            $db->commit();
+        } catch (Throwable $e) {
+            $db->rollback();
+            return ["status" => "error", "message" => $e->getMessage()];
+        }
+        return [
+            "status" => "success",
+            "message" => "Advance move of ₹ " . number_format($amt, 2) . " ({$ref}) cancelled on both orders: {$out['invoiceno']} and {$toPsono}.",
+            "sno" => (int)$tx['sno']
+        ];
+    }
+}
+
 if (!function_exists('resolveRsoParentBatch')) {
     function resolveRsoParentBatch($krfconn, $stockOrderNo) {
         $stockOrderNo = trim($stockOrderNo);
@@ -8108,7 +8189,7 @@ if ($action == "GetActiveFinalDispatchDates") {
     }
 
     // Check if the record exists
-    $chkStmt = $krfconn->prepare("SELECT sno, advanceamount, utrnumber, invoiceno, clientname FROM advance_payment_transactions WHERE sno = ? LIMIT 1");
+    $chkStmt = $krfconn->prepare("SELECT sno, advanceamount, utrnumber, invoiceno, clientname, purposeofpayment, paymentref_no, tedit FROM advance_payment_transactions WHERE sno = ? LIMIT 1");
     if (!$chkStmt) {
         echo json_encode([
             "status" => "error",
@@ -8134,6 +8215,13 @@ if ($action == "GetActiveFinalDispatchDates") {
         $cancelRemark = "Wrong payment cancelled by {$loginid} on {$nowStr}";
     } else {
         $cancelRemark = "{$cancelRemarkInput} (Cancelled by {$loginid} on {$nowStr})";
+    }
+
+    // Advance transfer: both rows (minus on the giving order, plus on the receiving order) are cancelled together
+    if (($tx['purposeofpayment'] ?? '') === 'advancetransfer' && trim((string)($tx['paymentref_no'] ?? '')) !== '') {
+        $res = advTrfCancel($krfconn, $tx, $cancelRemark);
+        echo json_encode($res);
+        exit;
     }
 
     // Update tedit='1', teditremark, and transaction_type='Cancel'
@@ -8167,6 +8255,143 @@ if ($action == "GetActiveFinalDispatchDates") {
             "message" => "Failed to cancel transaction: " . $krfconn->error
         ]);
     }
+    exit;
+
+} else if ($action == "GetAdvanceTransferOptions") {
+    // Advance transfer: other orders of the same farmer with advance not used by their own bills
+    $toPsono = trim($_POST['psono'] ?? '');
+    $toOrd = advTrfOrder($krfconn, $toPsono);
+    if (!$toOrd) {
+        echo json_encode(["status" => "error", "message" => "Order {$toPsono} not found."]);
+        exit;
+    }
+    if (advTrfIsCancelled($toOrd)) {
+        echo json_encode(["status" => "error", "message" => "Order {$toPsono} is cancelled."]);
+        exit;
+    }
+    $clientId = trim((string)$toOrd['clientid']);
+    if ($clientId === '' || $clientId === '0') {
+        echo json_encode(["status" => "error", "message" => "Order {$toPsono} has no farmer id, so the farmer's other orders cannot be found."]);
+        exit;
+    }
+
+    $orders = [];
+    $stmt = $krfconn->prepare("
+        SELECT psono, clientname, mobileno, status, created_at
+        FROM krf_provisional_sales_order
+        WHERE clientid = ? AND psono <> ? AND companyid = ? AND subcompanyid = ? AND projectid = ?
+          AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'cancelled', 'deleted', 'removed')
+          AND (tedit IS NULL OR tedit = '')
+        ORDER BY id ASC
+    ");
+    if ($stmt) {
+        $stmt->bind_param("ssiii", $clientId, $toPsono, $toOrd['companyid'], $toOrd['subcompanyid'], $toOrd['projectid']);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        while ($o = $res->fetch_assoc()) {
+            $f = ob_free_advance($krfconn, (string)$o['psono']);
+            if ($f['free'] <= 0.009) continue;
+            $orders[] = array_merge($f, [
+                'psono' => $o['psono'],
+                'clientname' => $o['clientname'],
+                'status' => $o['status'],
+                'order_date' => !empty($o['created_at']) ? date('d-M-Y', strtotime($o['created_at'])) : '-',
+            ]);
+        }
+        $stmt->close();
+    }
+
+    echo json_encode([
+        "status" => "success",
+        "data" => [
+            "to_psono" => $toPsono,
+            "clientid" => $clientId,
+            "clientname" => $toOrd['clientname'],
+            "orders" => $orders
+        ]
+    ]);
+    exit;
+
+} else if ($action == "TransferAdvanceBetweenOrders") {
+    // Moves advance from one order to another order of the same farmer: a minus row on the giving order and a
+    // plus row on the receiving order, linked by one TRF- reference. Only verified money not used by bills moves.
+    $fromPsono = trim($_POST['from_psono'] ?? '');
+    $toPsono = trim($_POST['to_psono'] ?? '');
+    $amount = round(floatval($_POST['amount'] ?? 0), 2);
+    $remarkIn = trim($_POST['remark'] ?? '');
+    $loginid = trim((string)($_SESSION['loginid'] ?? $_SESSION['username'] ?? $_SESSION['loginname'] ?? 'Admin'));
+    $loginname = trim((string)($_SESSION['loginname'] ?? $loginid));
+
+    if ($amount <= 0) {
+        echo json_encode(["status" => "error", "message" => "Enter the amount to move."]);
+        exit;
+    }
+    if ($fromPsono === '' || $toPsono === '' || $fromPsono === $toPsono) {
+        echo json_encode(["status" => "error", "message" => "Choose two different orders."]);
+        exit;
+    }
+    $fromOrd = advTrfOrder($krfconn, $fromPsono);
+    $toOrd = advTrfOrder($krfconn, $toPsono);
+    if (!$fromOrd || !$toOrd) {
+        echo json_encode(["status" => "error", "message" => "Order not found."]);
+        exit;
+    }
+    if (advTrfIsCancelled($fromOrd) || advTrfIsCancelled($toOrd)) {
+        echo json_encode(["status" => "error", "message" => "A cancelled order cannot give or receive advance."]);
+        exit;
+    }
+    $fromClient = trim((string)$fromOrd['clientid']);
+    if ($fromClient === '' || $fromClient === '0' || $fromClient !== trim((string)$toOrd['clientid'])
+        || (int)$fromOrd['companyid'] !== (int)$toOrd['companyid'] || (int)$fromOrd['subcompanyid'] !== (int)$toOrd['subcompanyid']
+        || (int)$fromOrd['projectid'] !== (int)$toOrd['projectid']) {
+        echo json_encode(["status" => "error", "message" => "Advance can only be moved between orders of the same farmer."]);
+        exit;
+    }
+
+    $krfconn->begin_transaction();
+    try {
+        // Lock the giving order's payment rows, then work out its free advance again
+        $free = ob_free_advance($krfconn, $fromPsono, true);
+        if ($amount > $free['free'] + 0.009) {
+            throw new RuntimeException("Order {$fromPsono} has only ₹ " . number_format($free['free'], 2) . " advance free to move.");
+        }
+
+        $ref = 'TRF-' . date('ymdHis') . '-' . strtoupper(substr(bin2hex(random_bytes(3)), 0, 4));
+        $today = date('Y-m-d');
+        $amtTxt = number_format($amount, 2);
+        $extra = $remarkIn !== '' ? ' | ' . $remarkIn : '';
+        $ins = $krfconn->prepare("
+            INSERT INTO advance_payment_transactions
+            (companyid, subcompanyid, projectid, clientid, clientname, advanceamount, otherdiscount, roundoffamount, utrnumber, paymentdate,
+             purposeofpayment, invoiceno, sourceofpayment, receivedtoaccountid, paymentref_no, receivedby, receivedlocation, receiptpath,
+             remarks, allocated_datetime, allocatedby, verification, verificationby, verificationat, transaction_type)
+            VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 'advancetransfer', ?, 'Advance Transfer', '', ?, ?, '', '', ?, NOW(), ?, 'verified', ?, NOW(), 'Receipt')
+        ");
+        if (!$ins) throw new RuntimeException("Prepare failed: " . $krfconn->error);
+        $rows = [
+            // remarks column is latin1: no rupee sign
+            [$fromOrd, -$amount, $fromPsono, "Advance Rs. {$amtTxt} moved to order {$toPsono} by {$loginname}{$extra}"],
+            [$toOrd, $amount, $toPsono, "Advance Rs. {$amtTxt} moved from order {$fromPsono} by {$loginname}{$extra}"],
+        ];
+        foreach ($rows as [$o, $amt, $inv, $rem]) {
+            $amtStr = number_format($amt, 2, '.', '');
+            $ins->bind_param("iiisssssssssss", $o['companyid'], $o['subcompanyid'], $o['projectid'], $o['clientid'], $o['clientname'],
+                $amtStr, $ref, $today, $inv, $ref, $loginname, $rem, $loginid, $loginid);
+            if (!$ins->execute()) throw new RuntimeException("Save failed: " . $ins->error);
+        }
+        $ins->close();
+        $krfconn->commit();
+    } catch (Throwable $e) {
+        $krfconn->rollback();
+        echo json_encode(["status" => "error", "message" => $e->getMessage()]);
+        exit;
+    }
+
+    echo json_encode([
+        "status" => "success",
+        "message" => "₹ " . number_format($amount, 2) . " advance moved from {$fromPsono} to {$toPsono} (Ref: {$ref}).",
+        "ref" => $ref
+    ]);
     exit;
 
 } else if ($action == "GetOrderInvoicesList") {

@@ -795,7 +795,7 @@ if (!$hide_footer_final):
 
 <script type="text/javascript" src="<?php echo $prefix; ?>modulesCell/js/modules.js"></script>
 <script type="text/javascript" src="<?php echo $prefix; ?>loginCell/js/login.js"></script>
-<script type="text/javascript" src="<?php echo $prefix; ?>whatsappnotification\whatsappaction.js"></script>
+<script type="text/javascript" src="<?php echo $prefix; ?>whatsappnotification/whatsappaction.js"></script>
 
 <script type="text/javascript">
 	$(document).ready(function () {

@@ -2687,6 +2687,9 @@ if (file_exists($logoPath)) {
                                         <i class="fa fa-money-bill-wave me-1"></i> Auto-fill Cash (adminsystem)
                                     </button>
                                     <?php endif; ?>
+                                    <button type="button" class="btn btn-sm btn-outline-primary fw-bold px-2.5 py-1" id="dinv_btn_open_adv_transfer" title="Move advance from another order of the same farmer to this order">
+                                        <i class="fa fa-exchange-alt me-1"></i> Move Advance from Other Order
+                                    </button>
                                     <button type="button" class="btn btn-sm btn-primary fw-bold px-3 py-1 shadow-xs" id="dinv_btn_open_receive_payment">
                                         <i class="fa fa-hand-holding-usd me-1"></i> Receive Balance Amount
                                     </button>
@@ -2806,6 +2809,47 @@ if (file_exists($logoPath)) {
       </div>
       <div class="modal-body p-0 bg-light" style="flex: 1 1 auto; overflow: hidden; position: relative;">
         <iframe id="dinvPaymentAdviceIframe" src="" style="width: 100%; height: 100%; border: none; display: block;" frameborder="0"></iframe>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Move advance from another order of the same farmer -->
+<div class="modal fade" id="dinvAdvanceTransferModal" tabindex="-1" role="dialog" aria-labelledby="dinvAdvanceTransferModalLabel" aria-hidden="true" style="z-index: 1075;">
+  <div class="modal-dialog modal-xl modal-dialog-centered">
+    <div class="modal-content shadow-lg border-0" style="border-radius: 12px; overflow: hidden;">
+      <div class="modal-header py-2 px-3 text-white" style="background: #166534;">
+        <h5 class="modal-title fw-bold text-white mb-0 fs-6" id="dinvAdvanceTransferModalLabel">
+          <i class="fa fa-exchange-alt me-1"></i> Move Advance from Other Order
+          <span class="badge bg-white text-success ms-2" id="dinv_trf_to_badge" style="font-size: 11px;"></span>
+        </h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" data-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body p-3 text-dark" style="font-size: 13px;">
+        <div class="d-flex flex-wrap gap-3 mb-2">
+          <div>Farmer: <b id="dinv_trf_farmer">-</b></div>
+          <div>This bill balance: <b id="dinv_trf_balance" class="text-danger">₹ 0.00</b></div>
+        </div>
+        <div class="small mb-2">Only verified advance that is not used by the other order's own bills can be moved. <span class="text-danger fw-bold">Red "Still to Bill"</span> = that order still needs its advance; moving it leaves that order short.</div>
+        <input type="text" class="form-control form-control-sm mb-2" id="dinv_trf_remark" maxlength="200" placeholder="Remark: why the advance is moved (optional)">
+        <div class="table-responsive border rounded">
+          <table class="table table-sm table-bordered align-middle mb-0 text-dark" id="dinvAdvanceTransferTable" style="font-size: 12.5px; white-space: nowrap;">
+            <thead class="table-light">
+              <tr>
+                <th>Order No</th>
+                <th>Order Date</th>
+                <th>Status</th>
+                <th class="text-end">Advance Paid</th>
+                <th class="text-end">Used by its Bills</th>
+                <th class="text-end">Still to Bill</th>
+                <th class="text-end">Free Advance</th>
+                <th style="width: 110px;" class="text-end">Amount to Move</th>
+                <th style="width: 70px;"></th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>
@@ -14693,15 +14737,17 @@ $(document).ready(function() {
                 let roundoff = parseFloat(p.roundoffamount || 0);
                 // part of this payment already used by an earlier invoice of the same order
                 let usedEarlier = parseFloat(p.used_by_earlier_invoices || 0);
+                // part of this payment moved to another order of the same farmer (the minus row itself counts 0)
+                let movedOut = parseFloat(p.moved_out || 0);
                 totalDiscount += disc;
                 totalRoundoff += roundoff;
-                let effectiveSettled = Math.max(0, amt + disc - usedEarlier);
+                let effectiveSettled = Math.max(0, amt + disc - usedEarlier - movedOut);
                 totalPaid += effectiveSettled;
                 let ver = (p.verification || '').toString().toLowerCase().trim();
                 if (ver === 'verified') {
                     verifiedPaid += effectiveSettled;
-                } else if (amt - usedEarlier > 0.01) {
-                    unverifiedAmount += amt - usedEarlier;
+                } else if (amt - usedEarlier - movedOut > 0.01) {
+                    unverifiedAmount += amt - usedEarlier - movedOut;
                     unverifiedCount++;
                 }
             });
@@ -14730,6 +14776,10 @@ $(document).ready(function() {
         if (usedEarlierTotal > 0.009) {
             let earlierNos = (d.earlier_invoices || []).filter(x => parseFloat(x.covered || 0) > 0).map(x => x.invoiceno).join(', ');
             totalSettledText += `<div class="small fw-semibold text-secondary mt-0.5" style="font-size: 11px;"><i class="fa fa-file-invoice me-1"></i>After ₹ ${usedEarlierTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} used by earlier invoice ${escapeHtml(earlierNos)}</div>`;
+        }
+        let movedOutTotal = payments.reduce((s, p) => s + (parseFloat(p.moved_out || 0)), 0);
+        if (movedOutTotal > 0.009) {
+            totalSettledText += `<div class="small fw-semibold text-secondary mt-0.5" style="font-size: 11px;"><i class="fa fa-exchange-alt me-1"></i>After ₹ ${movedOutTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} moved to other order</div>`;
         }
         if (totalDiscount > 0) {
             totalSettledText += `<div class="small fw-semibold text-info mt-0.5" style="font-size: 11px;"><i class="fa fa-tag me-1"></i>Discount: ₹ ${totalDiscount.toFixed(2)}</div>`;
@@ -14920,7 +14970,10 @@ $(document).ready(function() {
             let pAmt = parseFloat(p.advanceamount || 0);
             let pSource = p.sourceofpayment || 'Cash';
             let sourceBadge = '';
-            if (pSource.toLowerCase().trim() === 'credit') {
+            let isTransfer = (p.purposeofpayment || '') === 'advancetransfer';
+            if (isTransfer) {
+                sourceBadge = `<span class="badge bg-light text-dark border px-2 py-1"><i class="fa fa-exchange-alt me-1"></i>${pAmt < 0 ? 'Advance Moved Out' : 'Advance Moved In'}</span>`;
+            } else if (pSource.toLowerCase().trim() === 'credit') {
                 sourceBadge = '<span class="badge bg-warning-subtle text-dark border border-warning-subtle px-2 py-1"><i class="fa fa-handshake me-1"></i>Credit (Pay Later)</span>';
             } else if (pSource.toLowerCase().includes('cash')) {
                 sourceBadge = '<span class="badge bg-success-subtle text-success border border-success-subtle px-2 py-1"><i class="fa fa-money-bill-wave me-1"></i>Cash</span>';
@@ -14966,9 +15019,10 @@ $(document).ready(function() {
                     <td class="text-center fw-bold text-muted">${idx + 1}</td>
                     <td class="text-center fw-semibold text-dark font-monospace">${escapeHtml(pDate)}</td>
                     <td class="text-end font-monospace">
-                        <div class="fw-bold ${isVer ? 'text-success' : 'text-danger'}">₹ ${pAmt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                        <div class="fw-bold ${(isVer && pAmt >= 0) ? 'text-success' : 'text-danger'}">${pAmt < 0 ? '− ' : ''}₹ ${Math.abs(pAmt).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                         ${amtBadges}
                         ${parseFloat(p.used_by_earlier_invoices || 0) > 0.009 ? `<div class="small text-secondary" style="font-size: 10px;">₹ ${parseFloat(p.used_by_earlier_invoices).toFixed(2)} used by ${escapeHtml((p.used_by_invoices || []).join(', '))}</div>` : ''}
+                        ${parseFloat(p.moved_out || 0) > 0.009 ? `<div class="small text-secondary" style="font-size: 10px;">₹ ${parseFloat(p.moved_out).toFixed(2)} moved to other order</div>` : ''}
                     </td>
                     <td class="text-center">${sourceBadge}</td>
                     <td>
@@ -14979,9 +15033,10 @@ $(document).ready(function() {
                     <td class="text-center">${receiptLink}</td>
                     <td class="text-center">${verStatus}</td>
                     <td class="text-center">
-                        <button type="button" class="btn btn-xs btn-outline-danger py-0.5 px-2 dinv-remove-payment-btn" 
-                                data-sno="${p.sno}" 
-                                data-amt="${pAmt}" 
+                        <button type="button" class="btn btn-xs btn-outline-danger py-0.5 px-2 dinv-remove-payment-btn"
+                                data-sno="${p.sno}"
+                                data-amt="${pAmt}"
+                                data-transfer="${isTransfer ? 1 : 0}"
                                 data-utr="${escapeHtml(p.utrnumber || p.paymentref_no || '')}" 
                                 data-date="${escapeHtml(pDate)}" 
                                 title="Cancel / Remove Wrong Payment">
@@ -15805,6 +15860,145 @@ $(document).ready(function() {
         });
     });
 
+    // ---------- Move advance from another order of the same farmer ----------
+    function dinvTrfMoney(v) {
+        return '₹ ' + (parseFloat(v) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function dinvCurrentBillBalance() {
+        let grandTotal = parseFloat($("#dinv_grand_total").val()) || 0;
+        let totalPaid = parseFloat(currentInvoiceData?.total_paid_amount || 0);
+        return Math.round(Math.max(0, grandTotal - totalPaid) * 100) / 100;
+    }
+
+    function loadAdvanceTransferOptions() {
+        let psono = currentInvoiceData?.order?.psono || $("#dinv_psono").val() || '';
+        const $tb = $("#dinvAdvanceTransferTable tbody");
+        $("#dinv_trf_to_badge").text('To: ' + (psono || '-'));
+        $("#dinv_trf_balance").text(dinvTrfMoney(dinvCurrentBillBalance()));
+        $("#dinv_trf_farmer").text('-');
+        $tb.html('<tr><td colspan="9" class="text-center py-3 text-muted"><i class="fa fa-spinner fa-spin me-1"></i> Loading...</td></tr>');
+        $.ajax({
+            url: "modal/finaldispatch_modal.php?action=GetAdvanceTransferOptions",
+            type: "POST",
+            dataType: "json",
+            data: { psono: psono },
+            success: function(res) {
+                if (!res || res.status !== "success") {
+                    $tb.html(`<tr><td colspan="9" class="text-center py-3 text-danger">${escapeHtml(res?.message || 'Could not load the orders.')}</td></tr>`);
+                    return;
+                }
+                let d = res.data || {};
+                $("#dinv_trf_farmer").text((d.clientname || '-') + (d.clientid ? ' (' + d.clientid + ')' : ''));
+                let orders = Array.isArray(d.orders) ? d.orders : [];
+                if (!orders.length) {
+                    $tb.html('<tr><td colspan="9" class="text-center py-3 text-muted">No other order of this farmer has free advance to move.</td></tr>');
+                    return;
+                }
+                let bal = dinvCurrentBillBalance();
+                $tb.empty();
+                orders.forEach(o => {
+                    let free = parseFloat(o.free) || 0;
+                    let unbilled = parseFloat(o.unbilled) || 0;
+                    let def = bal > 0 ? Math.min(free, bal) : free;
+                    let invCnt = parseInt(o.invoice_count) || 0;
+                    let short = unbilled > 0.009;
+                    $tb.append(`
+                        <tr>
+                            <td class="fw-bold">${escapeHtml(o.psono)}</td>
+                            <td>${escapeHtml(o.order_date || '-')}</td>
+                            <td>${escapeHtml(o.status || '-')}</td>
+                            <td class="text-end">${dinvTrfMoney(o.paid)}</td>
+                            <td class="text-end">${dinvTrfMoney(o.billed)}${invCnt ? ` <span class="text-muted">(${invCnt})</span>` : ''}</td>
+                            <td class="text-end ${short ? 'text-danger fw-bold' : ''}" ${short ? 'title="This order still needs its advance. Moving it leaves this order short."' : ''}>${dinvTrfMoney(unbilled)}</td>
+                            <td class="text-end fw-bold" style="color: #166534;">${dinvTrfMoney(free)}</td>
+                            <td><input type="number" class="form-control form-control-sm text-end py-0 dinv-trf-amt" min="0" step="0.01" max="${free.toFixed(2)}" value="${def.toFixed(2)}"></td>
+                            <td><button type="button" class="btn btn-sm btn-success fw-bold py-0 px-2 dinv-trf-move-btn" data-psono="${escapeHtml(o.psono)}" data-free="${free.toFixed(2)}"><i class="fa fa-arrow-right me-1"></i>Move</button></td>
+                        </tr>
+                    `);
+                });
+            },
+            error: function() {
+                $tb.html('<tr><td colspan="9" class="text-center py-3 text-danger">Server error while loading the orders.</td></tr>');
+            }
+        });
+    }
+
+    $(document).on("click", "#dinv_btn_open_adv_transfer", function(e) {
+        e.preventDefault();
+        if (!currentInvoiceData) {
+            Swal.fire("Notice", "Please open an invoice first.", "info");
+            return;
+        }
+        $("#dinv_trf_remark").val('');
+        $("#dinvAdvanceTransferModal").modal("show");
+        loadAdvanceTransferOptions();
+    });
+
+    $(document).on("click", ".dinv-trf-move-btn", function(e) {
+        e.preventDefault();
+        let $btn = $(this);
+        let fromPsono = String($btn.data("psono") || '');
+        let free = parseFloat($btn.data("free")) || 0;
+        let amount = Math.round((parseFloat($btn.closest("tr").find(".dinv-trf-amt").val()) || 0) * 100) / 100;
+        let toPsono = currentInvoiceData?.order?.psono || $("#dinv_psono").val() || '';
+        if (amount <= 0) {
+            Swal.fire("Notice", "Enter the amount to move.", "info");
+            return;
+        }
+        if (amount > free + 0.009) {
+            Swal.fire("Notice", `Only ${dinvTrfMoney(free)} advance is free on order ${fromPsono}.`, "info");
+            return;
+        }
+        Swal.fire({
+            title: "Move Advance?",
+            html: `Move <b>${dinvTrfMoney(amount)}</b> advance from order <b>${escapeHtml(fromPsono)}</b> to order <b>${escapeHtml(toPsono)}</b>?`,
+            icon: "question",
+            showCancelButton: true,
+            confirmButtonColor: "#166534",
+            cancelButtonColor: "#6c757d",
+            confirmButtonText: "<i class='fa fa-exchange-alt me-1'></i> Yes, Move",
+            cancelButtonText: "No"
+        }).then((r) => {
+            if (!r.isConfirmed) return;
+            const resetBtn = () => $btn.prop("disabled", false).html('<i class="fa fa-arrow-right me-1"></i>Move');
+            $btn.prop("disabled", true).html('<i class="fa fa-spinner fa-spin"></i>');
+            $.ajax({
+                url: "modal/finaldispatch_modal.php?action=TransferAdvanceBetweenOrders",
+                type: "POST",
+                dataType: "json",
+                data: {
+                    from_psono: fromPsono,
+                    to_psono: toPsono,
+                    amount: amount.toFixed(2),
+                    remark: $("#dinv_trf_remark").val() || ''
+                },
+                success: function(res) {
+                    if (res && res.status === "success") {
+                        $("#dinvAdvanceTransferModal").modal("hide");
+                        refreshDispatchPaymentHistory(null, null, null, function() {
+                            Swal.fire({ icon: "success", title: "Advance Moved", text: res.message || "Advance moved.", confirmButtonColor: "#166534" });
+                        });
+                    } else {
+                        resetBtn();
+                        Swal.fire("Not Moved", res?.message || "Could not move the advance.", "error");
+                    }
+                },
+                error: function() {
+                    resetBtn();
+                    Swal.fire("Server Error", "Server error while moving the advance.", "error");
+                }
+            });
+        });
+    });
+
+    // Keep the invoice modal scrollable when the advance move popup closes
+    $(document).on("hidden.bs.modal", "#dinvAdvanceTransferModal", function() {
+        if ($('#prepareDispatchInvoiceModal').hasClass('show') || $('#prepareDispatchInvoiceModal').is(':visible')) {
+            $('body').addClass('modal-open');
+        }
+    });
+
     // Cancel / Remove Wrong Payment Transaction
     $(document).on("click", ".dinv-remove-payment-btn", function(e) {
         e.preventDefault();
@@ -15818,12 +16012,15 @@ $(document).ready(function() {
             Swal.fire("Error", "Invalid payment transaction ID.", "error");
             return;
         }
+        let isTransferRow = String($btn.data("transfer")) === "1";
 
         Swal.fire({
-            title: "Cancel Payment Transaction?",
+            title: isTransferRow ? "Cancel Advance Move?" : "Cancel Payment Transaction?",
             html: `
                 <div class="text-start">
-                    <p class="text-muted mb-2">Are you sure you want to cancel this payment transaction? This will mark the record as cancelled (<code>tedit=1</code>, <code>transaction_type=Cancel</code>) and remove it from invoice accounting calculations.</p>
+                    ${isTransferRow
+                        ? `<p class="text-dark mb-2">This advance was moved between two orders of the same farmer. Cancelling it removes the move from <b>both orders</b>, and the advance goes back to the order it came from.</p>`
+                        : `<p class="text-muted mb-2">Are you sure you want to cancel this payment transaction? This will mark the record as cancelled (<code>tedit=1</code>, <code>transaction_type=Cancel</code>) and remove it from invoice accounting calculations.</p>`}
                     <div class="p-2.5 bg-light rounded-3 border text-dark font-monospace small mb-3">
                         <div class="d-flex justify-content-between mb-1">
                             <span class="text-muted">Transaction ID:</span>
@@ -15839,14 +16036,14 @@ $(document).ready(function() {
                         </div>
                         <div class="d-flex justify-content-between">
                             <span class="text-muted">Amount:</span>
-                            <span class="fw-bold text-danger">₹ ${amt.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                            <span class="fw-bold text-danger">${amt < 0 ? '− ' : ''}₹ ${Math.abs(amt).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                         </div>
                     </div>
                     <label class="form-label small fw-bold text-muted mb-1">Cancellation Remark / Reason <span class="text-danger">*</span></label>
                 </div>
             `,
             input: 'text',
-            inputValue: 'Wrong payment entry cancelled',
+            inputValue: isTransferRow ? 'Advance move cancelled' : 'Wrong payment entry cancelled',
             inputPlaceholder: 'Enter cancellation reason...',
             inputAttributes: {
                 autocapitalize: 'off',
@@ -16209,7 +16406,7 @@ $(document).ready(function() {
         let payments = Array.isArray(currentInvoiceData?.payment_history) ? currentInvoiceData.payment_history : [];
         payments.forEach(p => {
             // part already used by earlier invoices of the same order is not received for this invoice
-            let amt = Math.max(0, (parseFloat(p.advanceamount) || 0) - (parseFloat(p.used_by_earlier_invoices) || 0));
+            let amt = Math.max(0, (parseFloat(p.advanceamount) || 0) - (parseFloat(p.used_by_earlier_invoices) || 0) - (parseFloat(p.moved_out) || 0));
             let disc = (parseFloat(p.otherdiscount) || 0);
             otherDiscount += disc;
             let src = (p.sourceofpayment || '').toLowerCase().trim();
@@ -16349,7 +16546,7 @@ $(document).ready(function() {
         let totalPaid = parseFloat(currentInvoiceData?.total_paid_amount || 0);
         if (payments.length > 0) {
             // minus the part already used by earlier invoices of the same order
-            totalPaid = payments.reduce((sum, p) => sum + Math.max(0, (parseFloat(p.advanceamount) || 0) + (parseFloat(p.otherdiscount) || 0) - (parseFloat(p.used_by_earlier_invoices) || 0)), 0);
+            totalPaid = payments.reduce((sum, p) => sum + Math.max(0, (parseFloat(p.advanceamount) || 0) + (parseFloat(p.otherdiscount) || 0) - (parseFloat(p.used_by_earlier_invoices) || 0) - (parseFloat(p.moved_out) || 0)), 0);
         }
         let balance = Math.round(Math.max(0, grandTotal - totalPaid) * 100) / 100;
         let givenOnCredit = payments.some(p => (p.sourceofpayment || '').toString().toLowerCase().trim() === 'credit');

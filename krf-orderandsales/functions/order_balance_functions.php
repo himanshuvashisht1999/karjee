@@ -62,6 +62,11 @@ if (!function_exists('ob_invoice_amount')) {
      * $payments: rows with advanceamount and otherdiscount, already sorted oldest first. Each row gets
      * 'used_by_earlier_invoices' (amount of that payment already used) and 'used_by_invoices' (invoice numbers).
      * Returns ['used' => total used, 'invoices' => [[invoiceno, amount, covered]]].
+     *
+     * A row with a minus amount is advance moved out of this order (advance transfer to another order of the
+     * same farmer). It takes from what the invoices left, oldest payment first, and each payment row gets
+     * 'moved_out' (amount of it moved). 'used' stays invoices only: callers that add up every row, the minus
+     * row included, already count the move once.
      */
     function ob_apply_earlier_invoices(array $earlierInvoices, array &$payments): array
     {
@@ -69,6 +74,7 @@ if (!function_exists('ob_invoice_amount')) {
         foreach ($payments as $i => $p) {
             $payments[$i]['used_by_earlier_invoices'] = 0.0;
             $payments[$i]['used_by_invoices'] = [];
+            $payments[$i]['moved_out'] = 0.0;
             $left[$i] = round((float)($p['advanceamount'] ?? 0) + (float)($p['otherdiscount'] ?? 0), 2);
         }
         $used = 0.0;
@@ -89,7 +95,96 @@ if (!function_exists('ob_invoice_amount')) {
             $used += $covered;
             $list[] = ['invoiceno' => (string)$inv['invoiceno'], 'amount' => round(ob_invoice_amount($inv), 2), 'covered' => round($covered, 2)];
         }
+        foreach ($payments as $p) {
+            $out = round(-(float)($p['advanceamount'] ?? 0), 2);
+            if ($out <= 0.009) continue;
+            foreach ($left as $i => $amt) {
+                if ($out <= 0.009) break;
+                if ($amt <= 0.009) continue;
+                $take = min($amt, $out);
+                $left[$i] = round($amt - $take, 2);
+                $out = round($out - $take, 2);
+                $payments[$i]['moved_out'] = round($payments[$i]['moved_out'] + $take, 2);
+            }
+        }
         return ['used' => round($used, 2), 'invoices' => $list];
+    }
+
+    /** Sale order numbers of a provisional order (payments may be saved against either number). */
+    function ob_order_sonos(mysqli $db, string $psono): array
+    {
+        $out = [];
+        $stmt = $db->prepare("SELECT DISTINCT sono FROM krf_sales_order WHERE psono = ? AND IFNULL(sono, '') <> ''");
+        if (!$stmt) return $out;
+        $stmt->bind_param('s', $psono);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        while ($r = $res->fetch_assoc()) $out[] = (string)$r['sono'];
+        $stmt->close();
+        return $out;
+    }
+
+    /** Active payment rows of an order (psono and its sale order numbers), oldest first. */
+    function ob_order_payment_rows(mysqli $db, string $psono, bool $forUpdate = false): array
+    {
+        if ($psono === '') return [];
+        $nos = array_values(array_unique(array_merge([$psono], ob_order_sonos($db, $psono))));
+        $marks = implode(',', array_fill(0, count($nos), '?'));
+        $sql = "SELECT sno, advanceamount, otherdiscount, verification, sourceofpayment, purposeofpayment, paymentref_no, invoiceno
+                FROM advance_payment_transactions
+                WHERE invoiceno IN ($marks) AND (tedit IS NULL OR tedit = '')
+                ORDER BY paymentdate ASC, sno ASC" . ($forUpdate ? ' FOR UPDATE' : '');
+        $stmt = $db->prepare($sql);
+        if (!$stmt) return [];
+        $stmt->bind_param(str_repeat('s', count($nos)), ...$nos);
+        $stmt->execute();
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+        return $rows;
+    }
+
+    /**
+     * Advance of an order that can be moved to another order of the same farmer:
+     * verified money not used by the order's saved invoices and not moved out already. A discount is never moved.
+     * 'unbilled' = plant amount of the order not billed yet (what the order will still need).
+     */
+    function ob_free_advance(mysqli $db, string $psono, bool $forUpdate = false): array
+    {
+        $rows = ob_order_payment_rows($db, $psono, $forUpdate);
+        $saved = ob_saved_invoices($db, $psono);
+        ob_apply_earlier_invoices($saved, $rows);
+        $paid = 0.0;
+        $free = 0.0;
+        $unverified = 0.0;
+        foreach ($rows as $r) {
+            $amt = (float)($r['advanceamount'] ?? 0);
+            $paid += $amt;
+            if ($amt <= 0) continue;
+            $leftCash = max(0.0, min($amt, $amt + (float)($r['otherdiscount'] ?? 0) - $r['used_by_earlier_invoices'] - $r['moved_out']));
+            if (strtolower(trim((string)($r['verification'] ?? ''))) === 'verified') $free += $leftCash;
+            else $unverified += $leftCash;
+        }
+        $billed = 0.0;
+        foreach ($saved as $inv) $billed += ob_invoice_amount($inv);
+        $unbilled = ob_unbilled_items_amount($db, $psono, $saved);
+        if ($unbilled <= 0 && !$saved) {
+            // not confirmed yet: no sale order lines, use the provisional order lines
+            $stmt = $db->prepare("SELECT IFNULL(SUM(amount), 0) AS t FROM krf_provisional_sales_order_items WHERE psono = ?");
+            if ($stmt) {
+                $stmt->bind_param('s', $psono);
+                $stmt->execute();
+                $unbilled = (float)($stmt->get_result()->fetch_assoc()['t'] ?? 0);
+                $stmt->close();
+            }
+        }
+        return [
+            'paid' => round($paid, 2),
+            'billed' => round($billed, 2),
+            'free' => round($free, 2),
+            'unverified' => round($unverified, 2),
+            'unbilled' => round($unbilled, 2),
+            'invoice_count' => count($saved),
+        ];
     }
 
     /** Plant amount of an order not yet billed in any saved invoice (box packing excluded on both sides). */

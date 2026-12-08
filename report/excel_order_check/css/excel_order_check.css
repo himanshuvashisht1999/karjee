@@ -1,0 +1,98 @@
+/* Report > Excel Order Check - on top of css/karjee_pages.css */
+.eoc-import { font-size: 13px; color: #1f2937; background: #f4faf4; border: 1px solid #cfe5cf; border-radius: 8px; padding: 6px 12px; margin-bottom: 10px; }
+.eoc-import .fa { color: #1b5e20; margin-right: 4px; }
+.eoc-warn { color: #9a4a00; font-weight: 600; }
+
+.eoc-tiles { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.eoc-tiles .proc-tile { padding: 7px 10px; gap: 6px; }
+.eoc-tiles .proc-tile .lbl { font-size: 12.5px; line-height: 1.2; }
+.eoc-tiles .proc-tile .val { font-size: 18px; white-space: nowrap; }
+.eoc-tiles .proc-tile .tile-ic { width: 26px; height: 26px; font-size: 12px; }
+.eoc-tiles .proc-tile.eoc-t-all { --t: #00574b; --t2: #00796b; }
+.eoc-tiles .proc-tile.eoc-t-not { --t: #8e1b1b; --t2: #b71c1c; }
+.eoc-tiles .proc-tile.eoc-t-iss { --t: #9a4a00; --t2: #c76a00; }
+.eoc-tiles .proc-tile.eoc-t-ok  { --t: #1b5e20; --t2: #2e7d32; }
+.eoc-tiles .proc-tile.eoc-t-can { --t: #4b5563; --t2: #6b7280; }
+.eoc-tsub { font-size: 11px; font-weight: 600; opacity: .9; margin-top: 1px; }
+@media (max-width: 1200px) { .eoc-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .eoc-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Filters: fill the line, wrap on a small screen */
+#eocPage .pf-field { flex: 1 1 130px; min-width: 115px; }
+#eocPage .pf-field.pf-grow { flex: 2 1 190px; min-width: 160px; }
+#eocPage .pf-field.pf-date { flex: 1 1 135px; min-width: 128px; max-width: 160px; }
+#eocPage .eoc-show-field { flex: 1 1 210px; min-width: 190px; }
+#eocPage .pf-actions .btn { padding-left: 8px; padding-right: 8px; }
+
+/* Table: 10 columns that fit next to the menu (about 950 px); long cells wrap instead of running into the next column.
+   The selectors are strong enough to beat ".proc-page .proc-table-wrap .proc-table td { white-space: nowrap }"
+   and the 1000 px min-width of css/karjee_pages.css. */
+.proc-page .proc-table-wrap > .eoc-table { min-width: 900px; }
+.proc-page .proc-table-wrap .eoc-table thead th { padding: 7px 5px !important; font-size: 12.5px !important; white-space: normal; line-height: 1.2; vertical-align: bottom; }
+.proc-page .proc-table-wrap .eoc-table thead th.eoc-sr { white-space: nowrap; }
+.proc-page .proc-table-wrap .eoc-table td { padding: 5px 5px !important; font-size: 13px !important; line-height: 1.3; }
+.proc-page .proc-table-wrap .eoc-table td.eoc-prob { white-space: normal; min-width: 148px; max-width: 210px; }
+.proc-page .proc-table-wrap .eoc-table td.eoc-swc { white-space: normal; min-width: 96px; max-width: 118px; }
+.eoc-table td.num, .eoc-table th.num { text-align: right; }
+.eoc-table .eoc-sr { width: 30px; color: #374151; text-align: center; }
+.proc-page .proc-table-wrap .eoc-table td.eoc-xsc { white-space: normal; min-width: 92px; max-width: 120px; }
+.eoc-table tbody tr:hover td { background: #f1f8f1; }
+/* First line of each bill: a line above it; later lines of the same bill: bill details in grey */
+.eoc-table tbody tr.eoc-bfirst td { border-top: 2px solid #cfe5cf; }
+.eoc-table tbody tr.eoc-more td.eoc-bd, .eoc-table tbody tr.eoc-more td.eoc-bd .eoc-name, .eoc-table tbody tr.eoc-more td.eoc-bd .eoc-bill,
+.eoc-table tbody tr.eoc-more td.eoc-bd .eoc-sub { color: #9ca3af; font-weight: 400; }
+.eoc-table tbody tr.eoc-cancel td { color: #6b7280; }
+.eoc-table tbody tr.eoc-notin td.eoc-sr { box-shadow: inset 3px 0 0 #c62828; }
+/* two-line cells: name / phone, crop / variety (cut with ... when too long, full text on hover) */
+.eoc-name, .eoc-crop, .eoc-sub { max-width: 128px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eoc-name { font-weight: 600; color: #111827; }
+.eoc-crop { font-weight: 700; color: #1b5e20; max-width: 112px; }
+.eoc-sub { font-size: 12px; color: #4b5563; }
+.eoc-var { display: inline-block; vertical-align: bottom; max-width: 70px; overflow: hidden; text-overflow: ellipsis; }
+/* wide screen: room for longer names and varieties */
+@media (min-width: 1400px) {
+    .eoc-name, .eoc-crop, .eoc-sub { max-width: 230px; }
+    .eoc-var { max-width: 150px; }
+    .proc-page .proc-table-wrap .eoc-table td.eoc-prob { max-width: 340px; }
+}
+.eoc-bill { font-weight: 700; color: #111827; }
+.eoc-qty { font-weight: 700; }
+.eoc-small { color: #6b7280; font-size: 12px; }
+.eoc-del { color: #1b5e20; font-weight: 700; font-size: 12px; }
+/* Excel status (Delivery OK / Sowing OK columns of the client Excel) */
+.eoc-xs { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 0 8px; border: 1px solid; line-height: 1.6;
+          white-space: nowrap; max-width: 110px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.eoc-xs.x-delivered { color: #1b5e20; background: #e8f5e9; border-color: #a5d6a7; }
+.eoc-xs.x-sown      { color: #00574b; background: #e0f2f1; border-color: #80cbc4; }
+.eoc-xs.x-ready     { color: #0d47a1; background: #e3f2fd; border-color: #90caf9; }
+.eoc-xs.x-booked    { color: #374151; background: #f3f4f6; border-color: #d1d5db; }
+.eoc-xs.x-cancelled { color: #b71c1c; background: #fdecea; border-color: #f5b5ae; }
+.eoc-xs.x-other     { color: #9a4a00; background: #fff4e0; border-color: #ffcc80; }
+.eoc-xsc .eoc-sub { white-space: normal; max-width: none; font-size: 11px; margin-top: 1px; line-height: 1.25; }
+.eoc-ono { font-weight: 700; color: #0d3c78; white-space: nowrap; font-size: 12.5px; }
+.eoc-sw { font-size: 11.5px; color: #4b5563; }
+.eoc-tag { display: inline-block; vertical-align: bottom; font-size: 10px; font-weight: 700; border-radius: 999px; padding: 0 5px; margin-left: 4px; line-height: 1.5; }
+.eoc-tag.g { color: #6a1b9a; background: #f3e5f5; border: 1px solid #ce93d8; }
+.eoc-tag.dup { color: #374151; background: #f3f4f6; border: 1px dashed #9ca3af; margin-left: 0; cursor: help; }
+
+/* Problem chips: one under the other when they don't fit side by side */
+.eoc-chip { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 0 8px; border: 1px solid; margin: 0 2px 2px 0; line-height: 1.6; white-space: nowrap; }
+.eoc-chip.c-missing   { color: #fff; background: #c62828; border-color: #c62828; }
+.eoc-chip.c-crop      { color: #b71c1c; background: #fdecea; border-color: #f5b5ae; }
+.eoc-chip.c-cancelled { color: #8e1b1b; background: #fff1f0; border-color: #f5b5ae; }
+.eoc-chip.c-qty, .eoc-chip.c-variety, .eoc-chip.c-type, .eoc-chip.c-phone { color: #9a4a00; background: #fff4e0; border-color: #ffcc80; }
+.eoc-chip.c-ok        { color: #1b5e20; background: #e8f5e9; border-color: #a5d6a7; }
+.eoc-chip.c-xlcancel  { color: #374151; background: #f3f4f6; border-color: #d1d5db; }
+.eoc-det { font-size: 11.5px; color: #4b5563; white-space: normal; line-height: 1.3;
+           display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+.eoc-table tfoot td { position: sticky; bottom: 0; background: #1b5e20 !important; color: #fff !important; font-weight: 700; white-space: nowrap; }
+.eoc-table tfoot td.num { text-align: right; }
+.eoc-note { padding: 8px 14px; font-size: 12.5px; color: #374151; border-top: 1px solid #e3ece4; }
+.eoc-range { color: #1f2937; }
+
+/* Upload */
+.eoc-up-text { font-size: 13px; color: #374151; margin-bottom: 10px; }
+.eoc-up-msg { margin-top: 10px; font-size: 13px; min-height: 18px; }
+.eoc-up-msg.err { color: #c62828; font-weight: 600; }
+.eoc-up-msg.ok { color: #1b5e20; font-weight: 600; }

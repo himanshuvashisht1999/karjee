@@ -1386,9 +1386,13 @@ window.cleanNumber = cleanNumber;
               }
 
               // Trigger WhatsApp Notification
-              whatsapp_sendprovisionalorder(response.clientid, response.psono, function (wa_res) {
-                console.log("WhatsApp Response:", wa_res);
-              });
+              if (typeof whatsapp_sendprovisionalorder === 'function') {
+                whatsapp_sendprovisionalorder(response.clientid, response.psono, function (wa_res) {
+                  console.log("WhatsApp Response:", wa_res);
+                });
+              } else {
+                console.warn("whatsapp_sendprovisionalorder is not defined; skipping WhatsApp notification.");
+              }
 
               const fromFollowup=Boolean(window.poEnquiryReturnUrl)||new URL(window.location.href).searchParams.get("return_to")==="draft_followup";
               Swal.fire({

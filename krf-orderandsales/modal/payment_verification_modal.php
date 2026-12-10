@@ -416,6 +416,8 @@ if ($action == "fetch_payments") {
             apt.clientid,
             COALESCE(apt.clientname, pso.clientname, 'Unknown Client') AS clientname,
             apt.advanceamount,
+            COALESCE(apt.otherdiscount, 0) AS this_discount_amount,
+            COALESCE(apt.roundoffamount, 0) AS this_roundoff_amount,
             apt.utrnumber,
             COALESCE(utr_map.utr_entry_count, 1) AS utr_entry_count,
             apt.paymentdate,

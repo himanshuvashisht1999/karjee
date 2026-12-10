@@ -10,7 +10,7 @@
  *   alloc_vehicles   vehicles + freight from the beds' location to the grafting unit's location for the plants typed (sql 26)
  *   save_allocation  plants taken from each bed for a demand (Dispatch Management > Grafting Demand Allocation); optional vehicle -> krf_vehicletrip (Planned)
  *   loading_list  allocated demands with their beds, for Polyhouse > Grafting Demand Loading
- *   scan_tray     a scanned tray: its location / polyhouse / bed, the matching allocated bed and the trays that will move
+ *   scan_tray     a scanned tray: its location / polyhouse / bed (bed_no), the matching allocated bed and the trays that will move
  *   confirm_load  move those trays to 'Move for Grafting' (one row per tray in krf_graft_demand_loading, with sent_by / sent_at)
  *   receive_detail  trays sent for a demand and not yet received, per bed, plus earlier receipts
  *   receive_demand  grafting team confirms the total root / scion plants received (krf_graft_demand_receipt)
@@ -332,7 +332,7 @@ try {
             WHERE demand_id = ? AND status = 'Active'", [gf_user(), $id])->close();
         foreach ($save as [$b, $qty]) {
             gf_exec($krf, "INSERT INTO krf_graft_demand_allocation
-                    (demand_id, demand_no, projectid, stockorder_no, roottype, polyhouseid, polyhouse_name, bedrackname, tray_size, alloc_qty, alloc_trays, status, created_by)
+                    (demand_id, demand_no, projectid, stockorder_no, roottype, polyhouseid, polyhouse_name, bed_no, tray_size, alloc_qty, alloc_trays, status, created_by)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,'Active',?)",
                 [$id, $dem['demand_no'], $projectid, $dem['stockorder_no'], $b['roottype'], $b['polyhouseid'], $b['polyhouse'], $b['bed'],
                  $b['tray_size'], $qty, $b['tray_size'] > 0 ? ceil($qty / $b['tray_size']) : null, gf_user()])->close();
@@ -397,7 +397,7 @@ try {
             LEFT JOIN krf_client_master cm ON cm.client_id = g.clientid
             LEFT JOIN krf_polyhouse_master pm ON pm.polyhouseid = a.polyhouseid
             WHERE " . implode(' AND ', $where) . "
-            ORDER BY g.grafting_date, a.demand_id, a.roottype, a.polyhouse_name, a.bedrackname LIMIT 5000", $params);
+            ORDER BY g.grafting_date, a.demand_id, a.roottype, a.polyhouse_name, a.bed_no LIMIT 5000", $params);
         $names = gf_location_names($hrmconn ?? null, array_column($rows, 'locationid'));
         $demands = [];
         foreach ($rows as $r) {
@@ -412,7 +412,7 @@ try {
             $size = (int) $r['tray_size'];
             $demands[$id]['beds'][] = [
                 'allocation_id' => (int) $r['id'], 'roottype' => $r['roottype'], 'location' => $names[$r['locationid']] ?? ($r['locationid'] ?: 'No location'),
-                'polyhouse' => $r['polyhouse_name'], 'bed' => $r['bedrackname'], 'tray_size' => $size, 'alloc_qty' => (int) $r['alloc_qty'],
+                'polyhouse' => $r['polyhouse_name'], 'bed' => $r['bed_no'], 'tray_size' => $size, 'alloc_qty' => (int) $r['alloc_qty'],
                 'alloc_trays' => $size > 0 ? (int) ceil($r['alloc_qty'] / $size) : 0,
                 'loaded_trays' => $r['loaded_at'] ? (int) $r['loaded_trays'] : null, 'loaded_plants' => $r['loaded_at'] ? (int) $r['loaded_plants'] : null,
                 'loaded_by' => $r['loaded_by'], 'loaded_at' => $r['loaded_at'], 'scanned_barcode' => $r['scanned_barcode'],
@@ -442,7 +442,7 @@ try {
         $dem = $dem[0];
         // The tray (newest row with this barcode, not edited away)
         $tray = gf_rows($krf, "SELECT d.polyhouseplantid, d.barcode, d.stockorder_no, d.productname, d.roottype, d.status, d.polyhouseid,
-                   COALESCE(d.bedrackname, '') bed, CAST(d.qtypertray AS SIGNED) tray_size, d.lotno, COALESCE(pm.polyhousename, d.polyhouseid) polyhouse, pm.locationid
+                   COALESCE(d.bed_no, '') bed, CAST(d.qtypertray AS SIGNED) tray_size, d.lotno, COALESCE(pm.polyhousename, d.polyhouseid) polyhouse, pm.locationid
             FROM krf_polyhouse_plant_details d
             LEFT JOIN krf_polyhouse_master pm ON pm.polyhouseid = d.polyhouseid
             WHERE d.projectid = ? AND d.barcode = ? AND (d.tedit IS NULL OR d.tedit = '')
@@ -463,7 +463,7 @@ try {
         $al = null;
         if ($stop === '') {
             $als = gf_rows($krf, "SELECT * FROM krf_graft_demand_allocation WHERE demand_id = ? AND status = 'Active' AND roottype = ?
-                    AND polyhouseid = ? AND bedrackname = ? AND tray_size = ?" . ($confirm ? ' FOR UPDATE' : ''),
+                    AND polyhouseid = ? AND bed_no = ? AND tray_size = ?" . ($confirm ? ' FOR UPDATE' : ''),
                 [$id, $t['roottype'], $t['polyhouseid'], $t['bed'], $t['tray_size']]);
             if (!$als) {
                 $stop = $where . ' is not in a bed allocated to ' . $dem['demand_no'] . '.';
@@ -504,11 +504,11 @@ try {
         }
         foreach ($move as $m) {
             gf_exec($krf, "INSERT INTO krf_graft_demand_loading
-                    (allocation_id, demand_id, demand_no, projectid, stockorder_no, roottype, polyhouseplantid, barcode, polyhouseid, bedrackname,
+                    (allocation_id, demand_id, demand_no, projectid, stockorder_no, roottype, polyhouseplantid, barcode, polyhouseid, bed_no,
                      plants, previous_status, new_status, scanned_barcode, sent_by, sent_at, created_by)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,'Polyhouse','Move for Grafting',?,?,NOW(),?)",
                 [$al['id'], $id, $dem['demand_no'], $projectid, $dem['stockorder_no'], $al['roottype'], $m['polyhouseplantid'], $m['barcode'],
-                 $al['polyhouseid'], $al['bedrackname'], $m['plants'], $t['barcode'], $user, $user])->close();
+                 $al['polyhouseid'], $al['bed_no'], $m['plants'], $t['barcode'], $user, $user])->close();
         }
         gf_exec($krf, "UPDATE krf_graft_demand_allocation SET loaded_trays = ?, loaded_plants = ?, scanned_barcode = ?, loaded_by = ?, loaded_at = NOW()
             WHERE id = ?", [count($ids), $plants, $t['barcode'], $user, $al['id']])->close();
@@ -524,14 +524,14 @@ try {
         if (!$dem) {
             gf_fail('Demand not found.');
         }
-        $pending = gf_rows($krf, "SELECT l.roottype, COALESCE(pm.polyhousename, l.polyhouseid) polyhouse, l.bedrackname bed,
+        $pending = gf_rows($krf, "SELECT l.roottype, COALESCE(pm.polyhousename, l.polyhouseid) polyhouse, l.bed_no bed,
                    COUNT(*) trays, SUM(l.plants) plants, MIN(l.barcode) first_barcode, MAX(l.barcode) last_barcode,
                    MAX(l.sent_by) sent_by, MAX(l.sent_at) sent_at
             FROM krf_graft_demand_loading l
             LEFT JOIN krf_polyhouse_master pm ON pm.polyhouseid = l.polyhouseid
             WHERE l.demand_id = ? AND l.received_at IS NULL
-            GROUP BY l.roottype, polyhouse, l.bedrackname
-            ORDER BY l.roottype, polyhouse, l.bedrackname", [$id]);
+            GROUP BY l.roottype, polyhouse, l.bed_no
+            ORDER BY l.roottype, polyhouse, l.bed_no", [$id]);
         $receipts = gf_rows($krf, "SELECT * FROM krf_graft_demand_receipt WHERE demand_id = ? ORDER BY id DESC", [$id]);
         gf_ok(['demand' => $dem[0], 'pending' => $pending, 'receipts' => $receipts]);
     }

@@ -402,7 +402,7 @@ if (!function_exists('gf_json')) {
         $tw = gf_tray_where();
         $pl = gf_plants_sql();
         $rows = gf_rows($krf, "SELECT d.roottype, d.polyhouseid, COALESCE(pm.polyhousename, d.polyhouseid) polyhouse,
-                   COALESCE(pm.locationid, '') locationid, COALESCE(d.bedrackname, '') bed, CAST(d.qtypertray AS SIGNED) tray_size,
+                   COALESCE(pm.locationid, '') locationid, COALESCE(d.bed_no, '') bed, CAST(d.qtypertray AS SIGNED) tray_size,
                    MIN(d.dispatchdate_internal) due_from, MAX(d.dispatchdate_internal) due_to,
                    COUNT(*) trays, SUM($pl) plants
             FROM krf_polyhouse_plant_details d
@@ -411,11 +411,11 @@ if (!function_exists('gf_json')) {
             GROUP BY d.roottype, d.polyhouseid, polyhouse, locationid, bed, tray_size
             ORDER BY d.roottype, locationid, polyhouse, due_from, bed", [$projectid, $no]);
         $used = [];
-        foreach (gf_rows($krf, "SELECT roottype, polyhouseid, bedrackname, tray_size,
+        foreach (gf_rows($krf, "SELECT roottype, polyhouseid, bed_no, tray_size,
                     SUM(IF(demand_id = ?, 0, alloc_qty)) other, SUM(IF(demand_id = ?, alloc_qty, 0)) mine
                 FROM krf_graft_demand_allocation WHERE stockorder_no = ? AND status = 'Active' AND loaded_at IS NULL
-                GROUP BY roottype, polyhouseid, bedrackname, tray_size", [$demandId, $demandId, $no]) as $u) {
-            $used[$u['roottype'] . '|' . $u['polyhouseid'] . '|' . $u['bedrackname'] . '|' . (int) $u['tray_size']] = $u;
+                GROUP BY roottype, polyhouseid, bed_no, tray_size", [$demandId, $demandId, $no]) as $u) {
+            $used[$u['roottype'] . '|' . $u['polyhouseid'] . '|' . $u['bed_no'] . '|' . (int) $u['tray_size']] = $u;
         }
         foreach ($rows as &$r) {
             $r['key'] = $r['roottype'] . '|' . $r['polyhouseid'] . '|' . $r['bed'] . '|' . (int) $r['tray_size'];
@@ -514,9 +514,9 @@ if (!function_exists('gf_json')) {
         $trays = gf_rows($krf, "SELECT d.polyhouseplantid, d.barcode, d.status, d.lotno, d.dispatchdate_internal, $pl plants
             FROM krf_polyhouse_plant_details d
             WHERE d.projectid = ? AND $tw AND d.stockorder_no = ? AND d.roottype = ? AND d.polyhouseid = ?
-              AND COALESCE(d.bedrackname, '') = ? AND CAST(d.qtypertray AS SIGNED) = ?
+              AND COALESCE(d.bed_no, '') = ? AND CAST(d.qtypertray AS SIGNED) = ?
             ORDER BY (d.polyhouseplantid = ?) DESC, d.dispatchdate_internal, d.polyhouseplantid" . ($lock ? ' FOR UPDATE' : ''),
-            [$al['projectid'], $al['stockorder_no'], $al['roottype'], $al['polyhouseid'], $al['bedrackname'], $al['tray_size'], $firstId]);
+            [$al['projectid'], $al['stockorder_no'], $al['roottype'], $al['polyhouseid'], $al['bed_no'], $al['tray_size'], $firstId]);
         $size = (int) $al['tray_size'];
         $qty = (int) $al['alloc_qty'];
         $all = array_sum(array_column($trays, 'plants'));

@@ -1705,12 +1705,12 @@ function getFullProductionOrderDetailsWithSowingDetails($conn, $projectid, $date
                 END,
                 TRIM(SUBSTRING_INDEX(SUBSTRING_INDEX(pso.product_name, ',', 1), '-', -1))
             ) AS crop_subcategory,
-            cm.client_name,
-            cm.invoicing_address,
-            cm.phones AS contact_numbers,
-            cm.client_email,
-            cm.is_trader,
-            (SELECT COALESCE(SUM(consumed_qty), 0) FROM krf_productionorder_consumed WHERE stockorderno = pso.stockorder_no AND projectid = pso.projectid AND IFNULL(tedit, '') = '') as total_allocated_qty
+            NULL AS client_name,
+            NULL AS invoicing_address,
+            NULL AS contact_numbers,
+            NULL AS client_email,
+            NULL AS is_trader,
+            NULL AS total_allocated_qty
         FROM krf_production_stockorder pso
 
         LEFT JOIN product_master gs 
@@ -1732,10 +1732,6 @@ function getFullProductionOrderDetailsWithSowingDetails($conn, $projectid, $date
         LEFT JOIN plant_subcategory_master psub_scion
             ON psub_scion.SubCategoryID = sm_scion.SubCategoryID
             AND psub_scion.ProjectId = pso.projectid
-
-        LEFT JOIN krf_client_master cm
-            ON cm.client_id = pso.clientid
-            AND cm.ProjectId = pso.projectid
 
         WHERE pso.status NOT IN('Cancelled', 'removed', 'remove', 'delete', 'deleted') and pso.projectid = ?
           AND (
@@ -1767,10 +1763,70 @@ function getFullProductionOrderDetailsWithSowingDetails($conn, $projectid, $date
     $stmt->execute();
     $result = $stmt->get_result();
 
-    $orders = [];
-
+    $baseRows = [];
     while ($row = $result->fetch_assoc()) {
-        $orders[] = $row;
+        $baseRows[] = $row;
+    }
+    $stmt->close();
+
+    // Speed fix (10-Dec-2026): the client join (no usable index, latin1 vs utf8mb4) and the
+    // per-order allocated-qty subquery made this take 10+ seconds. Both are now read once
+    // and merged here, with the same matching (case-insensitive, trailing spaces ignored).
+    $pfKey = function ($v) {
+        return strtolower(rtrim((string) $v));
+    };
+
+    // Clients of this project (same columns as the old LEFT JOIN krf_client_master cm)
+    $clientsById = [];
+    $cStmt = $conn->prepare("SELECT client_id, client_name, invoicing_address, phones AS contact_numbers, client_email, is_trader
+                             FROM krf_client_master WHERE ProjectId = ? ORDER BY sno");
+    if ($cStmt) {
+        $pid = (int) $projectid;
+        $cStmt->bind_param("i", $pid);
+        $cStmt->execute();
+        $cRes = $cStmt->get_result();
+        while ($c = $cRes->fetch_assoc()) {
+            $clientsById[$pfKey($c['client_id'])][] = $c;
+        }
+        $cStmt->close();
+    }
+
+    // Allocated qty per production order (same as the old SUM(consumed_qty) subquery)
+    $allocByOrder = [];
+    $aStmt = $conn->prepare("SELECT stockorderno, SUM(consumed_qty) AS total_qty
+                             FROM krf_productionorder_consumed
+                             WHERE projectid = ? AND IFNULL(tedit, '') = ''
+                             GROUP BY stockorderno");
+    if ($aStmt) {
+        $pid = (int) $projectid;
+        $aStmt->bind_param("i", $pid);
+        $aStmt->execute();
+        $aRes = $aStmt->get_result();
+        while ($a = $aRes->fetch_assoc()) {
+            $k = $pfKey($a['stockorderno']);
+            $allocByOrder[$k] = isset($allocByOrder[$k])
+                ? number_format((float) $allocByOrder[$k] + (float) $a['total_qty'], 3, '.', '')
+                : $a['total_qty'];
+        }
+        $aStmt->close();
+    }
+
+    $orders = [];
+    foreach ($baseRows as $row) {
+        $row['total_allocated_qty'] = $allocByOrder[$pfKey($row['stockorder_no'])] ?? '0.000';
+        $cid = $pfKey($row['clientid']);
+        $matches = ($row['clientid'] !== null && isset($clientsById[$cid])) ? $clientsById[$cid] : [null];
+        foreach ($matches as $c) {
+            $out = $row;
+            if ($c !== null) {
+                $out['client_name'] = $c['client_name'];
+                $out['invoicing_address'] = $c['invoicing_address'];
+                $out['contact_numbers'] = $c['contact_numbers'];
+                $out['client_email'] = $c['client_email'];
+                $out['is_trader'] = $c['is_trader'];
+            }
+            $orders[] = $out;
+        }
     }
     return $orders;
 }

@@ -1274,6 +1274,7 @@ if (count($dddr) > 0) {
         let uniqueClients = new Set();
         let uniqueProducts = new Set();
         let uniqueCrops = new Set();
+        psoRows = [];
 
         if (res && res.length > 0) {
           res.forEach((item, index) => {
@@ -1375,8 +1376,8 @@ if (count($dddr) > 0) {
                 <div class="text-muted" style="font-size: 0.7rem;">Sowing Date</div>`;
             }
 
-            html += `
-            <div class="order-strip" 
+            let rowHtml = `
+            <div class="order-strip"
                  data-search-term="${(item.stockorder_no + ' ' + clientDisplayName + ' ' + (item.product_name || '') + ' ' + cropVal + ' ' + rVal).toLowerCase()}" 
                  data-deliverydate="${delivDateRaw}"
                  data-ordermonth="${orderMonthNum}"
@@ -1495,12 +1496,33 @@ if (count($dddr) > 0) {
               </div>
 
             </div>`;
+
+            // Row data kept in memory; only 50 rows at a time are put on the page (see applyFilters)
+            psoRows.push({
+              html: rowHtml,
+              search: (item.stockorder_no + ' ' + clientDisplayName + ' ' + (item.product_name || '') + ' ' + cropVal + ' ' + rVal).toLowerCase(),
+              deliverydate: delivDateRaw,
+              ordermonth: orderMonthNum,
+              dispatchmonth: delivMonthNum,
+              category: categoryType,
+              ptype: ptypeKey,
+              crop: cropVal.toLowerCase(),
+              client: clientDisplayName,
+              product: (item.product_name || '').trim(),
+              orderqty: orderQty,
+              allocqty: allocated,
+              balqty: balance,
+              orderno: item.stockorder_no,
+              orderdate: displayOrderDate,
+              sowingdate: displaySowDate,
+              delivdate: displayDelivDate
+            });
           });
         } else {
           html = `<div class="text-center py-5 bg-white border rounded-3"><p class="text-muted mb-0 fw-semibold">No production orders found for this year</p></div>`;
         }
         
-        $("#productionOrderList").html(html);
+        $("#productionOrderList").html(psoRows.length > 0 ? "" : html);
 
         // Populate Crop Subcategory Filter
         let currentCrop = $("#cropSubcategoryFilter").val();
@@ -1574,16 +1596,17 @@ if (count($dddr) > 0) {
       let totalAllocQty = 0;
       let totalBalQty = 0;
 
-      $(".order-strip").each(function() {
-        let searchable = $(this).data("search-term") || "";
-        let rowDate = $(this).data("deliverydate") || "";
-        let rowClient = $(this).data("client") || "";
-        let rowProduct = $(this).data("product") || "";
-        let rowCrop = $(this).data("crop") || "";
-        let rowOrderMonth = parseInt($(this).data("ordermonth"), 10) || 0;
-        let rowDispatchMonth = parseInt($(this).data("dispatchmonth"), 10) || 0;
-        let rowCategory = $(this).data("category") || "";
-        let rowPType = $(this).data("ptype") || "";
+      let filtered = [];
+      psoRows.forEach(function(r) {
+        let searchable = r.search || "";
+        let rowDate = r.deliverydate || "";
+        let rowClient = r.client || "";
+        let rowProduct = r.product || "";
+        let rowCrop = r.crop || "";
+        let rowOrderMonth = parseInt(r.ordermonth, 10) || 0;
+        let rowDispatchMonth = parseInt(r.dispatchmonth, 10) || 0;
+        let rowCategory = r.category || "";
+        let rowPType = r.ptype || "";
 
         let matchesSearch = searchText === "" || searchable.indexOf(searchText) > -1;
         let matchesOrderMonth = (orderMonth === "all" || !orderMonth) || rowOrderMonth === parseInt(orderMonth, 10);
@@ -1596,12 +1619,12 @@ if (count($dddr) > 0) {
         let matchesProduct = products.length === 0 || products.includes(rowProduct);
 
         let isMatch = matchesSearch && matchesOrderMonth && matchesDispatchMonth && matchesCategory && matchesPType && matchesCrop && matchesDate && matchesClient && matchesProduct;
-        $(this).toggle(isMatch);
         if (isMatch) {
+          filtered.push(r);
           visibleCount++;
-          totalVisibleQty += parseFloat($(this).data("orderqty")) || 0;
-          totalAllocQty += parseFloat($(this).data("allocqty")) || 0;
-          totalBalQty += parseFloat($(this).data("balqty")) || 0;
+          totalVisibleQty += parseFloat(r.orderqty) || 0;
+          totalAllocQty += parseFloat(r.allocqty) || 0;
+          totalBalQty += parseFloat(r.balqty) || 0;
         }
       });
 
@@ -1610,11 +1633,58 @@ if (count($dddr) > 0) {
       $("#showingAllocQty").text(totalAllocQty.toLocaleString());
       $("#showingBalQty").text(totalBalQty.toLocaleString());
 
-      $("#noDataFilterMsg").remove();
-      if (visibleCount === 0 && $(".order-strip").length > 0) {
+      // Export uses the full filtered list, not only the rows on screen
+      window.psoFilteredRows = filtered;
+
+      if (psoRows.length === 0) return; // "No production orders found" message stays
+
+      psoLazy.rows = filtered;
+      psoLazy.shown = 0;
+      $("#productionOrderList").html("");
+      if (visibleCount === 0) {
         $("#productionOrderList").append(`<div id="noDataFilterMsg" class="text-center py-5 bg-white border rounded-3"><i class="fa fa-filter text-muted fa-2x mb-2"></i><p class="text-muted mb-0 fw-semibold">No matching production orders found for current filters</p></div>`);
+        return;
+      }
+      psoAppendNextBatch();
+    }
+
+    // ---- Show rows 50 at a time; next 50 load on scroll (or click) ----
+    let psoRows = [];
+    const PSO_BATCH = 50;
+    let psoLazy = { rows: [], shown: 0, observer: null };
+
+    function psoAppendNextBatch() {
+      $("#psoLoadMoreRow").remove();
+      let next = psoLazy.rows.slice(psoLazy.shown, psoLazy.shown + PSO_BATCH);
+      if (next.length === 0) return;
+      $("#productionOrderList").append(next.map(r => r.html).join(""));
+      psoLazy.shown += next.length;
+
+      let total = psoLazy.rows.length;
+      if (psoLazy.shown < total) {
+        $("#productionOrderList").append(`
+          <div id="psoLoadMoreRow" class="text-center py-3">
+            <button type="button" id="psoLoadMoreBtn" class="btn btn-sm btn-outline-secondary">
+              <i class="fa fa-angle-double-down me-1"></i>Showing ${psoLazy.shown.toLocaleString()} of ${total.toLocaleString()} - scroll down or click to load next ${Math.min(PSO_BATCH, total - psoLazy.shown)}
+            </button>
+          </div>`);
+        if ('IntersectionObserver' in window) {
+          if (!psoLazy.observer) {
+            psoLazy.observer = new IntersectionObserver(function(entries) {
+              if (entries.some(e => e.isIntersecting)) psoAppendNextBatch();
+            }, { rootMargin: '300px' });
+          }
+          psoLazy.observer.disconnect();
+          psoLazy.observer.observe(document.getElementById('psoLoadMoreRow'));
+        }
+      } else if (psoLazy.observer) {
+        psoLazy.observer.disconnect();
       }
     }
+
+    $(document).on("click", "#psoLoadMoreBtn", function() {
+      psoAppendNextBatch();
+    });
 
     $("#productionOrderSearch").on("keyup search input", function() {
       let val = $(this).val().trim();
@@ -1764,8 +1834,8 @@ if (count($dddr) > 0) {
     let headers = ["S.No", "Order No", "Order Date", "Category", "Product Type", "Crop", "Product Name", "Client Name", "Sowing Date", "Promised Delivery Date", "Order Qty", "Allocated Qty", "Balance Qty"];
     rows.push(headers.map(h => `"${h}"`).join(","));
 
-    let $visibleStrips = $(".order-strip:visible");
-    if ($visibleStrips.length === 0) {
+    let exportRows = window.psoFilteredRows || [];
+    if (exportRows.length === 0) {
       Swal.fire({
         icon: "warning",
         title: "No Data Available",
@@ -1774,24 +1844,24 @@ if (count($dddr) > 0) {
       return;
     }
 
-    $visibleStrips.each(function (index) {
+    exportRows.forEach(function (r, index) {
+      let q = v => "\"" + (v === undefined || v === null ? "" : v).toString().replace(/"/g, "\"\"") + "\"";
       let row = [];
       row.push(index + 1);
-      row.push('"' + ($(this).data("orderno") || '').toString().replace(/"/g, '""') + '"');
-      row.push('"' + ($(this).data("orderdate") || '').toString().replace(/"/g, '""') + '"');
-      row.push('"' + ($(this).data("category") === 'trader' ? 'Trader' : 'Farmer').replace(/"/g, '""') + '"');
-      row.push('"' + ($(this).data("ptype") === 'grafted' ? 'Grafted' : 'Non-Grafted').replace(/"/g, '""') + '"');
-      row.push('"' + ($(this).data("crop") || '').toString().replace(/"/g, '""') + '"');
-      row.push('"' + ($(this).data("product") || '').toString().replace(/"/g, '""') + '"');
-      row.push('"' + ($(this).data("client") || '').toString().replace(/"/g, '""') + '"');
-      row.push('"' + ($(this).data("sowingdate") || '').toString().replace(/"/g, '""') + '"');
-      row.push('"' + ($(this).data("delivdate") || '').toString().replace(/"/g, '""') + '"');
-      row.push($(this).data("orderqty") || 0);
-      row.push($(this).data("allocqty") || 0);
-      row.push($(this).data("balqty") || 0);
+      row.push(q(r.orderno));
+      row.push(q(r.orderdate));
+      row.push(q(r.category === "trader" ? "Trader" : "Farmer"));
+      row.push(q(r.ptype === "grafted" ? "Grafted" : "Non-Grafted"));
+      row.push(q(r.crop));
+      row.push(q(r.product));
+      row.push(q(r.client));
+      row.push(q(r.sowingdate));
+      row.push(q(r.delivdate));
+      row.push(r.orderqty || 0);
+      row.push(r.allocqty || 0);
+      row.push(r.balqty || 0);
       rows.push(row.join(","));
     });
-
     let csvContent = "\uFEFF" + rows.join("\r\n");
     let blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     let url = URL.createObjectURL(blob);
@@ -1806,7 +1876,7 @@ if (count($dddr) > 0) {
     Swal.fire({
       icon: "success",
       title: "Export Downloaded",
-      text: `Exported ${$visibleStrips.length} production order record(s) successfully!`,
+      text: `Exported ${exportRows.length} production order record(s) successfully!`,
       timer: 2000,
       showConfirmButton: false
     });

@@ -22,7 +22,7 @@
  *   sticker_print TSPL stickers of allocation rows (QZ Tray prints them)
  *   sticker_printed  marks stickers printed after QZ Tray took them
  *   alloc_delete  nothing scanned: delete the row; some scanned: remove only the trays not scanned (plants free again)
- *   done_list     Day Completion list: trays scanned (finished) in the days picked
+ *   done_list     Tray Receive list: trays scanned (finished) in the days picked
  *   scan_lookup   Scan trays: details of a scanned tray sticker (labour, order, unit, date) + racks of its grafting unit
  *   scan_save     scanned trays finished: put on one rack of their grafting unit (krf_polyhouse_plant_details, status Grafted)
  *   report        Reports page: any report (order, demand, labour, unit, rack, day, product, trays) for the dates + grafting unit picked
@@ -193,14 +193,16 @@ try {
     if ($action === 'demands') {
         $from = gf_date(gf_post('from'), '');
         $to = gf_date(gf_post('to'), '');
+        // by = 'demand': filter on the day the demand was made (Demand Allocation page); else on the grafting date
+        $dateCol = gf_post('by') === 'demand' ? 'g.demand_date' : 'g.grafting_date';
         $where = ['g.projectid = ?'];
         $params = [$projectid];
         if ($from !== '') {
-            $where[] = 'g.grafting_date >= ?';
+            $where[] = "$dateCol >= ?";
             $params[] = $from;
         }
         if ($to !== '') {
-            $where[] = 'g.grafting_date <= ?';
+            $where[] = "$dateCol <= ?";
             $params[] = $to;
         }
         $rows = gf_rows($krf, "SELECT g.*, cm.client_name, s.quantity order_qty,
@@ -224,7 +226,13 @@ try {
             LEFT JOIN krf_production_stockorder s ON s.stockorder_no = g.stockorder_no
             LEFT JOIN krf_client_master cm ON cm.client_id = g.clientid
             WHERE " . implode(' AND ', $where) . "
-            ORDER BY g.grafting_date DESC, g.id DESC LIMIT 5000", $params);
+            ORDER BY $dateCol DESC, g.id DESC LIMIT 5000", $params);
+        // plain product name like the Grafting Plan: crop + (Root: X · Scion: Y)
+        $seeds = gf_order_seeds($krf, array_column($rows, 'stockorder_no'));
+        foreach ($rows as &$r) {
+            $r += gf_graft_name((string) $r['product_name'], $seeds[$r['stockorder_no']]['Root'] ?? '', $seeds[$r['stockorder_no']]['Scion'] ?? '');
+        }
+        unset($r);
         gf_ok(['demands' => $rows]);
     }
 
@@ -242,7 +250,11 @@ try {
             $b['location'] = $names[$b['locationid']] ?? ($b['locationid'] !== '' ? $b['locationid'] : 'No location');
         }
         unset($b);
-        gf_ok(['demand' => $dem[0], 'beds' => $beds]);
+        // vehicle trips of the saved allocation, one per location of the beds
+        $trips = gf_rows($krf, "SELECT from_locationid, from_location_name, vehicle_trip_id, trip_no, vehicle_id, vehicle_name, root_plants, scion_plants,
+                trips, one_trip, freight_km, freight_amount
+            FROM krf_graft_demand_trip WHERE demand_id = ? AND status = 'Active' ORDER BY id", [$id]);
+        gf_ok(['demand' => $dem[0], 'beds' => $beds, 'trips' => $trips]);
     }
 
     if ($action === 'alloc_vehicles') {
@@ -261,7 +273,9 @@ try {
 
     if ($action === 'save_allocation') {
         $id = (int) gf_post('id', 0);
-        $vehicleId = (int) gf_post('vehicle', 0);   // 0 = no vehicle
+        // vehicles: [{from: locationid, vehicle: id, one_trip: 0/1}], one per location of the beds picked; empty = no vehicle
+        $vehicles = json_decode((string) gf_post('vehicles', '[]'), true);
+        $vehicles = is_array($vehicles) ? $vehicles : [];
         $items = json_decode((string) gf_post('items', '[]'), true);
         if (!is_array($items)) {
             gf_fail('Allocation data is not valid.');
@@ -337,43 +351,76 @@ try {
                 [$id, $dem['demand_no'], $projectid, $dem['stockorder_no'], $b['roottype'], $b['polyhouseid'], $b['polyhouse'], $b['bed'],
                  $b['tray_size'], $qty, $b['tray_size'] > 0 ? ceil($qty / $b['tray_size']) : null, gf_user()])->close();
         }
-        // Vehicle: the trip of the earlier allocation is cancelled; a new krf_vehicletrip row (Planned) when a vehicle is picked
-        gp_trip_set($krf, $dem['vehicle_trip_id'] ? (int) $dem['vehicle_trip_id'] : null, 'Cancelled', 'Allocation of ' . $dem['demand_no'] . ' saved again by ' . gf_user());
+        // Vehicles: ONE trip per location of the beds picked (root and scion can be in different locations, 2026-12-10).
+        // Every trip of the earlier allocation is cancelled; a new krf_vehicletrip row (Planned) per location with a vehicle picked.
+        $note = 'Allocation of ' . $dem['demand_no'] . ' saved again by ' . gf_user();
+        gp_trip_set($krf, $dem['vehicle_trip_id'] ? (int) $dem['vehicle_trip_id'] : null, 'Cancelled', $note);
+        foreach (gf_rows($krf, "SELECT id, vehicle_trip_id FROM krf_graft_demand_trip WHERE demand_id = ? AND status = 'Active'", [$id]) as $old) {
+            gp_trip_set($krf, $old['vehicle_trip_id'] ? (int) $old['vehicle_trip_id'] : null, 'Cancelled', $note);
+        }
+        gf_exec($krf, "UPDATE krf_graft_demand_trip SET status = 'Cancelled', cancelled_by = ?, cancelled_at = NOW() WHERE demand_id = ? AND status = 'Active'",
+            [gf_user(), $id])->close();
+        // plants per location (root / scion) of the beds saved
+        $byLoc = [];
+        foreach ($save as [$b, $qty]) {
+            $l = (string) $b['locationid'];
+            $byLoc[$l] = $byLoc[$l] ?? ['Root' => 0, 'Scion' => 0];
+            $byLoc[$l][$b['roottype']] += $qty;
+        }
+        $picks = [];   // locationid => [vehicle id, all in one trip]
+        foreach ($vehicles as $p) {
+            if ((int) ($p['vehicle'] ?? 0) > 0) {
+                $picks[(string) ($p['from'] ?? '')] = [(int) $p['vehicle'], !empty($p['one_trip'])];
+            }
+        }
         $trip = '';
-        $tf = ['vehicle_trip_id' => null, 'trip_no' => null, 'vehicle_id' => null, 'vehicle_name' => null, 'freight_km' => null, 'freight_amount' => null];
-        if ($vehicleId > 0) {
-            $froms = array_unique(array_map(function ($x) { return (string) $x[0]['locationid']; }, $save));
-            if (count($froms) > 1) {
-                throw new RuntimeException('One vehicle trip takes plants from one location only. The beds picked are in ' . count($froms) . ' locations.');
+        $made = [];
+        if ($picks) {
+            foreach (array_keys($byLoc) as $l) {
+                if (!isset($picks[$l])) {
+                    throw new RuntimeException('Please pick a vehicle for every location of the beds picked.');
+                }
             }
             $unit = gf_rows($krf, "SELECT locationid FROM krf_polyhouse_master WHERE polyhouseid = ?", [$dem['grafting_unit_id']]);
             if (!$unit || (string) $unit[0]['locationid'] === '') {
                 throw new RuntimeException('The grafting unit of this demand has no location in the polyhouse master.');
             }
-            $plants = $tot['Root'] + $tot['Scion'];
-            $opt = gp_vehicle_options($krf, $hrmconn ?? null, $projectid, (string) reset($froms), (string) $unit[0]['locationid'], $plants, (int) gf_post('one_trip', 0) === 1);
-            $veh = null;
-            foreach ($opt['vehicles'] as $v) {
-                if ($v['id'] === $vehicleId) {
-                    $veh = $v;
+            foreach ($byLoc as $l => $pl) {
+                [$vehicleId, $oneTrip] = $picks[$l];
+                $opt = gp_vehicle_options($krf, $hrmconn ?? null, $projectid, (string) $l, (string) $unit[0]['locationid'], $pl['Root'] + $pl['Scion'], $oneTrip);
+                $veh = null;
+                foreach ($opt['vehicles'] as $v) {
+                    if ($v['id'] === $vehicleId) {
+                        $veh = $v;
+                    }
                 }
+                if (!$veh) {
+                    throw new RuntimeException('The vehicle picked for ' . ($opt['from']['name'] ?? $l) . ' is not active in the vehicle master. Please pick another.');
+                }
+                [$tid, $tno] = gp_make_trip($krf, $projectid, $opt, $veh, $dem['demand_no'] . ' | ' . $dem['stockorder_no'] . ' | root ' . number_format($pl['Root'])
+                    . ' + scion ' . number_format($pl['Scion']) . ' plants' . (count($byLoc) > 1 ? ' | 1 of ' . count($byLoc) . ' locations' : '')
+                    . ($veh['trips'] > 1 ? ' | ' . $veh['trips'] . ' trips' : '')
+                    . ($veh['over'] > 0 ? ' | all in one trip, ' . number_format($veh['over']) . ' over capacity' : '') . ' | ' . $opt['km'] . ' km | by ' . gf_user(),
+                    ['status' => 'Planned', 'purpose' => 'Root / scion plants for grafting', 'type' => 'Polyhouse to Grafting',
+                     'note' => 'Planned in Grafting Demand Allocation ' . $dem['demand_no'] . ' by ' . gf_user()]);
+                $vname = trim($veh['name'] . ' ' . $veh['no']);
+                gf_exec($krf, "INSERT INTO krf_graft_demand_trip (demand_id, demand_no, projectid, from_locationid, from_location_name, vehicle_trip_id, trip_no,
+                        vehicle_id, vehicle_name, root_plants, scion_plants, trips, one_trip, freight_km, freight_amount, status, created_by)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Active',?)",
+                    [$id, $dem['demand_no'], $projectid, $l, $opt['from']['name'] ?? null, $tid, $tno, $veh['id'], $vname, $pl['Root'], $pl['Scion'],
+                     max(1, (int) $veh['trips']), $oneTrip ? 1 : 0, $opt['km'], $veh['total'], gf_user()])->close();
+                $made[] = ['tid' => $tid, 'tno' => $tno, 'vid' => $veh['id'], 'vname' => $vname, 'km' => $opt['km'], 'amt' => (float) $veh['total']];
+                $trip .= ' ' . ($opt['from']['name'] ?? $l) . ': ' . $vname . ', trip ' . $tno . ($veh['trips'] > 1 ? ' (' . $veh['trips'] . ' trips)' : '')
+                    . ($veh['over'] > 0 ? ' (all in one trip, ' . number_format($veh['over']) . ' plants over capacity)' : '')
+                    . ', ' . $opt['km'] . ' km, freight Rs ' . number_format($veh['total'], 2) . '.';
             }
-            if (!$veh) {
-                throw new RuntimeException('This vehicle is not active in the vehicle master. Please pick another.');
-            }
-            [$tid, $tno] = gp_make_trip($krf, $projectid, $opt, $veh, $dem['demand_no'] . ' | ' . $dem['stockorder_no'] . ' | root ' . number_format($tot['Root'])
-                . ' + scion ' . number_format($tot['Scion']) . ' plants' . ($veh['trips'] > 1 ? ' | ' . $veh['trips'] . ' trips' : '')
-                . ($veh['over'] > 0 ? ' | all in one trip, ' . number_format($veh['over']) . ' over capacity' : '') . ' | ' . $opt['km'] . ' km | by ' . gf_user(),
-                ['status' => 'Planned', 'purpose' => 'Root / scion plants for grafting', 'type' => 'Polyhouse to Grafting',
-                 'note' => 'Planned in Grafting Demand Allocation ' . $dem['demand_no'] . ' by ' . gf_user()]);
-            $tf = ['vehicle_trip_id' => $tid, 'trip_no' => $tno, 'vehicle_id' => $veh['id'], 'vehicle_name' => trim($veh['name'] . ' ' . $veh['no']),
-                'freight_km' => $opt['km'], 'freight_amount' => $veh['total']];
-            $trip = ' Vehicle ' . $tf['vehicle_name'] . ', trip ' . $tno . ($veh['trips'] > 1 ? ' (' . $veh['trips'] . ' trips)' : '')
-                . ($veh['over'] > 0 ? ' (all in one trip, ' . number_format($veh['over']) . ' plants over capacity)' : '')
-                . ', ' . $opt['km'] . ' km, freight Rs ' . number_format($veh['total'], 2) . '.';
         }
+        // demand row = all trips together (first trip id kept for old pages; numbers / names joined; freight added; km only when one trip)
+        $tf = $made ? [$made[0]['tid'], implode(', ', array_column($made, 'tno')), $made[0]['vid'], mb_substr(implode(' + ', array_column($made, 'vname')), 0, 255),
+                count($made) === 1 ? $made[0]['km'] : null, array_sum(array_column($made, 'amt'))]
+            : [null, null, null, null, null, null];
         gf_exec($krf, "UPDATE krf_graft_demand SET vehicle_trip_id = ?, trip_no = ?, vehicle_id = ?, vehicle_name = ?, freight_km = ?, freight_amount = ? WHERE id = ?",
-            array_merge(array_values($tf), [$id]))->close();
+            array_merge($tf, [$id]))->close();
         $krf->commit();
         gf_ok($tot, 'Allocation saved for ' . $dem['demand_no'] . ': root ' . number_format($tot['Root']) . ', scion ' . number_format($tot['Scion']) . '.' . $trip);
     }
@@ -416,6 +463,8 @@ try {
                 'alloc_trays' => $size > 0 ? (int) ceil($r['alloc_qty'] / $size) : 0,
                 'loaded_trays' => $r['loaded_at'] ? (int) $r['loaded_trays'] : null, 'loaded_plants' => $r['loaded_at'] ? (int) $r['loaded_plants'] : null,
                 'loaded_by' => $r['loaded_by'], 'loaded_at' => $r['loaded_at'], 'scanned_barcode' => $r['scanned_barcode'],
+                'test_barcode' => (!$r['loaded_at'] && gf_is_localhost())
+                    ? gf_test_tray($krf, $projectid, $r['stockorder_no'], $r['roottype'], (string) $r['polyhouseid'], (string) $r['bed_no'], $size) : '',
             ];
         }
         gf_ok(['demands' => array_values($demands)]);
@@ -512,7 +561,11 @@ try {
         }
         gf_exec($krf, "UPDATE krf_graft_demand_allocation SET loaded_trays = ?, loaded_plants = ?, scanned_barcode = ?, loaded_by = ?, loaded_at = NOW()
             WHERE id = ?", [count($ids), $plants, $t['barcode'], $user, $al['id']])->close();
-        gp_trip_set($krf, $dem['vehicle_trip_id'] ? (int) $dem['vehicle_trip_id'] : null, 'Dispatched', 'Trays of ' . $dem['demand_no'] . ' loaded by ' . $user);
+        // trip of this tray's location (one trip per location); old allocations: the single trip on the demand
+        $trips = gf_demand_trips($krf, $id, (string) $t['locationid']);
+        foreach ($trips ?: [$dem['vehicle_trip_id']] as $tid) {
+            gp_trip_set($krf, $tid ? (int) $tid : null, 'Dispatched', 'Trays of ' . $dem['demand_no'] . ' loaded by ' . $user);
+        }
         $krf->commit();
         gf_ok($info, count($ids) . ' trays (' . number_format($plants) . ' plants) of ' . $t['polyhouse'] . ' / ' . $t['bed'] . ' moved for grafting.');
     }
@@ -592,7 +645,9 @@ try {
         $left = gf_rows($krf, "SELECT (SELECT COUNT(*) FROM krf_graft_demand_allocation WHERE demand_id = ? AND status = 'Active' AND loaded_at IS NULL)
             + (SELECT COUNT(*) FROM krf_graft_demand_loading WHERE demand_id = ? AND received_at IS NULL) n", [$id, $id]);
         if ((int) $left[0]['n'] === 0) {
-            gp_trip_set($krf, $dem['vehicle_trip_id'] ? (int) $dem['vehicle_trip_id'] : null, 'Delivered', 'Root / scion of ' . $dem['demand_no'] . ' received by ' . $user);
+            foreach (gf_demand_trips($krf, $id) ?: [$dem['vehicle_trip_id']] as $tid) {   // every trip of the demand
+                gp_trip_set($krf, $tid ? (int) $tid : null, 'Delivered', 'Root / scion of ' . $dem['demand_no'] . ' received by ' . $user);
+            }
         }
         $krf->commit();
         gf_ok(['receipt_id' => $rid], 'Received for ' . $dem['demand_no'] . ': root ' . number_format($rootQ) . ', scion ' . number_format($scionQ) . ' plants.');
@@ -698,6 +753,52 @@ try {
         ]);
     }
 
+    if ($action === 'labour_history') {
+        // Allocate page: one labour's last 5 days (up to the allocation day): trays given, finished (scanned), master target, bonus
+        // Same rules as the Bonus Report: bonus = finished - target of the day; no target = no bonus; today with nothing scanned = not counted yet.
+        $lid = trim((string) gf_post('labourid'));
+        $to = gf_date(gf_post('date'), $today);
+        $from = date('Y-m-d', strtotime($to . ' -4 day'));
+        $unitLoc = '';
+        $units = gf_units($krf, $projectid);
+        if (isset($units[(int) gf_post('unit', 0)])) {
+            $unitLoc = (string) $units[(int) gf_post('unit', 0)]['locationid'];
+        }
+        if ($lid === '') {
+            gf_fail('Labour is missing.');
+        }
+        $rows = gf_rows($krf, "SELECT a.alloc_date, a.locationid, a.stockorder_no, a.given_trays, COALESCE(s.n, 0) finished
+            FROM krf_graft_labour_allocation a
+            LEFT JOIN (SELECT labour_allocation_id, COUNT(*) n FROM krf_graft_done_tray WHERE scanned_at IS NOT NULL GROUP BY labour_allocation_id) s
+              ON s.labour_allocation_id = a.id
+            WHERE a.projectid = ? AND a.status = 'Active' AND a.labourid = ? AND a.alloc_date BETWEEN ? AND ?
+            ORDER BY a.alloc_date, a.id", [$projectid, $lid, $from, $to]);
+        $locs = array_filter(array_merge(array_column($rows, 'locationid'), [$unitLoc]));
+        $targets = gf_master_targets($krf, $projectid, $locs, $from, $to);
+        $days = [];
+        for ($d = $to; $d >= $from; $d = date('Y-m-d', strtotime($d . ' -1 day'))) {
+            $days[$d] = ['date' => $d, 'given' => 0, 'finished' => 0, 'orders' => [], 'loc' => $unitLoc];
+        }
+        foreach ($rows as $r) {
+            $x = &$days[$r['alloc_date']];
+            $x['given'] += (int) $r['given_trays'];
+            $x['finished'] += (int) $r['finished'];
+            $x['orders'][$r['stockorder_no']] = $r['stockorder_no'];
+            $x['loc'] = (string) $r['locationid'];   // target of the location where the labour worked that day
+            unset($x);
+        }
+        $out = [];
+        foreach ($days as $x) {
+            $target = $targets[$x['loc']][$x['date']] ?? null;
+            $counted = $x['finished'] > 0 || $x['date'] < $today;
+            $out[] = ['date' => $x['date'], 'given' => $x['given'], 'finished' => $x['finished'], 'target' => $target,
+                'bonus' => ($target !== null && $counted && $x['given'] > 0) ? max(0, $x['finished'] - $target) : null,
+                'short' => ($target !== null && $counted && $x['given'] > 0) ? max(0, $target - $x['finished']) : null,
+                'orders' => implode(', ', $x['orders'])];
+        }
+        gf_ok(['labourid' => $lid, 'days' => $out]);
+    }
+
     if ($action === 'labour_add') {
         $order = trim((string) gf_post('order'));
         $unitId = (int) gf_post('unit', 0);
@@ -759,12 +860,31 @@ try {
 
     /* ---------- Stickers: allocation rows of an order, print their tray stickers ---------- */
     if ($action === 'sticker_list') {
+        // one order (Stickers page), or every order with allocation date from / to (Allocated Trays page)
         $order = trim((string) gf_post('order'));
-        $rows = gf_rows($krf, "SELECT a.id, a.alloc_date, a.labourid, a.labourname, a.grafting_unit_name, a.given_trays, a.product_name,
+        $where = "a.projectid = ? AND a.status = 'Active'";
+        $p = [$projectid];
+        if ($order !== '') {
+            $where .= ' AND a.stockorder_no = ?';
+            $p[] = $order;
+        } else {
+            $from = gf_date(gf_post('from'), '');
+            $to = gf_date(gf_post('to'), '');
+            if ($from !== '') {
+                $where .= ' AND a.alloc_date >= ?';
+                $p[] = $from;
+            }
+            if ($to !== '') {
+                $where .= ' AND a.alloc_date <= ?';
+                $p[] = $to;
+            }
+        }
+        $rows = gf_rows($krf, "SELECT a.id, a.alloc_date, a.labourid, a.labourname, a.grafting_unit_id, a.grafting_unit_name, a.given_trays, a.stockorder_no, a.product_name,
+                a.created_by, a.created_at,
                 COUNT(dt.id) made, COALESCE(SUM(dt.print_count > 0), 0) printed, COALESCE(SUM(dt.scanned_at IS NOT NULL), 0) scanned
             FROM krf_graft_labour_allocation a LEFT JOIN krf_graft_done_tray dt ON dt.labour_allocation_id = a.id
-            WHERE a.projectid = ? AND a.stockorder_no = ? AND a.status = 'Active'
-            GROUP BY a.id ORDER BY a.alloc_date DESC, a.id DESC", [$projectid, $order]);
+            WHERE $where
+            GROUP BY a.id ORDER BY a.alloc_date DESC, a.id DESC LIMIT 5000", $p);
         gf_ok(['rows' => $rows, 'order' => $order]);
     }
 
@@ -778,7 +898,7 @@ try {
         }
         $a = $a[0];
         gf_make_stickers($krf, $projectid, $a, gf_user());   // rows allocated before stickers existed
-        $st = gf_rows($krf, "SELECT barcode, tray_no, plants, print_count, last_printed_at, scanned_at, bedrackname, shelf_level, is_bonus
+        $st = gf_rows($krf, "SELECT id, barcode, tray_no, plants, print_count, last_printed_at, scanned_at, bedrackname, shelf_level, is_bonus
             FROM krf_graft_done_tray WHERE labour_allocation_id = ? ORDER BY tray_no", [$id]);
         $krf->commit();
         gf_ok(['row' => ['id' => (int) $a['id'], 'alloc_date' => $a['alloc_date'], 'labourid' => $a['labourid'], 'labourname' => $a['labourname'],
@@ -797,10 +917,13 @@ try {
         foreach (gf_rows($krf, "SELECT * FROM krf_graft_labour_allocation WHERE id IN ($in) AND projectid = ? AND status = 'Active' FOR UPDATE", array_merge($ids, [$projectid])) as $a) {
             gf_make_stickers($krf, $projectid, $a, $user);
         }
-        $labels = gf_rows($krf, "SELECT dt.id, dt.barcode, dt.stockorder_no, dt.labourname, dt.grafting_unit_name, dt.work_date, dt.tray_no, a.given_trays
+        // trays = sticker ids ticked in the View popup (only those); else every sticker of the rows (only_new: not printed yet)
+        $pick = array_values(array_filter(array_map('intval', explode(',', (string) gf_post('trays')))));
+        $pickSql = $pick ? ' AND dt.id IN (' . implode(',', array_fill(0, count($pick), '?')) . ')' : '';
+        $labels = gf_rows($krf, "SELECT dt.id, dt.barcode, dt.stockorder_no, dt.labourid, dt.labourname, dt.grafting_unit_name, dt.work_date, dt.tray_no, a.given_trays
             FROM krf_graft_done_tray dt JOIN krf_graft_labour_allocation a ON a.id = dt.labour_allocation_id
-            WHERE dt.labour_allocation_id IN ($in) AND a.status = 'Active'" . (gf_post('only_new') === '1' ? ' AND dt.print_count = 0' : '') . "
-            ORDER BY a.alloc_date, a.id, dt.tray_no", $ids);
+            WHERE dt.labour_allocation_id IN ($in) AND a.status = 'Active'" . (gf_post('only_new') === '1' ? ' AND dt.print_count = 0' : '') . $pickSql . "
+            ORDER BY a.alloc_date, a.id, dt.tray_no", array_merge($ids, $pick));
         if (!$labels) {
             $krf->rollback();
             gf_fail(gf_post('only_new') === '1' ? 'All stickers are already printed.' : 'No sticker to print.');
@@ -821,6 +944,52 @@ try {
                 . implode(',', array_fill(0, count($ids), '?')) . ")", array_merge([$projectid], $ids))->close();
         }
         gf_ok(['count' => count($ids)]);
+    }
+
+    if ($action === 'alloc_more') {
+        // Allocated Trays "+ More" (user, 2026-12-10): give MORE trays to the same row (same labour, order, unit, day), new stickers only for
+        // the added trays (T21..T30 of 30). Only rows of today or later (past days stay as they were for the bonus). trays = 0: only the info.
+        $id = (int) gf_post('id', 0);
+        $more = (string) gf_post('trays', '0');
+        if (!preg_match('/^\d+$/', $more)) {
+            gf_fail('Please enter the trays (a whole number).');
+        }
+        $more = (int) $more;
+        $krf->begin_transaction();
+        $a = gf_rows($krf, "SELECT * FROM krf_graft_labour_allocation WHERE id = ? AND projectid = ? AND status = 'Active' FOR UPDATE", [$id, $projectid]);
+        if (!$a) {
+            $krf->rollback();
+            gf_fail('Row not found. Please refresh.');
+        }
+        $a = $a[0];
+        if ($a['alloc_date'] < $today) {
+            $krf->rollback();
+            gf_fail('This row is of ' . gf_dmy($a['alloc_date']) . '. More trays can be added only to rows of today or a later day: allocate them on Labour Allocation.');
+        }
+        // lock the order's demands, so two people cannot give away the same plants at once (same as Allocate)
+        gf_rows($krf, "SELECT id FROM krf_graft_demand WHERE projectid = ? AND stockorder_no = ? FOR UPDATE", [$projectid, $a['stockorder_no']]);
+        $stock = gf_order_stock($krf, $projectid, [$a['stockorder_no']])[$a['stockorder_no']] ?? null;
+        $cav = max(1, (int) $a['plants_per_tray']);
+        $free = $stock ? $stock['usable'] - $stock['allocated'] : 0;
+        $info = ['id' => $id, 'given_trays' => (int) $a['given_trays'], 'plants_per_tray' => $cav, 'free_plants' => max(0, $free),
+            'free_trays' => max(0, intdiv(max(0, $free), $cav)), 'labourname' => $a['labourname'], 'labourid' => $a['labourid'],
+            'stockorder_no' => $a['stockorder_no'], 'alloc_date' => $a['alloc_date'], 'grafting_unit_name' => $a['grafting_unit_name']];
+        if ($more === 0) {
+            $krf->rollback();
+            gf_ok($info);
+        }
+        if ($more * $cav > $free) {
+            $krf->rollback();
+            gf_fail('Only ' . number_format($info['free_trays']) . ' trays (' . number_format($info['free_plants']) . ' plants) are left to give for order ' . $a['stockorder_no'] . '.');
+        }
+        $given = (int) $a['given_trays'] + $more;
+        gf_exec($krf, "UPDATE krf_graft_labour_allocation SET given_trays = ?, given_plants = ?, updated_by = ? WHERE id = ?",
+            [$given, $given * $cav, gf_user(), $id])->close();
+        $a['given_trays'] = $given;
+        $made = gf_make_stickers($krf, $projectid, $a, gf_user());
+        $krf->commit();
+        gf_ok(['id' => $id, 'given_trays' => $given, 'stickers' => $made],
+            $more . ' more trays given to ' . $a['labourname'] . ': now ' . $given . ' trays. Print the ' . $made . ' new stickers.');
     }
 
     if ($action === 'alloc_delete') {
@@ -851,7 +1020,7 @@ try {
         gf_ok([], 'Deleted: ' . $a[0]['given_trays'] . ' trays of ' . $a[0]['labourname'] . '.');
     }
 
-    /* ---------- Day Completion: scan tray stickers, put them on a rack of their grafting unit ---------- */
+    /* ---------- Tray Receive: scan tray stickers, put them on a rack of their grafting unit ---------- */
     if ($action === 'done_list') {
         $from = gf_date(gf_post('from'), $today);
         $to = gf_date(gf_post('to'), $today);
@@ -969,7 +1138,7 @@ try {
                 VALUES (?,?,?,'Grafted','Graft',?,?,?,?,?,?,?,'Tray',?,?,?,?,?,?,?,'Healthy','Grafted','Grafted',?,?,?)",
                 [$t['alloc_date'], $t['psono'], $t['stockorder_no'], $unit['locationid'], (string) $unit['polyhouseid'], $p['bed'], $p['level'], $now, $t['labourid'], $t['labourname'],
                  (string) $projectid, $t['barcode'], $t['productid'], (string) $t['product_name'], $t['tray_id'], $t['tray_code'], (int) $t['plants'],
-                 'Grafted for order ' . $t['stockorder_no'] . ' by ' . $t['labourname'] . ', scanned on ' . gf_dmy($now) . ' to ' . $p['bed'] . ' - krf_grafting Day Completion',
+                 'Grafted for order ' . $t['stockorder_no'] . ' by ' . $t['labourname'] . ', scanned on ' . gf_dmy($now) . ' to ' . $p['bed'] . ' - krf_grafting Tray Receive',
                  $user, $user]);
             $pid = $krf->insert_id;
             $st->close();

@@ -19,7 +19,7 @@ $gfBack = 'labour_allocation.php?k=' . urlencode($key) . $gfIframe;
 
     <div class="gf-card">
         <div class="gf-table-wrap">
-            <table class="gf-table la-list">
+            <table class="gf-table gp-table gx-list la-list">
                 <thead>
                     <tr><th>Sr.</th><th>Date</th><th>Labour ID</th><th>Labour</th><th>Grafting unit</th>
                         <th class="num">Trays</th><th class="num">Printed</th><th class="num">Scanned</th><th></th></tr>

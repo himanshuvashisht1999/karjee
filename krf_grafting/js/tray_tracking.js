@@ -102,7 +102,7 @@
         $('#ttBody').html(orders.map(function (o, i) {
             var late = o.dispatch_date && o.dispatch_date < today;
             return '<tr><td class="num">' + (i + 1) + '</td><td class="mono"><b>' + GF.esc(o.stockorder_no) + '</b></td>' +
-                '<td class="prod" title="' + GF.esc(o.product_name) + '">' + GF.esc(o.product_name) + '</td>' +
+                '<td class="prod gp-pname" title="' + GF.esc(GF.ptext(o)) + '">' + GF.pname(o) + '</td>' +
                 '<td class="num"><b>' + GF.n(o.trays) + '</b></td><td class="num">' + GF.n(o.plants) + '</td>' +
                 '<td class="text-nowrap' + (late ? ' bad' : '') + '"' + (late ? ' title="Dispatch date is past"' : '') + '>' + (o.dispatch_date ? '<b>' + GF.d(o.dispatch_date) + '</b>' : '<span class="muted">—</span>') + '</td></tr>';
         }).join(''));

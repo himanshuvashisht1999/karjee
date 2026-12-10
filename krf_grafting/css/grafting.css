@@ -596,6 +596,9 @@ table.rp-table tr.rp-click:hover td { background: var(--gf-green-light); }
 .gp-l1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .gp-l1 .mono { font-size: 14px; color: var(--gf-text); }
 .gp-prod { font-weight: 700; color: var(--gf-text); font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Grafting Plan product: crop bold, root / scion names smaller after it */
+table.gf-table td.prod.gp-pname { max-width: 380px; }
+.gp-rs { font-weight: 500; font-size: .88em; color: #333; }
 .gp-cli { color: var(--gf-text-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gp-act { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
 .gp-act .btn { white-space: nowrap; }
@@ -716,3 +719,42 @@ table.rp-table tr.rp-click:hover td { background: var(--gf-green-light); }
 .gf-page table.gp-table tbody tr.main.open td.gp-tr, .gf-page table.gp-table tbody tr.main.open td.gp-ts { background: var(--gf-green-light); }
 .gf-page table.gp-table tbody tr.main:nth-child(even) td:not(.gp-tr):not(.gp-ts) { background: #fbfdfb; }
 .gf-page table.gp-table th small { font-weight: 400; opacity: .85; }
+/* Grafting Plan: order no. and client in one cell, one line */
+table.gf-table td.gp-oc { white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.gp-ocl { color: #333; }
+/* Grafting Demand Allocation: one vehicle box per location of the beds (root and scion can be in different locations) */
+#allocModal .al-vloc { border: 1px solid #d7e5d8; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: #fbfdfb; }
+#allocModal .al-vloc-h { font-size: 15px; color: #111; margin-bottom: 4px; }
+#allocModal .al-vloc-n { display: inline-block; background: #1b5e20; color: #fff; border-radius: 4px; padding: 0 6px; font-size: 12px; font-weight: 700; }
+/* TESTING ONLY (localhost): clickable tray code per bed on Grafting Demand Loading */
+.ld-test { display: inline-block; margin-left: 6px; padding: 1px 8px; border: 1px dashed #6a1b9a; border-radius: 4px; color: #6a1b9a; background: #f6effa; font-family: monospace; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.ld-test:hover { background: #6a1b9a; color: #fff; }
+/* Grafting Demands: same table style as the Grafting Plan (gp-table) */
+.gf-page table.gd-table tbody tr.gd-row:nth-child(even) td:not(.gp-tr):not(.gp-ts) { background: #fbfdfb; }
+.gf-page table.gd-table tbody tr.gd-row.out td { opacity: .6; }
+/* Every Grafting Process list = same table style as the Grafting Plan (user, 2026-12-10): gp-table + striped rows */
+.gf-page table.gx-list tbody tr:nth-child(even) td:not(.gp-tr):not(.gp-ts) { background: #fbfdfb; }
+.gf-page table.gx-list tbody tr:hover td:not(.gp-tr):not(.gp-ts) { background: #eef7ee; }
+/* Allocate page: Scan ID card (QR = EmployeeID) + last 5 days of the labour */
+.la-page .la-idrow { display: flex; gap: 8px; }
+.la-page .la-idrow input { flex: 1 1 auto; min-width: 0; }
+.la-page .la-cam #laReader { max-width: 360px; margin: 0 auto; border-radius: 8px; overflow: hidden; border: none !important; }
+.la-page .la-hist { margin-top: 18px; }
+.la-page .la-hist h6 { font-size: 16px; font-weight: 700; color: var(--gf-green-dark); margin-bottom: 6px; }
+.la-page .la-htable td, .la-page .la-htable th { font-size: 14px; }
+.la-page .la-htable tr.la-today td { background: #fff8e1 !important; }
+.la-page .la-htable .bad { color: #c62828; font-weight: 700; }
+@media (max-width: 480px) { .la-page .la-idrow { flex-wrap: wrap; } .la-page .la-idrow .btn { width: 100%; } }
+/* Allocate page: today's target box + labour's trays today vs target */
+.la-box.la-tgt { background: #fff8e1; border-color: #f0c36d; }
+.la-box.la-tgt b { color: #8a5a00; }
+.la-box b small { font-size: 14px; font-weight: 600; }
+.la-today { margin: -2px 0 6px; padding: 6px 10px; border-radius: 6px; background: #f3f9f3; border: 1px solid #d7e5d8; font-size: 14px; color: #111; }
+.la-today .la-need { color: #b45309; font-weight: 700; }
+.la-today .la-ok { color: var(--gf-green-dark); font-weight: 700; }
+@media (max-width: 480px) { .la-left { flex-wrap: wrap; } .la-left .la-box { flex: 1 1 45%; } }
+/* Stickers popup: status filter, tick boxes (2026-12-10) */
+.sv-bar { display: flex; gap: 14px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+.sv-item { cursor: pointer; display: block; margin: 0; }
+.sv-item .sv-chk { width: 16px; height: 16px; vertical-align: -3px; margin-right: 4px; }
+.sv-item:has(.sv-chk:checked) { border-color: #1b5e20; background: #eef7ee; }

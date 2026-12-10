@@ -1,4 +1,4 @@
-/* Grafting Process > Day Completion (day_completion.php): finished (scanned) grafted trays with filters. Scanning is on day_scan.php. */
+/* Grafting Process > Tray Receive (day_completion.php): finished (scanned) grafted trays with filters. Scanning is on day_scan.php. */
 (function ($) {
     'use strict';
 
@@ -41,7 +41,7 @@
             labs[x.labourid] = true;
             return '<tr><td class="num">' + (i + 1) + '</td><td class="text-nowrap">' + GF.d(x.scanned_at.slice(0, 10)) + ' <span class="muted">' + x.scanned_at.slice(11, 16) + '</span></td>' +
                 '<td class="mono"><b>' + GF.esc(x.barcode) + '</b></td><td class="mono">' + GF.esc(x.labourid) + '</td><td><b>' + GF.esc(x.labourname || '') + '</b></td>' +
-                '<td class="mono">' + GF.esc(x.stockorder_no) + '</td><td class="prod" title="' + GF.esc(x.product_name) + '">' + GF.esc(x.product_name || '') + '</td>' +
+                '<td class="mono">' + GF.esc(x.stockorder_no) + '</td><td class="prod gp-pname" title="' + GF.esc(GF.ptext(x)) + '">' + GF.pname(x) + '</td>' +
                 '<td>' + GF.esc(x.grafting_unit_name || '') + '</td><td>' + (rack(x) ? GF.esc(rack(x)) : '<span class="muted">—</span>') + '</td>' +
                 '<td>' + GF.d(x.alloc_date) + '</td><td class="num">' + x.tray_no + ' / ' + x.given_trays + '</td>' +
                 '<td>' + (+x.is_bonus ? '<span class="gf-badge full">Bonus</span>' : '') + '</td></tr>';

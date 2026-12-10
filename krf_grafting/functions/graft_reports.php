@@ -134,7 +134,7 @@ if (!function_exists('gf_report')) {
     }
 
     /**
-     * Tray Tracking page (tray_tracking.php): grafted trays finished by the labours, received (scanned on Day Completion)
+     * Tray Tracking page (tray_tracking.php): grafted trays finished by the labours, received (scanned on Tray Receive)
      * and still in their grafting unit (krf_polyhouse_plant_details status Grafted, polyhouse = the grafting unit).
      * Expected dispatch date = the order's date from gf_order_dispatch (same as the D: date on the sticker).
      * Returns places (one row per grafting unit + rack + level + order) and trays (each tray).

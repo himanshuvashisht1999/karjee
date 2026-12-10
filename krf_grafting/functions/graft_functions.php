@@ -292,6 +292,13 @@ if (!function_exists('gf_json')) {
             ];
         }
 
+        // 2b. Plain name for the list: crop without "Grafted-", with root / scion variety (from the sowing seeds)
+        $seeds = gf_order_seeds($krf, $nos);
+        foreach ($orders as $no => &$o) {
+            $o += gf_graft_name($o['product_name'] ?? '', $seeds[$no]['Root'] ?? '', $seeds[$no]['Scion'] ?? '');
+        }
+        unset($o);
+
         // 3. Open demands. The order qty counts every demand of the order. Root / scion plants that can
         //    still be demanded come ONLY from this order's trays due in these days, less the demands
         //    with grafting date in these days (plants due on other days are not used).
@@ -524,17 +531,93 @@ if (!function_exists('gf_json')) {
         return array_slice($trays, 0, min($n, count($trays)));
     }
 
+    /** Root / scion seed variety per production order, from its sowing rows (most used seed per side): [order => [Root => .., Scion => ..]]. */
+    function gf_order_seeds(mysqli $krf, array $nos): array
+    {
+        $nos = array_values(array_unique(array_filter(array_map('strval', $nos))));
+        if (!$nos) {
+            return [];
+        }
+        $seeds = [];
+        foreach (gf_rows($krf, "SELECT s.stockorder_no, s.roottype, COALESCE(NULLIF(m.VarietyofSeed, ''), m.SeedName) seed, COUNT(*) n
+            FROM krf_polyhouse_sowingplant_details s
+            JOIN seed_master m ON m.SeedID = s.seedid
+            WHERE s.stockorder_no IN (" . implode(',', array_fill(0, count($nos), '?')) . ")
+            GROUP BY s.stockorder_no, s.roottype, s.seedid
+            ORDER BY n DESC", $nos) as $r) {
+            $seeds[$r['stockorder_no']][$r['roottype']] = $seeds[$r['stockorder_no']][$r['roottype']] ?? trim((string) $r['seed']);
+        }
+        return $seeds;
+    }
+
+    /**
+     * "Grafted-WATERMELON, Candy (SAHARA)" -> crop "WATERMELON", root "SAHARA", scion "Candy",
+     * display_name "WATERMELON (Root: SAHARA · Scion: Candy)". Seed names given win over the product name parts.
+     */
+    function gf_graft_name(string $product, string $root = '', string $scion = ''): array
+    {
+        $p = trim(preg_replace('/^\s*grafted\s*[-:]?\s*/i', '', $product));
+        $pRoot = preg_match('/\(([^)]*)\)\s*$/', $p, $m) ? trim($m[1]) : '';
+        $p = trim(preg_replace('/\([^)]*\)\s*$/', '', $p));
+        $parts = array_map('trim', explode(',', $p, 2));
+        $crop = $parts[0] !== '' ? $parts[0] : $p;
+        $root = $root !== '' ? $root : $pRoot;
+        $scion = $scion !== '' ? $scion : ($parts[1] ?? '');
+        $bits = [];
+        if ($root !== '') {
+            $bits[] = 'Root: ' . $root;
+        }
+        if ($scion !== '') {
+            $bits[] = 'Scion: ' . $scion;
+        }
+        return ['crop' => $crop, 'root_name' => $root, 'scion_name' => $scion,
+            'display_name' => $crop . ($bits ? ' (' . implode(' · ', $bits) . ')' : '')];
+    }
+
+    /** TESTING ONLY: true when the page is opened on this laptop (localhost / 127.0.0.1), never on live or the office server. */
+    function gf_is_localhost(): bool
+    {
+        $h = strtolower(preg_replace('/:\d+$/', '', (string) ($_SERVER['HTTP_HOST'] ?? '')));
+        return in_array($h, ['localhost', '127.0.0.1'], true);
+    }
+
+    /** TESTING ONLY (user, 2026-12-10): barcode of one tray of an allocated bed still in the polyhouse, to click instead of scanning. */
+    function gf_test_tray(mysqli $krf, int $projectid, string $order, string $side, string $polyhouseId, string $bed, int $size): string
+    {
+        $r = gf_rows($krf, "SELECT barcode FROM krf_polyhouse_plant_details
+            WHERE projectid = ? AND stockorder_no = ? AND roottype = ? AND polyhouseid = ? AND COALESCE(bed_no, '') = ?
+              AND CAST(qtypertray AS SIGNED) = ? AND status = 'Polyhouse' AND (tedit IS NULL OR tedit = '') AND barcode <> ''
+            ORDER BY polyhouseplantid LIMIT 1", [$projectid, $order, $side, $polyhouseId, $bed, $size]);
+        return $r ? (string) $r[0]['barcode'] : '';
+    }
+
+    /** krf_vehicletrip ids of a demand's active trips (one per location, krf_graft_demand_trip); only the given location when passed. */
+    function gf_demand_trips(mysqli $krf, int $demandId, ?string $locationId = null): array
+    {
+        $sql = "SELECT vehicle_trip_id FROM krf_graft_demand_trip WHERE demand_id = ? AND status = 'Active' AND vehicle_trip_id IS NOT NULL";
+        $p = [$demandId];
+        if ($locationId !== null) {
+            $sql .= ' AND from_locationid = ?';
+            $p[] = $locationId;
+        }
+        return array_map('intval', array_column(gf_rows($krf, $sql, $p), 'vehicle_trip_id'));
+    }
+
     /** One order: trays due per date / side / plants per tray (in the window) and its demands. */
     function gf_order_detail(mysqli $krf, int $projectid, string $no, string $from, string $to, string $match = 'both'): array
     {
         $tw = gf_tray_where();
         $pl = gf_plants_sql();
+        // seed name (root / scion variety) comes from the sowing row: sowingplant_details.seedid -> seed_master
         $rows = gf_rows($krf, "SELECT d.dispatchdate_internal dt, d.roottype, d.qtypertray,
+                   COALESCE(MAX(sm.SeedName), '') seed_name, COALESCE(MAX(sm.BrandName), '') seed_brand,
                    COUNT(*) trays, SUM($pl) plants
             FROM krf_polyhouse_plant_details d
+            LEFT JOIN krf_polyhouse_sowingplant_details sw ON sw.sowingplantid = d.sowingplantid
+            LEFT JOIN seed_master sm ON sm.SeedID = sw.seedid
             WHERE d.projectid = ? AND $tw AND d.stockorder_no = ? AND " . gf_match_sql(gf_match($match)) . "
-            GROUP BY d.dispatchdate_internal, d.roottype, d.qtypertray
-            ORDER BY d.dispatchdate_internal, d.roottype, d.qtypertray", [$projectid, $no, $from, $to]);
+            GROUP BY d.dispatchdate_internal, d.roottype, sm.SeedID, d.qtypertray
+            ORDER BY d.dispatchdate_internal, d.roottype, seed_name, d.qtypertray", [$projectid, $no, $from, $to]);
         $dem = gf_rows($krf, "SELECT * FROM krf_graft_demand WHERE stockorder_no = ? ORDER BY id DESC", [$no]);
         return ['trays' => $rows, 'demands' => $dem];
     }
@@ -620,13 +703,15 @@ if (!function_exists('gf_json')) {
     {
         $have = (int) gf_rows($krf, "SELECT COUNT(*) n FROM krf_graft_done_tray WHERE labour_allocation_id = ?", [$a['id']])[0]['n'];
         $made = 0;
+        // all tray numbers of this save at once (one check of the plant table instead of one per tray: Save was slow, 2026-12-10)
+        $codes = gf_new_barcodes($krf, max(0, (int) $a['given_trays'] - $have));
         for ($no = $have + 1; $no <= (int) $a['given_trays']; $no++) {
             gf_exec($krf, "INSERT INTO krf_graft_done_tray
                     (labour_allocation_id, projectid, work_date, demand_id, demand_no, stockorder_no, grafting_unit_id, grafting_unit_name,
                      labourid, labourname, tray_no, is_bonus, barcode, plants, created_by)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
                 [$a['id'], $projectid, $a['alloc_date'], $a['demand_id'], $a['demand_no'], $a['stockorder_no'], $a['grafting_unit_id'], $a['grafting_unit_name'],
-                 $a['labourid'], $a['labourname'], $no, gf_new_barcode($krf), (int) $a['plants_per_tray'], $user])->close();
+                 $a['labourid'], $a['labourname'], $no, array_shift($codes), (int) $a['plants_per_tray'], $user])->close();
             $made++;
         }
         return $made;
@@ -693,6 +778,57 @@ if (!function_exists('gf_json')) {
     }
 
     /**
+     * $count new unique grafting tray numbers (GN + 6 digits) in one go. Same rules as gf_new_barcode (locked counter
+     * krf_graft_barcode_seq, numbers used in krf_polyhouse_plant_details or krf_graft_done_tray are skipped), but the plant
+     * table (240k+ rows, barcode not indexed first) is read ONCE for the whole batch instead of once per tray.
+     * Must run inside the caller's transaction.
+     */
+    function gf_new_barcodes(mysqli $krf, int $count): array
+    {
+        if ($count <= 0) {
+            return [];
+        }
+        $seq = gf_rows($krf, "SELECT last_no FROM krf_graft_barcode_seq WHERE prefix = 'GN' FOR UPDATE");
+        if (!$seq) {
+            gf_exec($krf, "INSERT IGNORE INTO krf_graft_barcode_seq (prefix, last_no) VALUES ('GN', 0)")->close();
+            $seq = gf_rows($krf, "SELECT last_no FROM krf_graft_barcode_seq WHERE prefix = 'GN' FOR UPDATE");
+        }
+        $n = (int) $seq[0]['last_no'];
+        $out = [];
+        for ($round = 0; $round < 20 && count($out) < $count; $round++) {
+            $want = ($count - count($out)) + 20;   // a few spare numbers in case some are already used
+            $cand = [];
+            for ($i = 1; $i <= $want; $i++) {
+                if ($n + $i > 999999) {
+                    break;
+                }
+                $cand[] = 'GN' . str_pad((string) ($n + $i), 6, '0', STR_PAD_LEFT);
+            }
+            if (!$cand) {
+                throw new RuntimeException('Grafting tray numbers GN000001-GN999999 are all used. Please ask the admin to extend the number.');
+            }
+            $in = implode(',', array_fill(0, count($cand), '?'));
+            $used = array_flip(array_merge(
+                array_column(gf_rows($krf, "SELECT barcode FROM krf_polyhouse_plant_details WHERE barcode IN ($in)", $cand), 'barcode'),
+                array_column(gf_rows($krf, "SELECT barcode FROM krf_graft_done_tray WHERE barcode IN ($in)", $cand), 'barcode')));
+            foreach ($cand as $code) {
+                $n = (int) substr($code, 2);
+                if (!isset($used[$code])) {
+                    $out[] = $code;
+                    if (count($out) === $count) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (count($out) < $count) {
+            throw new RuntimeException('Could not make new tray numbers. Please try again.');
+        }
+        gf_exec($krf, "UPDATE krf_graft_barcode_seq SET last_no = ? WHERE prefix = 'GN'", [$n])->close();
+        return $out;
+    }
+
+    /**
      * Expected dispatch date per order for the stickers: latest dispatchdate_internal (krf_polyhouse_plant_details)
      * of the order's ROOT trays received at the grafting unit. Returns [stockorder_no => Y-m-d].
      */
@@ -719,6 +855,13 @@ if (!function_exists('gf_json')) {
      * TSPL for grafting tray stickers (78.6 x 12 mm, 2 per row, like the old grafting module):
      * QR = barcode, then order no. + barcode + tray no., labour, grafting unit, G: grafting date + D: expected dispatch date.
      */
+    /** Sticker labour line: first name + employee ID ("AARTI KRF-783"), user 2026-12-10. */
+    function gf_sticker_who(string $name, string $id): string
+    {
+        $first = preg_split('/\s+/', trim($name))[0] ?? '';
+        return trim($first . ' ' . $id);
+    }
+
     function gf_tspl(array $labels): string
     {
         $clean = function ($s, $n) { return substr(str_replace(['"', "\r", "\n"], ['', ' ', ' '], (string) $s), 0, $n); };
@@ -731,9 +874,10 @@ if (!function_exists('gf_json')) {
             $x = $col * 304;
             $tx = $x + 112;
             $t[] = 'QRCODE ' . ($x + 30) . ',20,L,3,A,0,M2,"' . $clean($l['barcode'], 20) . '"';
-            // line 1: order no. + tray barcode + tray no. (the label is only 12 mm high, so no 5th line; 24 chars fit)
-            $t[] = 'TEXT ' . $tx . ',20,"1",0,1,1,"' . $clean($l['stockorder_no'] . ' ' . $l['barcode'] . ' T' . $l['tray_no'] . '/' . $l['given_trays'], 24) . '"';
-            $t[] = 'TEXT ' . $tx . ',38,"1",0,1,1,"' . $clean($l['labourname'], 22) . '"';
+            // line 1: order no. + tray barcode (no tray no. T1/22: user, 2026-12-10). The label is only 12 mm high, so no 5th line; 24 chars fit
+            $t[] = 'TEXT ' . $tx . ',20,"1",0,1,1,"' . $clean($l['stockorder_no'] . ' ' . $l['barcode'], 24) . '"';
+            // line 2: labour first name + ID, e.g. "AARTI KRF-783"
+            $t[] = 'TEXT ' . $tx . ',38,"1",0,1,1,"' . $clean(gf_sticker_who((string) $l['labourname'], (string) ($l['labourid'] ?? '')), 22) . '"';
             $t[] = 'TEXT ' . $tx . ',56,"1",0,1,1,"' . $clean($l['grafting_unit_name'], 22) . '"';
             $t[] = 'TEXT ' . $tx . ',74,"1",0,1,1,"' . $clean('G:' . date('d-m-y', strtotime($l['work_date'])) . ' D:' . (!empty($l['dispatch_date']) ? date('d-m-y', strtotime($l['dispatch_date'])) : '-'), 24) . '"';
             if ($col === 1 || $i === count($labels) - 1) {

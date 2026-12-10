@@ -1,5 +1,5 @@
 <?php
-/* Grafting Process > Tray Tracking: grafted trays finished by the labours, received (scanned on Day Completion) and still in their grafting unit:
+/* Grafting Process > Tray Tracking: grafted trays finished by the labours, received (scanned on Tray Receive) and still in their grafting unit:
  * one row per rack / bed + level with trays and plants; click a row = its trays per order with the expected dispatch date. Filters: grafting unit, rack, level, dispatch from / to. */
 include('../header.php');
 include_once('functions/graft_functions.php');
@@ -43,7 +43,7 @@ include_once('functions/graft_functions.php');
         </div>
         <div class="gf-count" id="gfCount"></div>
         <div class="gf-table-wrap">
-            <table class="gf-cards gf-table rp-table">
+            <table class="gf-table gp-table gx-list rp-table">
                 <thead>
                     <tr>
                         <th>Sr.</th><th>Grafting unit</th><th>Location</th><th>Rack / bed</th><th>Level</th><th class="num">Trays</th><th class="num">Plants</th><th class="text-center">View</th>

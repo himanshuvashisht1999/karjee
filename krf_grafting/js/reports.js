@@ -17,6 +17,7 @@
             var cls = { 'With labour': 'pend', 'In grafting unit': 'full', 'Removed': 'cancel' }[v] || '';
             return '<span class="gf-badge ' + cls + '">' + GF.esc(v) + '</span>';
         }
+        if (c.f === 'prod') { return GF.pname({ product_name: v }); }   // short name like the Grafting Plan
         if (c.f === 'b') { return '<b>' + GF.esc(v) + '</b>'; }
         if (v === 'Bonus' || v === 'Finished' || v === 'Yes') { return '<span class="gf-badge full">' + GF.esc(v) + '</span>'; }
         if (v === 'Pending' || v === 'Sent') { return '<span class="gf-badge pend">' + GF.esc(v) + '</span>'; }
@@ -70,7 +71,7 @@
             return '<tr' + (data.drill ? ' class="rp-click" data-i="' + data.rows.indexOf(r) + '" title="Click to see the trays"' : '') + '><td class="num">' + (i + 1) + '</td>' +
                 data.cols.map(function (c) {
                     if (c.f === 'num') { sum[c.k] = (sum[c.k] || 0) + (Number(r[c.k]) || 0); }
-                    return '<td class="' + (c.f === 'num' ? 'num' : c.f === 'prod' ? 'prod' : c.f === 'mono' ? 'mono' : '') + '"' +
+                    return '<td class="' + (c.f === 'num' ? 'num' : c.f === 'prod' ? 'prod gp-pname' : c.f === 'mono' ? 'mono' : '') + '"' +
                         (c.f === 'prod' ? ' title="' + GF.esc(r[c.k]) + '"' : '') + '>' + cell(c, r[c.k]) + '</td>';
                 }).join('') + '</tr>';
         }).join('') || '<tr><td colspan="' + span + '" class="gf-empty">' + (data.rows.length ? 'Nothing matches the search.' :

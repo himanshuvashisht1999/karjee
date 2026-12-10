@@ -41,20 +41,20 @@ include_once('functions/graft_functions.php');
         </div>
         <div class="gf-count" id="gfCount"></div>
         <div class="gf-table-wrap">
-            <table class="gf-table">
+            <table class="gf-table gp-table gx-list">
                 <thead>
                     <tr>
-                        <th rowspan="2">Sr.</th><th rowspan="2">Demand no.</th><th rowspan="2" title="The day the demand was made">Demand date</th><th rowspan="2" title="Expected grafting date, from the Grafting Plan">Grafting date</th><th rowspan="2">Order no.</th>
-                        <th rowspan="2">Product</th><th rowspan="2">Client</th><th rowspan="2">Grafting unit</th>
-                        <th colspan="2" class="grp">Root trays</th><th colspan="2" class="grp">Scion trays</th>
+                        <th rowspan="2">Sr.</th><th rowspan="2">Demand no.</th><th rowspan="2" title="The day the demand was made">Demand date</th><th rowspan="2" title="Expected grafting date, from the Grafting Plan">Grafting date</th><th rowspan="2">Order no. · Client</th>
+                        <th rowspan="2">Product</th><th rowspan="2">Grafting unit</th>
+                        <th colspan="2" class="grp gp-hr">Root trays</th><th colspan="2" class="grp gp-hs">Scion trays</th>
                         <th rowspan="2">Beds loaded</th><th rowspan="2">Loading</th>
                     </tr>
                     <tr>
-                        <th class="num grp">Allocated</th><th class="num">Loaded</th>
-                        <th class="num grp">Allocated</th><th class="num">Loaded</th>
+                        <th class="num">Allocated</th><th class="num">Loaded</th>
+                        <th class="num">Allocated</th><th class="num">Loaded</th>
                     </tr>
                 </thead>
-                <tbody id="gfBody"><tr><td colspan="14" class="gf-empty">Loading…</td></tr></tbody>
+                <tbody id="gfBody"><tr><td colspan="13" class="gf-empty">Loading…</td></tr></tbody>
             </table>
         </div>
     </div>

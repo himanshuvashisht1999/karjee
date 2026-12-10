@@ -12,7 +12,7 @@ include_once('functions/graft_functions.php');
             <h4><i class="fa fa-trophy"></i> Bonus Report</h4>
             <span class="sub">Trays each labour finished each day against the day target from Set Grafting Target. Bonus trays = day finished above the day target. Days without a target get no bonus.</span>
         </div>
-        <a class="btn btn-gf-o btn-sm" href="day_completion.php?k=<?php echo urlencode($key); ?>"><i class="fa fa-check-square-o"></i> Day Completion</a>
+        <a class="btn btn-gf-o btn-sm" href="day_completion.php?k=<?php echo urlencode($key); ?>"><i class="fa fa-check-square-o"></i> Tray Receive</a>
     </div>
 
     <div class="gf-card">
@@ -41,7 +41,7 @@ include_once('functions/graft_functions.php');
         </div>
         <div class="gf-count" id="gfCount"></div>
         <div class="gf-table-wrap">
-            <table class="gf-cards gf-table">
+            <table class="gf-table gp-table gx-list">
                 <thead>
                     <tr>
                         <th>Sr.</th><th>Labour</th><th>Labour ID</th><th>Grafting unit</th>

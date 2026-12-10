@@ -42,7 +42,7 @@
         });
         if (!shown.length) {
             html.push('<tr><td colspan="13" class="gf-empty">' + (data.labours.length ? 'No labour matches the filters.' :
-                'No finished trays were entered on Day Completion from ' + GF.d(data.from) + ' to ' + GF.d(data.to) + '.') + '</td></tr>');
+                'No finished trays were entered on Tray Receive from ' + GF.d(data.from) + ' to ' + GF.d(data.to) + '.') + '</td></tr>');
             $('#gfFoot').empty();
         } else {
             $('#gfFoot').html('<tr><td></td><td colspan="4">Total (' + shown.length + ' labours)</td><td class="num">' + GF.n(t.tg) + '</td><td class="num">' + GF.n(t.g) + '</td><td class="num">' + GF.n(t.f) +

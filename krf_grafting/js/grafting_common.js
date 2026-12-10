@@ -7,7 +7,7 @@
         projectid: function () { return $('.gf-page').data('projectid'); },
 
         // lists: only the newest request of each shows (quick clicks on the week arrows must not show an older week)
-        latestOnly: ['plan', 'demands', 'loading_list', 'done_list', 'report', 'bonus_report', 'recv_list', 'send_list', 'labour_list'],
+        latestOnly: ['plan', 'demands', 'loading_list', 'done_list', 'report', 'bonus_report', 'recv_list', 'send_list', 'labour_list', 'sticker_list'],
         _seq: {},
 
         post: function (data) {
@@ -38,6 +38,33 @@
             v = Number(v) || 0;
             return v.toLocaleString('en-IN');
         },
+
+        /**
+         * Short grafted product name (user, 2026-12-10), same as PHP gf_graft_name:
+         * "Grafted-WATERMELON, Candy (SAHARA)" -> {crop: WATERMELON, root: SAHARA, scion: Candy, text: "WATERMELON (Root: SAHARA · Scion: Candy)"}.
+         * Root / scion seed names from the server (root_name / scion_name) win over the product name parts.
+         */
+        graftName: function (product, root, scion) {
+            var p = String(product || '').replace(/^\s*grafted\s*[-:]?\s*/i, '').trim();
+            var m = p.match(/\(([^)]*)\)\s*$/), pRoot = m ? m[1].trim() : '';
+            p = p.replace(/\([^)]*\)\s*$/, '').trim();
+            var i = p.indexOf(','), crop = (i >= 0 ? p.slice(0, i) : p).trim() || p, pScion = i >= 0 ? p.slice(i + 1).trim() : '';
+            root = root || pRoot; scion = scion || pScion;
+            var bits = [];
+            if (root) { bits.push('Root: ' + root); }
+            if (scion) { bits.push('Scion: ' + scion); }
+            return { crop: crop, root: root, scion: scion, text: crop + (bits.length ? ' (' + bits.join(' · ') + ')' : '') };
+        },
+        /** Product cell HTML: crop in bold (cell style), "(Root: X · Scion: Y)" smaller. x = row with product_name (+ crop / root_name / scion_name). */
+        pname: function (x) {
+            var g = GF.graftName(x.product_name || x.display_name || '', x.root_name, x.scion_name), bits = [];
+            if (!g.crop) { return GF.esc(x.product_name || ''); }
+            if (g.root) { bits.push('Root: ' + GF.esc(g.root)); }
+            if (g.scion) { bits.push('Scion: ' + GF.esc(g.scion)); }
+            return GF.esc(g.crop) + (bits.length ? ' <span class="gp-rs">(' + bits.join(' · ') + ')</span>' : '');
+        },
+        /** Plain short name (title, search, Download). */
+        ptext: function (x) { return x.display_name || GF.graftName(x.product_name, x.root_name, x.scion_name).text; },
 
         /** 2026-12-09 -> 09-12-2026 */
         d: function (s) {

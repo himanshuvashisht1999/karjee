@@ -1,5 +1,5 @@
 <?php
-/* Grafting Process > Day Completion: list of finished (scanned) grafted trays with filters; Scan trays opens day_scan.php. */
+/* Grafting Process > Tray Receive: list of finished (scanned) grafted trays with filters; Scan trays opens day_scan.php. */
 include('../header.php');
 include_once('functions/graft_functions.php');
 $gfScan = 'day_scan.php?k=' . urlencode($key) . ((($_GET['iframe'] ?? '') === 'true') ? '&iframe=true' : '');
@@ -9,7 +9,7 @@ $gfScan = 'day_scan.php?k=' . urlencode($key) . ((($_GET['iframe'] ?? '') === 't
 <div class="gf-page" id="gfDayPage" data-projectid="<?php echo (int) $projectid; ?>">
 
     <div class="gf-head">
-        <div class="t"><h4><i class="fa fa-check-square-o"></i> Day Completion</h4></div>
+        <div class="t"><h4><i class="fa fa-check-square-o"></i> Tray Receive</h4></div>
         <a class="btn btn-gf" href="<?php echo htmlspecialchars($gfScan); ?>"><i class="fa fa-barcode"></i> Scan trays</a>
     </div>
 
@@ -38,7 +38,7 @@ $gfScan = 'day_scan.php?k=' . urlencode($key) . ((($_GET['iframe'] ?? '') === 't
         </div>
         <div class="gf-count" id="gfCount"></div>
         <div class="gf-table-wrap">
-            <table class="gf-cards gf-table la-list">
+            <table class="gf-table gp-table gx-list la-list">
                 <thead>
                     <tr><th>Sr.</th><th>Scanned on</th><th>Tray</th><th>Labour ID</th><th>Labour</th><th>Order no.</th><th>Product</th>
                         <th>Grafting unit</th><th>Rack</th><th>Allocated on</th><th class="num">Tray no.</th><th>Bonus</th></tr>

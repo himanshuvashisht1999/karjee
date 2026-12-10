@@ -18,41 +18,50 @@
     };
 
     function load() {
-        $('#gfBody').html('<tr><td colspan="17" class="gf-empty"><i class="fa fa-spinner fa-spin"></i> Loading…</td></tr>');
-        GF.post({ action: 'demands', from: $('#fFrom').val(), to: $('#fTo').val() }).done(function (r) {
+        $('#gfBody').html('<tr><td colspan="16" class="gf-empty"><i class="fa fa-spinner fa-spin"></i> Loading…</td></tr>');
+        GF.post({ action: 'demands', by: 'demand', from: $('#fFrom').val(), to: $('#fTo').val() }).done(function (r) {
             rows = r.data.demands;
             render();
             GF.fitTable();
         }).fail(function (m) {
-            $('#gfBody').html('<tr><td colspan="17" class="gf-empty gf-warn">' + GF.esc(m) + '</td></tr>');
+            $('#gfBody').html('<tr><td colspan="16" class="gf-empty gf-warn">' + GF.esc(m) + '</td></tr>');
         });
+    }
+
+    /** Product like the Grafting Plan: crop in bold, then "(Root: X · Scion: Y)" smaller. */
+    function pname(x) {
+        if (!x.crop) { return GF.esc(x.display_name || x.product_name || ''); }
+        var bits = [];
+        if (x.root_name) { bits.push('Root: ' + GF.esc(x.root_name)); }
+        if (x.scion_name) { bits.push('Scion: ' + GF.esc(x.scion_name)); }
+        return GF.esc(x.crop) + (bits.length ? ' <span class="gp-rs">(' + bits.join(' · ') + ')</span>' : '');
     }
 
     function render() {
         var q = $('#fSearch').val().trim().toLowerCase(), st = $('#fStatus').val(), html = [], t = { r: 0, s: 0, rs: 0, ss: 0, rr: 0, sr: 0 };
         shown = rows.filter(function (x) {
             if (st && stage(x) !== st) { return false; }
-            if (q && [x.demand_no, x.stockorder_no, x.product_name, x.client_name, x.psono].join(' ').toLowerCase().indexOf(q) < 0) { return false; }
+            if (q && [x.demand_no, x.stockorder_no, x.product_name, x.display_name, x.client_name, x.psono].join(' ').toLowerCase().indexOf(q) < 0) { return false; }
             return true;
         });
         shown.forEach(function (x, i) {
             var sg = stage(x), cancelled = sg === 'cancel', b = STAGE[sg];
             var tip = cancelled ? 'Cancelled: ' + (x.cancel_reason || '') + ' — ' + (x.cancelled_by || '') + ', ' + GF.d(x.cancelled_at) : (x.remark || '');
-            html.push('<tr class="' + (sg === 'pending' ? 'main' : '') + (cancelled ? ' out' : '') + '" data-id="' + x.id + '"' + (sg === 'pending' ? ' title="Click to receive"' : '') + '>' +
+            var cli = x.client_name || x.clientid || '';
+            html.push('<tr class="gd-row' + (sg === 'pending' ? ' main' : '') + (cancelled ? ' out' : '') + '" data-id="' + x.id + '"' + (sg === 'pending' ? ' title="Click to receive"' : '') + '>' +
                 '<td class="num">' + (i + 1) + '</td>' +
                 '<td class="mono" title="' + GF.esc(tip) + '"><b>' + GF.esc(x.demand_no) + '</b></td>' +
                 '<td>' + GF.d(x.demand_date) + '</td>' +
-                '<td class="gf-date">' + GF.d(x.grafting_date) + '</td>' +
+                '<td><span class="gf-date">' + GF.d(x.grafting_date) + '</span></td>' +
+                '<td class="gp-oc" title="' + GF.esc(x.stockorder_no + ' · ' + cli) + '"><b class="mono">' + GF.esc(x.stockorder_no) + '</b> <span class="gp-ocl">· ' + GF.esc(cli) + '</span></td>' +
+                '<td class="prod gp-pname" title="' + GF.esc(x.display_name || x.product_name) + '">' + pname(x) + '</td>' +
                 '<td>' + GF.esc(x.grafting_unit_name || '') + '</td>' +
-                '<td class="mono">' + GF.esc(x.stockorder_no) + '</td>' +
-                '<td class="prod" title="' + GF.esc(x.product_name) + '">' + GF.esc(x.product_name) + '</td>' +
-                '<td class="cli" title="' + GF.esc(x.client_name) + '">' + GF.esc(x.client_name || x.clientid) + '</td>' +
-                '<td class="num bl gf-side-root">' + GF.n(x.root_qty) + '</td>' +
-                '<td class="num gf-side-root" title="' + GF.n(x.root_sent_trays) + ' trays">' + (+x.root_sent ? GF.n(x.root_sent) : '—') + '</td>' +
-                '<td class="num gf-side-root"><b>' + (+x.root_received ? GF.n(x.root_received) : '—') + '</b></td>' +
-                '<td class="num bl gf-side-scion">' + GF.n(x.scion_qty) + '</td>' +
-                '<td class="num gf-side-scion" title="' + GF.n(x.scion_sent_trays) + ' trays">' + (+x.scion_sent ? GF.n(x.scion_sent) : '—') + '</td>' +
-                '<td class="num gf-side-scion"><b>' + (+x.scion_received ? GF.n(x.scion_received) : '—') + '</b></td>' +
+                '<td class="num bl gp-tr">' + GF.n(x.root_qty) + '</td>' +
+                '<td class="num gp-tr" title="' + GF.n(x.root_sent_trays) + ' trays">' + (+x.root_sent ? GF.n(x.root_sent) : '—') + '</td>' +
+                '<td class="num gp-tr"><b>' + (+x.root_received ? GF.n(x.root_received) : '—') + '</b></td>' +
+                '<td class="num bl gp-ts">' + GF.n(x.scion_qty) + '</td>' +
+                '<td class="num gp-ts" title="' + GF.n(x.scion_sent_trays) + ' trays">' + (+x.scion_sent ? GF.n(x.scion_sent) : '—') + '</td>' +
+                '<td class="num gp-ts"><b>' + (+x.scion_received ? GF.n(x.scion_received) : '—') + '</b></td>' +
                 '<td><span class="gf-badge ' + b[0] + '">' + b[1] + '</span>' + (sg === 'pending' ? ' <span class="muted">' + GF.n(x.pending_trays) + ' trays</span>' : '') +
                     (sg === 'partly' ? ' <span class="muted" title="Received so far; these allocated beds are not sent from the polyhouse yet">' + GF.n(x.beds_left) + (+x.beds_left === 1 ? ' bed' : ' beds') + ', ' + GF.n(x.trays_left) + ' trays to come</span>' : '') + '</td>' +
                 '<td>' + GF.esc(x.created_by) + '</td>' +
@@ -63,10 +72,10 @@
             }
         });
         if (!shown.length) {
-            html.push('<tr><td colspan="17" class="gf-empty">' + (rows.length ? 'No demand matches the filters.' : 'No demand yet. Make one from the Grafting Plan.') + '</td></tr>');
+            html.push('<tr><td colspan="16" class="gf-empty">' + (rows.length ? 'No demand matches the filters.' : 'No demand yet. Make one from the Grafting Plan.') + '</td></tr>');
             $('#gfFoot').empty();
         } else {
-            $('#gfFoot').html('<tr><td></td><td colspan="7">Total (not cancelled)</td>' +
+            $('#gfFoot').html('<tr><td colspan="7">Total (not cancelled)</td>' +
                 '<td class="num bl">' + GF.n(t.r) + '</td><td class="num">' + GF.n(t.rs) + '</td><td class="num">' + GF.n(t.rr) + '</td>' +
                 '<td class="num bl">' + GF.n(t.s) + '</td><td class="num">' + GF.n(t.ss) + '</td><td class="num">' + GF.n(t.sr) + '</td><td colspan="3"></td></tr>');
         }
@@ -79,7 +88,7 @@
             'Root demand', 'Root sent', 'Root received', 'Scion demand', 'Scion sent', 'Scion received',
             'Stage', 'Note', 'Made by', 'Made on', 'Cancelled by', 'Cancel reason']];
         shown.forEach(function (x, i) {
-            out.push([i + 1, x.demand_no, GF.d(x.demand_date), GF.d(x.grafting_date), x.grafting_unit_name, x.stockorder_no, x.product_name, x.client_name || x.clientid, x.order_qty,
+            out.push([i + 1, x.demand_no, GF.d(x.demand_date), GF.d(x.grafting_date), x.grafting_unit_name, x.stockorder_no, x.display_name || x.product_name, x.client_name || x.clientid, x.order_qty,
                 x.total_qty, x.root_qty, x.root_sent, x.root_received, x.scion_qty, x.scion_sent, x.scion_received,
                 STAGE[stage(x)][1], x.remark, x.created_by, x.created_at, x.cancelled_by, x.cancel_reason]);
         });

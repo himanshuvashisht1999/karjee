@@ -50,7 +50,7 @@
                   '<button type="button" class="btn btn-sm btn-light border spCancel" data-id="' + s.id + '" title="Cancel: trays stay in the grafting unit"><i class="fa fa-undo"></i> Cancel</button>'
                 : (s.status === 'Closed' && s.short_action ? '<span class="muted">' + GF.esc(s.short_trays + ' ' + (s.short_action === 'Lost' ? 'lost' : 'back to rack')) + '</span>' : '');
             return '<tr><td class="num">' + (i + 1) + '</td><td class="mono"><b>' + GF.esc(s.send_no) + '</b></td><td class="text-nowrap">' + dt(s.sent_at) + '</td>' +
-                '<td class="mono"><b>' + GF.esc(s.stockorder_no) + '</b></td><td class="prod" title="' + GF.esc(s.product_name) + '">' + GF.esc(s.product_name) + '</td>' +
+                '<td class="mono"><b>' + GF.esc(s.stockorder_no) + '</b></td><td class="prod gp-pname" title="' + GF.esc(GF.ptext(s)) + '">' + GF.pname(s) + '</td>' +
                 '<td>' + GF.esc(s.grafting_unit_name) + '<br><span class="muted">' + GF.esc(rackText(s.bedrackname, s.shelf_level)) + '</span></td>' +
                 '<td>' + toText(s, true) + (s.trip_no ? '<br><span class="muted" title="Vehicle trip"><i class="fa fa-truck"></i> ' + GF.esc(s.vehicle_name) + ' · ' + GF.esc(s.trip_no) + ' · Rs ' + GF.esc(s.freight_amount) + '</span>' : '') + '</td>' +
                 '<td class="num"><b>' + GF.n(s.trays) + '</b></td><td class="num">' + GF.n(s.plants) + '</td><td class="num">' + rec + '</td>' +

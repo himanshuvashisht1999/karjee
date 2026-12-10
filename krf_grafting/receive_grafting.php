@@ -27,7 +27,7 @@ $gfScan = 'receive_scan.php?k=' . urlencode($key) . ((($_GET['iframe'] ?? '') ==
     <div class="gf-card rg-pane" id="rgPanePend">
         <div class="gf-count rg-pend-t" id="rgPendT"></div>
         <div class="gf-table-wrap">
-            <table class="gf-table">
+            <table class="gf-table gp-table gx-list">
                 <thead><tr><th>Sr.</th><th>Location</th><th>Order no.</th><th>Product</th><th>From</th><th class="num">Trays sent</th><th class="num">Plants</th><th>Sent on</th></tr></thead>
                 <tbody id="rgPend"><tr><td colspan="8" class="gf-empty">Loading…</td></tr></tbody>
             </table>
@@ -51,7 +51,7 @@ $gfScan = 'receive_scan.php?k=' . urlencode($key) . ((($_GET['iframe'] ?? '') ==
         </div>
         <div class="gf-count" id="gfCount"></div>
         <div class="gf-table-wrap">
-            <table class="gf-table">
+            <table class="gf-table gp-table gx-list">
                 <thead>
                     <tr>
                         <th>Sr.</th><th>Received on</th><th>Order no.</th><th>Product</th><th>Location · polyhouse</th>

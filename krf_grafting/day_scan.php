@@ -1,6 +1,6 @@
 <?php
-/* Grafting Process > Day Completion > Scan trays: scan stickers one by one (each shows its labour, order, unit), pick a rack of that unit, Save.
-   Opened from the Scan trays button on Day Completion; not in the menu. */
+/* Grafting Process > Tray Receive > Scan trays: scan stickers one by one (each shows its labour, order, unit), pick a rack of that unit, Save.
+   Opened from the Scan trays button on Tray Receive; not in the menu. */
 include('../header.php');
 include_once('functions/graft_functions.php');
 $gfBack = 'day_completion.php?k=' . urlencode($key) . ((($_GET['iframe'] ?? '') === 'true') ? '&iframe=true' : '');
@@ -10,7 +10,7 @@ $gfBack = 'day_completion.php?k=' . urlencode($key) . ((($_GET['iframe'] ?? '') 
 <div class="gf-page" id="gfScanPage" data-projectid="<?php echo (int) $projectid; ?>">
 
     <div class="gf-head">
-        <div class="t"><h4><a href="<?php echo htmlspecialchars($gfBack); ?>" class="la-back" title="Back to Day Completion"><i class="fa fa-arrow-left"></i></a> Scan trays</h4></div>
+        <div class="t"><h4><a href="<?php echo htmlspecialchars($gfBack); ?>" class="la-back" title="Back to Tray Receive"><i class="fa fa-arrow-left"></i></a> Scan trays</h4></div>
     </div>
 
     <div class="gf-card dc-scan mb-2">
@@ -36,7 +36,7 @@ $gfBack = 'day_completion.php?k=' . urlencode($key) . ((($_GET['iframe'] ?? '') 
     <div class="gf-card">
         <div class="gf-count" id="dcCount">No trays scanned.</div>
         <div class="gf-table-wrap">
-            <table class="gf-table la-list">
+            <table class="gf-table gp-table gx-list la-list">
                 <thead>
                     <tr><th>Sr.</th><th>Tray</th><th>Labour ID</th><th>Labour</th><th>Order no.</th><th>Product</th><th>Grafting unit</th><th>Allocated on</th><th class="num">Tray no.</th><th></th></tr>
                 </thead>

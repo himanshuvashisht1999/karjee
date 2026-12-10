@@ -29,7 +29,7 @@
         $('#rgPend').html(list.map(function (p, i) {
             tot += +p.trays;
             return '<tr><td class="num">' + (i + 1) + '</td><td><b>' + GF.esc(p.location) + '</b></td><td class="mono"><b>' + GF.esc(p.stockorder_no) + '</b></td>' +
-                '<td class="prod" title="' + GF.esc(p.product_name) + '">' + GF.esc(p.product_name) + '</td><td>' + GF.esc(p.grafting_unit_name) + '</td>' +
+                '<td class="prod gp-pname" title="' + GF.esc(GF.ptext(p)) + '">' + GF.pname(p) + '</td><td>' + GF.esc(p.grafting_unit_name) + '</td>' +
                 '<td class="num"><b>' + GF.n(p.trays) + '</b></td><td class="num">' + GF.n(p.plants) + '</td><td class="text-nowrap">' + dt(p.first_at) + '</td></tr>';
         }).join('') || '<tr><td colspan="8" class="gf-empty">No trays waiting to be received' + (loc ? ' in this location' : '') + '.</td></tr>');
         $('#rgPendT').text(list.length ? pl(list.length, 'order') + ' · ' + pl(tot, 'tray') + ' waiting. Press Scan trays to receive.' : '');
@@ -61,7 +61,7 @@
         $('#gfBody').html(list.map(function (r, i) {
             tot += r.received_trays;
             return '<tr><td class="num">' + (i + 1) + '</td><td class="text-nowrap">' + dt(r.received_at) + '</td><td class="mono"><b>' + GF.esc(r.stockorder_no) + '</b></td>' +
-                '<td class="prod" title="' + GF.esc(r.product_name) + '">' + GF.esc(r.product_name) + '</td><td><b>' + GF.esc(r.location || '') + '</b><br><span class="muted">' + GF.esc(r.polyhouse_name || '') + '</span></td>' +
+                '<td class="prod gp-pname" title="' + GF.esc(GF.ptext(r)) + '">' + GF.pname(r) + '</td><td><b>' + GF.esc(r.location || '') + '</b><br><span class="muted">' + GF.esc(r.polyhouse_name || '') + '</span></td>' +
                 '<td class="num">' + GF.n(r.sent_trays) + '</td><td class="num"><b>' + GF.n(r.received_trays) + '</b></td>' +
                 '<td class="num">' + (r.short_trays ? '<span class="bad"><b>' + GF.n(r.short_trays) + '</b></span>' : '<span class="muted">—</span>') + '</td>' +
                 '<td class="tt-names">' + GF.esc(r.beds || '—') + '</td><td>' + GF.esc(r.received_by || '') + (r.remark ? '<br><span class="muted">' + GF.esc(r.remark) + '</span>' : '') + '</td></tr>';

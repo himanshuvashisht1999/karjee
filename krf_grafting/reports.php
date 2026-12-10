@@ -40,7 +40,7 @@ include_once('functions/graft_reports.php');
         </div>
         <div class="gf-count" id="gfCount"></div>
         <div class="gf-table-wrap">
-            <table class="gf-cards gf-table rp-table">
+            <table class="gf-table gp-table gx-list rp-table">
                 <thead id="gfHead"></thead>
                 <tbody id="gfBody"><tr><td class="gf-empty">Loading…</td></tr></tbody>
                 <tfoot id="gfFoot"></tfoot>

@@ -12,7 +12,7 @@
     function bedsDone(d) { return d.beds.filter(function (b) { return !!b.loaded_at; }).length; }
 
     function load(keepId) {
-        $('#gfBody').html('<tr><td colspan="14" class="gf-empty"><i class="fa fa-spinner fa-spin"></i> Loading…</td></tr>');
+        $('#gfBody').html('<tr><td colspan="13" class="gf-empty"><i class="fa fa-spinner fa-spin"></i> Loading…</td></tr>');
         GF.post({ action: 'loading_list', from: $('#fFrom').val(), to: $('#fTo').val() }).done(function (r) {
             rows = r.data.demands;
             render();
@@ -26,7 +26,7 @@
                 }
             }
         }).fail(function (m) {
-            $('#gfBody').html('<tr><td colspan="14" class="gf-empty gf-warn">' + GF.esc(m) + '</td></tr>');
+            $('#gfBody').html('<tr><td colspan="13" class="gf-empty gf-warn">' + GF.esc(m) + '</td></tr>');
         });
     }
 
@@ -47,16 +47,15 @@
                 '<td class="mono"><b>' + GF.esc(d.demand_no) + '</b></td>' +
                 '<td>' + GF.d(d.demand_date) + '</td>' +
                 '<td><span class="gf-date' + (n < all && d.grafting_date < today ? ' late' : '') + '">' + GF.d(d.grafting_date) + '</span></td>' +
-                '<td class="mono">' + GF.esc(d.stockorder_no) + '</td>' +
-                '<td class="prod" title="' + GF.esc(d.product_name) + '">' + GF.esc(d.product_name) + '</td>' +
-                '<td class="cli" title="' + GF.esc(d.client_name) + '">' + GF.esc(d.client_name) + '</td>' +
+                '<td class="gp-oc" title="' + GF.esc(d.stockorder_no + ' · ' + (d.client_name || '')) + '"><b class="mono">' + GF.esc(d.stockorder_no) + '</b> <span class="gp-ocl">· ' + GF.esc(d.client_name || '') + '</span></td>' +
+                '<td class="prod gp-pname" title="' + GF.esc(GF.ptext(d)) + '">' + GF.pname(d) + '</td>' +
                 '<td>' + GF.esc(d.grafting_unit_name || '') + '</td>' +
-                '<td class="num bl gf-side-root">' + GF.n(r.a) + '</td><td class="num gf-side-root"><b>' + GF.n(r.l) + '</b></td>' +
-                '<td class="num bl gf-side-scion">' + GF.n(s.a) + '</td><td class="num gf-side-scion"><b>' + GF.n(s.l) + '</b></td>' +
+                '<td class="num bl gp-tr">' + GF.n(r.a) + '</td><td class="num gp-tr"><b>' + GF.n(r.l) + '</b></td>' +
+                '<td class="num bl gp-ts">' + GF.n(s.a) + '</td><td class="num gp-ts"><b>' + GF.n(s.l) + '</b></td>' +
                 '<td>' + n + ' of ' + all + '</td><td>' + badge + '</td></tr>');
         });
         if (!shown.length) {
-            html.push('<tr><td colspan="14" class="gf-empty">' + (rows.length ? 'No demand matches the filters.' : 'No allocated grafting demand yet. Demands are allocated in Dispatch Management > Grafting Demand Allocation.') + '</td></tr>');
+            html.push('<tr><td colspan="13" class="gf-empty">' + (rows.length ? 'No demand matches the filters.' : 'No allocated grafting demand yet. Demands are allocated in Dispatch Management > Grafting Demand Allocation.') + '</td></tr>');
         }
         $('#gfBody').html(html.join(''));
         $('#gfCount').text('Showing ' + shown.length + ' of ' + rows.length + ' allocated demands · click a demand to scan its trays');
@@ -89,7 +88,9 @@
                 var st = b.loaded_at
                     ? '<span class="ok-txt"><i class="fa fa-check-circle"></i> ' + GF.n(b.loaded_trays) + ' trays (' + GF.n(b.loaded_plants) + ' plants) moved</span><div class="muted small">' +
                         GF.esc(b.loaded_by) + ', ' + GF.d(b.loaded_at) + ' ' + String(b.loaded_at).substr(11, 5) + ' · scanned ' + GF.esc(b.scanned_barcode) + '</div>'
-                    : '<span class="gf-badge none">Scan one tray</span>';
+                    : '<span class="gf-badge none">Scan one tray</span>' +
+                        // TESTING ONLY (localhost): click a tray code of this bed instead of scanning
+                        (b.test_barcode ? ' <span class="ld-test" data-code="' + GF.esc(b.test_barcode) + '" title="Testing only (shown on localhost): click to scan this tray"><i class="fa fa-qrcode"></i> Test: ' + GF.esc(b.test_barcode) + '</span>' : '');
                 body.push('<tr class="' + (scanned && scanned.allocation_id === b.allocation_id ? 'ld-hit' : '') + '"><td class="al-bed">' + GF.esc(b.bed || 'No bed') + '</td>' +
                     '<td class="num">' + GF.n(b.alloc_qty) + '<div class="muted small">' + GF.n(b.alloc_trays) + ' trays of ' + b.tray_size + '</div></td>' +
                     '<td class="ld-st">' + st + '</td></tr>');
@@ -204,6 +205,7 @@
             if (d) { openLoad(d); }
         });
         $('#ldScan').on('click', scan);
+        $('#ldBeds').on('click', '.ld-test', function () { $('#ldCode').val(String($(this).data('code'))); scan(); });   // TESTING ONLY (localhost)
         $('#ldCam').on('click', function () { if (cam) { camOff(); } else { camOn(); } });
         $('#loadModal').on('hide.bs.modal', camOff);
         $('#ldCode').on('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); scan(); } });

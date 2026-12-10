@@ -23,11 +23,11 @@ include_once('functions/graft_functions.php');
             </div>
         </div>
         <div class="gf-table-wrap">
-            <table class="gf-cards gf-table la-list">
+            <table class="gf-table gp-table gx-list la-list">
                 <thead>
                     <tr>
                         <th>Sr.</th><th>Order no.</th><th>Product</th><th>Sowing date</th>
-                        <th class="num">Root left</th><th class="num">Scion left</th><th class="num">Trays given that day</th><th></th>
+                        <th class="num gp-hr">Root left</th><th class="num gp-hs">Scion left</th><th class="num">Trays given that day</th><th></th>
                     </tr>
                 </thead>
                 <tbody id="gfBody"><tr><td colspan="8" class="gf-empty">Loading…</td></tr></tbody>

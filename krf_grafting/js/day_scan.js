@@ -1,4 +1,4 @@
-/* Grafting Process > Day Completion > Scan trays (day_scan.php): scan tray stickers; each scan shows the tray's labour, order and grafting unit.
+/* Grafting Process > Tray Receive > Scan trays (day_scan.php): scan tray stickers; each scan shows the tray's labour, order and grafting unit.
  * Trays of several grafting units can be in one list: pick one rack per unit, then Save. The list empties for the next batch. */
 (function ($) {
     'use strict';
@@ -9,7 +9,7 @@
         $('#dcBody').html(list.map(function (t, i) {
             return '<tr data-code="' + GF.esc(t.barcode) + '"><td class="num">' + (i + 1) + '</td><td class="mono"><b>' + GF.esc(t.barcode) + '</b></td>' +
                 '<td class="mono">' + GF.esc(t.labourid) + '</td><td><b>' + GF.esc(t.labourname || '') + '</b></td><td class="mono">' + GF.esc(t.stockorder_no) + '</td>' +
-                '<td class="prod" title="' + GF.esc(t.product_name) + '">' + GF.esc(t.product_name || '') + '</td><td>' + GF.esc(t.grafting_unit_name || '') + '</td>' +
+                '<td class="prod gp-pname" title="' + GF.esc(GF.ptext(t)) + '">' + GF.pname(t) + '</td><td>' + GF.esc(t.grafting_unit_name || '') + '</td>' +
                 '<td>' + GF.d(t.work_date) + '</td><td class="num">' + t.tray_no + ' / ' + t.given_trays + '</td>' +
                 '<td><button type="button" class="btn btn-sm btn-light border dcDel" title="Remove from the list"><i class="fa fa-times"></i></button></td></tr>';
         }).reverse().join(''));

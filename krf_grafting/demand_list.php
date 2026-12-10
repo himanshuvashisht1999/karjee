@@ -17,7 +17,7 @@ include_once('functions/graft_functions.php');
     <div class="gf-card">
         <div class="gf-bar">
             <div class="gf-field">
-                <label for="fFrom">Grafting date from</label>
+                <label for="fFrom">Demand date from</label>
                 <input type="date" class="form-control" id="fFrom" data-wf="all,today">
             </div>
             <div class="gf-field">
@@ -45,20 +45,21 @@ include_once('functions/graft_functions.php');
         </div>
         <div class="gf-count" id="gfCount"></div>
         <div class="gf-table-wrap">
-            <table class="gf-cards gf-table">
+            <!-- same table style as the Grafting Plan: Root (brown) / Scion (green) grouped columns, order no. + client in one cell -->
+            <table class="gf-table gp-table gd-table">
                 <thead>
                     <tr>
-                        <th rowspan="2">Sr.</th><th rowspan="2">Demand no.</th><th rowspan="2" title="The day the demand was made">Demand date</th><th rowspan="2" title="Expected grafting date, from the Grafting Plan">Grafting date</th><th rowspan="2">Grafting unit</th>
-                        <th rowspan="2">Order no.</th><th rowspan="2">Product</th><th rowspan="2">Client</th>
-                        <th colspan="3" class="grp">Root plants</th><th colspan="3" class="grp">Scion plants</th>
+                        <th rowspan="2" class="num">Sr.</th><th rowspan="2">Demand no.</th><th rowspan="2" title="The day the demand was made">Demand date</th><th rowspan="2" title="Expected grafting date, from the Grafting Plan">Grafting date</th>
+                        <th rowspan="2">Order no. · Client</th><th rowspan="2">Product</th><th rowspan="2">Grafting unit</th>
+                        <th colspan="3" class="grp gp-hr">Root</th><th colspan="3" class="grp gp-hs">Scion</th>
                         <th rowspan="2">Stage</th><th rowspan="2">Made by</th><th rowspan="2"></th>
                     </tr>
                     <tr>
-                        <th class="num grp">Demand</th><th class="num">Sent</th><th class="num">Received</th>
-                        <th class="num grp">Demand</th><th class="num">Sent</th><th class="num">Received</th>
+                        <th class="num">Demand</th><th class="num">Sent</th><th class="num">Received</th>
+                        <th class="num">Demand</th><th class="num">Sent</th><th class="num">Received</th>
                     </tr>
                 </thead>
-                <tbody id="gfBody"><tr><td colspan="17" class="gf-empty">Loading…</td></tr></tbody>
+                <tbody id="gfBody"><tr><td colspan="16" class="gf-empty">Loading…</td></tr></tbody>
                 <tfoot id="gfFoot"></tfoot>
             </table>
         </div>

@@ -52,7 +52,7 @@ $gfScan = 'send_scan.php?k=' . urlencode($key) . ((($_GET['iframe'] ?? '') === '
         </div>
         <div class="gf-count" id="gfCount"></div>
         <div class="gf-table-wrap">
-            <table class="gf-cards gf-table">
+            <table class="gf-table gp-table gx-list">
                 <thead>
                     <tr>
                         <th>Sr.</th><th>Send no.</th><th>Sent on</th><th>Order no.</th><th>Product</th><th>From</th><th>To</th>

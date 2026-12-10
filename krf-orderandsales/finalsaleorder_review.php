@@ -714,6 +714,9 @@ function getOrderGroupColor($sono) {
                         <span>Received Amount</span>
                         <strong class="text-success"> ₹<?= number_format( (float)($row['advanceamt'] ?? 0), 2 ) ?>
                         </strong>
+                        <?php if ((float)($row['paiddiscountamt'] ?? 0) != 0): ?>
+                          <small class="text-muted d-block">+ ₹<?= number_format((float)$row['paiddiscountamt'], 2) ?> discount</small>
+                        <?php endif; ?>
                     </div>
 
                     <div class="amount-box col-md-3">

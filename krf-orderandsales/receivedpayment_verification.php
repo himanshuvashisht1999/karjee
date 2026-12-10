@@ -2364,13 +2364,20 @@ if ($curUnvCount > 0) {
       // Populate Linked Order Matching Card
       const psoTotal = parseFloat(p.pso_total_amount) || 0;
       const totalPaid = parseFloat(p.paid_amount || p.advanceamount) || 0;
-      const pendingBal = Math.max(0, psoTotal - totalPaid);
+      // Special Discount and round-off entered with the payments also settle the order
+      // (same as the dispatch invoice screen); a gap under ₹1 is only rounding of the order value.
+      const paidDiscount = parseFloat(p.paid_discount_amount) || 0;
+      const paidRoundoff = parseFloat(p.paid_roundoff_amount) || 0;
+      let pendingBal = Math.max(0, Math.round((psoTotal - totalPaid - paidDiscount - paidRoundoff) * 100) / 100);
+      if (pendingBal < 1) pendingBal = 0;
+      const paidExtra = Math.round((paidDiscount + paidRoundoff) * 100) / 100;
       const totalPlants = parseInt(p.total_plants) || 0;
       const cropNames = p.product_names || 'N/A';
 
       if (p.invoiceno && p.invoiceno.trim() !== '') {
         $('#modal_match_ordertotal').text('₹' + psoTotal.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}));
-        $('#modal_match_paidamount').text('₹' + totalPaid.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}));
+        $('#modal_match_paidamount').text('₹' + totalPaid.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})
+          + (paidExtra !== 0 ? ' + ₹' + paidExtra.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' discount' : ''));
         $('#modal_match_pendingbalance').text('₹' + pendingBal.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2}));
         $('#modal_match_totalplants').text(totalPlants > 0 ? (totalPlants.toLocaleString('en-IN') + ' Plants') : 'N/A');
         $('#modal_match_cropnames').text(cropNames);

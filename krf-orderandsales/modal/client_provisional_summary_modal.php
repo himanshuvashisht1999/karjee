@@ -59,7 +59,8 @@ if ($action === 'GetClientOrdersPendingSummary') {
             $ordPsono = trim($ord['psono'] ?? '');
 
             $totalAmt = floatval($ord['total_amount'] ?? 0);
-            $paidAmt = floatval($ord['paid_amount'] ?? 0);
+            // Special Discount / round-off entered with payments also settle the order
+            $paidAmt = floatval($ord['paid_amount'] ?? 0) + floatval($ord['paid_discount_amount'] ?? 0);
 
             // Check if active dispatched invoice or sales order exists for this provisional order
             $dispInvoiceno = '';
@@ -129,6 +130,7 @@ if ($action === 'GetClientOrdersPendingSummary') {
                 $balAmt = 0.0;
             } else {
                 $balAmt = max(0.0, round($totalAmt - $paidAmt, 2));
+                if ($balAmt < 1) $balAmt = 0.0; // under Rs 1 is only rounding of the order value
             }
 
             $ord['total_amount'] = $totalAmt;

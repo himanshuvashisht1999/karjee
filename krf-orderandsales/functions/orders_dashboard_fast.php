@@ -69,16 +69,14 @@ function getPendingProvisionalSalesOrdersDetailedFast(
                     0
                 ) AS advanceamt,
 
-                (
-                    COALESCE(
-                        item_total.orderamount,
-                        0
-                    )
-                    -
-                    COALESCE(
-                        advance_total.advanceamt,
-                        0
-                    )
+                COALESCE(advance_total.discountamt, 0) AS paiddiscountamt,
+
+                -- Special Discount / round-off entered with payments also settle the order; under Rs 1 = rounding
+                IF(
+                    ROUND(COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0) - COALESCE(advance_total.discountamt, 0), 2) > 0
+                    AND ROUND(COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0) - COALESCE(advance_total.discountamt, 0), 2) < 1,
+                    0,
+                    ROUND(COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0) - COALESCE(advance_total.discountamt, 0), 2)
                 ) AS balanceamt,
                 o.mobileno
 
@@ -115,7 +113,10 @@ function getPendingProvisionalSalesOrdersDetailedFast(
                     clientid,
                     SUM(
                         COALESCE(advanceamount, 0)
-                    ) AS advanceamt
+                    ) AS advanceamt,
+                    SUM(
+                        COALESCE(otherdiscount, 0) + COALESCE(roundoffamount, 0)
+                    ) AS discountamt
                 FROM advance_payment_transactions AS totals_a
                 WHERE (totals_a.tedit IS NULL OR totals_a.tedit = '')
                   AND EXISTS (

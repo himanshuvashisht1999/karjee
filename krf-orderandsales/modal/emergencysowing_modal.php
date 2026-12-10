@@ -73,7 +73,13 @@ if ($action === 'get_emergency_sowing_orders') {
                 COALESCE(item_total.orderamount, 0) AS orderamount,
                 COALESCE(item_total.total_qty, 0) AS total_qty,
                 COALESCE(advance_total.advanceamt, 0) AS advanceamt,
-                (COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0)) AS balanceamt,
+                -- Special Discount / round-off entered with payments also settle the order; under Rs 1 = rounding
+                IF(
+                    ROUND(COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0) - COALESCE(advance_total.discountamt, 0), 2) > 0
+                    AND ROUND(COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0) - COALESCE(advance_total.discountamt, 0), 2) < 1,
+                    0,
+                    ROUND(COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0) - COALESCE(advance_total.discountamt, 0), 2)
+                ) AS balanceamt,
                 COALESCE(stk_info.sowingdate, '') AS sowingdate,
                 COALESCE(stk_info.scionsowingdate, '') AS scionsowingdate,
                 COALESCE(stk_info.stockorder_no, i.stockorder_no, '') AS actual_stockorderno
@@ -97,7 +103,8 @@ if ($action === 'get_emergency_sowing_orders') {
                 SELECT
                     invoiceno,
                     clientid,
-                    SUM(COALESCE(advanceamount, 0)) AS advanceamt
+                    SUM(COALESCE(advanceamount, 0)) AS advanceamt,
+                    SUM(COALESCE(otherdiscount, 0) + COALESCE(roundoffamount, 0)) AS discountamt
                 FROM advance_payment_transactions
                 WHERE tedit IS NULL OR tedit = ''
                 GROUP BY invoiceno, clientid

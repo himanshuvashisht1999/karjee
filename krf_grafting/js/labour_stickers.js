@@ -13,7 +13,8 @@
             rows = r.data.rows;
             if (all) {   // grafting units in the rows, for the filter (choice kept)
                 var u = {}, keep = $('#fUnit').val() || localStorage.getItem('gfAllocUnit') || '';
-                rows.forEach(function (x) { u[x.grafting_unit_id] = x.grafting_unit_name; });
+                (r.data.units || []).forEach(function (x) { u[x.id] = x.name; });     // all units of Polyhouse Master
+                rows.forEach(function (x) { if (!u[x.grafting_unit_id]) { u[x.grafting_unit_id] = x.grafting_unit_name; } });   // + old units still in rows
                 $('#fUnit').html('<option value="">All grafting units</option>' + Object.keys(u).map(function (k) { return '<option value="' + GF.esc(k) + '">' + GF.esc(u[k]) + '</option>'; }).join(''));
                 if (u[keep]) { $('#fUnit').val(keep); }
             }

@@ -444,6 +444,8 @@ if ($action == "fetch_payments") {
             pso.statename AS pso_statename,
             COALESCE(item_sum.total_order_amount, 0) AS pso_total_amount,
             COALESCE(adv_sum.total_paid_amount, apt.advanceamount, 0) AS paid_amount,
+            COALESCE(adv_sum.total_discount_amount, apt.otherdiscount, 0) AS paid_discount_amount,
+            COALESCE(adv_sum.total_roundoff_amount, apt.roundoffamount, 0) AS paid_roundoff_amount,
             item_sum.product_names,
             item_sum.product_ids,
             item_sum.total_plants
@@ -460,7 +462,10 @@ if ($action == "fetch_payments") {
             GROUP BY psono
         ) item_sum ON item_sum.psono = apt.invoiceno
         LEFT JOIN (
-            SELECT invoiceno, SUM(advanceamount) AS total_paid_amount
+            SELECT invoiceno,
+                SUM(advanceamount) AS total_paid_amount,
+                SUM(COALESCE(otherdiscount, 0)) AS total_discount_amount,
+                SUM(COALESCE(roundoffamount, 0)) AS total_roundoff_amount
             FROM advance_payment_transactions
             WHERE (tedit IS NULL OR tedit = '') AND NULLIF(TRIM(invoiceno), '') IS NOT NULL
             GROUP BY invoiceno

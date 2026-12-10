@@ -17,6 +17,10 @@ include_once('functions/graft_functions.php');
                 <label for="fDate">Allocation day</label>
                 <input type="date" class="form-control" id="fDate" data-wf-day value="<?php echo date('Y-m-d'); ?>" min="<?php echo date('Y-m-d'); ?>">
             </div>
+            <div class="gf-field">
+                <label for="fUnit" title="Grafting unit where the trays are given; Allocate opens with it">Grafting unit</label>
+                <select class="form-control" id="fUnit"><option value="">As per demand</option></select>
+            </div>
             <div class="gf-field grow">
                 <label for="fSearch">Search</label>
                 <input type="search" class="form-control" id="fSearch" placeholder="Order no. or product">

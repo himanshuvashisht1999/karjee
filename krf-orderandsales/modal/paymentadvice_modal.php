@@ -1293,7 +1293,9 @@ if($action=="GetClientCreditNotes"){
           $ord['items_amount'] = $itemsAmt;
           $ord['total_quantity'] = $totQty;
           $ord['total_amount'] = round($itemsAmt + (float)($ord['freight_amount'] ?? 0) + (float)($ord['box_packing_amount'] ?? 0), 2);
-          $ord['pending_balance'] = round(max(0, $ord['total_amount'] - (float)($ord['paid_amount'] ?? 0)), 2);
+          // Special Discount / round-off entered with payments also settle the order; under Rs 1 = rounding
+          $ord['pending_balance'] = round(max(0, $ord['total_amount'] - (float)($ord['paid_amount'] ?? 0) - (float)($ord['paid_discount_amount'] ?? 0)), 2);
+          if ($ord['pending_balance'] < 1) $ord['pending_balance'] = 0.0;
       }
       $filtered[] = $ord;
   }
@@ -1437,7 +1439,9 @@ if($action=="GetClientCreditNotes"){
           $ord['items_amount'] = $itemsAmt;
           $ord['total_quantity'] = $totQty;
           $ord['total_amount'] = round($itemsAmt + (float)($ord['freight_amount'] ?? 0) + (float)($ord['box_packing_amount'] ?? 0), 2);
-          $ord['pending_balance'] = round(max(0, $ord['total_amount'] - (float)($ord['paid_amount'] ?? 0)), 2);
+          // Special Discount / round-off entered with payments also settle the order; under Rs 1 = rounding
+          $ord['pending_balance'] = round(max(0, $ord['total_amount'] - (float)($ord['paid_amount'] ?? 0) - (float)($ord['paid_discount_amount'] ?? 0)), 2);
+          if ($ord['pending_balance'] < 1) $ord['pending_balance'] = 0.0;
       }
       $filtered[] = $ord;
   }

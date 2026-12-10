@@ -8,6 +8,11 @@
         $('#gfBody').html('<tr><td colspan="8" class="gf-empty"><i class="fa fa-spinner fa-spin"></i> Loading…</td></tr>');
         GF.post({ action: 'labour_list', date: $('#fDate').val() }).done(function (r) {
             data = r.data;
+            var keep = $('#fUnit').val() || localStorage.getItem('gfLabourUnit') || '';   // all units of Polyhouse Master, choice kept
+            $('#fUnit').html('<option value="">As per demand</option>' + (data.units || []).map(function (u) {
+                return '<option value="' + u.id + '">' + GF.esc(u.name) + '</option>';
+            }).join(''));
+            if ((data.units || []).some(function (u) { return String(u.id) === String(keep); })) { $('#fUnit').val(keep); }
             render();
             GF.fitTable();
         }).fail(function (m) {
@@ -16,7 +21,7 @@
     }
 
     function allocUrl(x, page) {
-        return (page || 'labour_allocate.php') + '?k=' + $('#gfLabourPage').data('key') + '&order=' + encodeURIComponent(x.stockorder_no) + '&unit=' + (+x.unit_id || 0) +
+        return (page || 'labour_allocate.php') + '?k=' + $('#gfLabourPage').data('key') + '&order=' + encodeURIComponent(x.stockorder_no) + '&unit=' + (+$('#fUnit').val() || +x.unit_id || 0) +
             '&date=' + encodeURIComponent(data.date) + (/[?&]iframe=true/.test(window.location.search) ? '&iframe=true' : '');
     }
 
@@ -43,5 +48,6 @@
         load();
         $('#fDate').on('change', function () { if ($(this).val()) { load(); } });
         $('#fSearch').on('input', render);
+        $('#fUnit').on('change', function () { localStorage.setItem('gfLabourUnit', $(this).val() || ''); render(); });
     });
 })(jQuery);

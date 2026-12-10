@@ -710,7 +710,11 @@ try {
             }
             usort($rows, function ($x, $y) { return $x['stockorder_no'] <=> $y['stockorder_no']; });
         }
-        gf_ok(['rows' => $rows, 'date' => $date]);
+        $units = [];   // every active grafting unit of Polyhouse Master (picker on the page)
+        foreach (gf_units($krf, $projectid) as $u) {
+            $units[] = ['id' => (int) $u['polyhouseid'], 'name' => $u['polyhousename']];
+        }
+        gf_ok(['rows' => $rows, 'date' => $date, 'units' => $units]);
     }
 
     if ($action === 'labour_detail') {
@@ -885,7 +889,11 @@ try {
             FROM krf_graft_labour_allocation a LEFT JOIN krf_graft_done_tray dt ON dt.labour_allocation_id = a.id
             WHERE $where
             GROUP BY a.id ORDER BY a.alloc_date DESC, a.id DESC LIMIT 5000", $p);
-        gf_ok(['rows' => $rows, 'order' => $order]);
+        $units = [];   // every active grafting unit of Polyhouse Master, for the filter
+        foreach (gf_units($krf, $projectid) as $u) {
+            $units[] = ['id' => (int) $u['polyhouseid'], 'name' => $u['polyhousename']];
+        }
+        gf_ok(['rows' => $rows, 'order' => $order, 'units' => $units]);
     }
 
     if ($action === 'sticker_view') {
@@ -944,6 +952,102 @@ try {
                 . implode(',', array_fill(0, count($ids), '?')) . ")", array_merge([$projectid], $ids))->close();
         }
         gf_ok(['count' => count($ids)]);
+    }
+
+    /* ---------- Set Target (target.php, user 2026-12-10): day target per labour, per grafting unit location and date.
+       Same table as the old "Set Grafting Target" (krf_grafting_target_daily), so both modules see the same targets.
+       Rows saved here have productid '' (target is per location, not per product); the Allocate page / Bonus Report read
+       location + date only (gf_master_targets, latest row wins). Delete = tedit 'deleted' on every row of that location + date. ---------- */
+    if ($action === 'target_list') {
+        $from = gf_date(gf_post('from'), date('Y-m-01'));
+        $to = gf_date(gf_post('to'), date('Y-m-t'));
+        if ($to < $from) {
+            gf_fail('"To" date is before "From" date.');
+        }
+        $units = [];
+        foreach (gf_units($krf, $projectid) as $u) {
+            $units[] = ['id' => (int) $u['polyhouseid'], 'name' => $u['polyhousename'], 'locationid' => (string) $u['locationid']];
+        }
+        // one row per location + date: the latest row (the one the module uses)
+        $rows = gf_rows($krf, "SELECT t.id, t.locationid, t.target_date, t.target_traycount, t.trayid, t.plantpertray, t.productid,
+                COALESCE(NULLIF(t.update_by, ''), t.created_by) set_by, t.updated_at
+            FROM krf_grafting_target_daily t
+            JOIN (SELECT MAX(id) id FROM krf_grafting_target_daily
+                  WHERE projectid = ? AND target_date BETWEEN ? AND ? AND (tedit IS NULL OR tedit = '') GROUP BY locationid, target_date) l ON l.id = t.id
+            ORDER BY t.target_date DESC, t.locationid", [(string) $projectid, $from, $to]);
+        $names = gf_location_names($hrmconn ?? null, array_merge(array_column($rows, 'locationid'), array_column($units, 'locationid')));
+        $trays = [];
+        foreach (gf_grafted_trays($krf) as $t) {
+            $trays[] = ['id' => (int) $t['tray_id'], 'name' => $t['tray_name'], 'cavity' => (int) $t['cavity_count']];
+        }
+        gf_ok(['rows' => $rows, 'units' => $units, 'locations' => $names, 'trays' => $trays, 'from' => $from, 'to' => $to]);
+    }
+
+    if ($action === 'target_save') {
+        $units = gf_units($krf, $projectid);
+        $uid = (int) gf_post('unit', 0);
+        if (!isset($units[$uid])) {
+            gf_fail('Please pick the grafting unit.');
+        }
+        $loc = (string) $units[$uid]['locationid'];
+        if ($loc === '') {
+            gf_fail('This grafting unit has no location in Polyhouse Master.');
+        }
+        $from = gf_date(gf_post('from'), '');
+        $to = gf_date(gf_post('to'), $from);
+        if ($from === '') {
+            gf_fail('Please pick the date.');
+        }
+        if ($to < $from) {
+            gf_fail('"To" date is before "From" date.');
+        }
+        if ((strtotime($to) - strtotime($from)) / 86400 > 366) {
+            gf_fail('Please pick at most one year.');
+        }
+        $tr = (string) gf_post('trays', '');
+        if (!preg_match('/^\d+$/', $tr) || (int) $tr < 1) {
+            gf_fail('Please enter the target trays per labour (a whole number, 1 or more).');
+        }
+        $tr = (int) $tr;
+        $trayId = (int) gf_post('trayid', 0);
+        $ppt = max(0, (int) gf_post('plantpertray', 0));
+        $skipTue = gf_post('skip_tuesday') === '1';   // Tuesday = weekly off (user, 2026-12-10)
+        $user = gf_user();
+        $n = 0;
+        $krf->begin_transaction();
+        for ($d = $from; $d <= $to; $d = date('Y-m-d', strtotime($d . ' +1 day'))) {
+            if ($skipTue && date('w', strtotime($d)) === '2') {
+                continue;
+            }
+            // rows of the old page (per product) for this location + date get the same target, so no old number wins later
+            gf_exec($krf, "UPDATE krf_grafting_target_daily SET target_traycount = ?, trayid = ?, plantpertray = ?, target_plants = ?, update_by = ?, updated_at = NOW()
+                WHERE projectid = ? AND locationid = ? AND target_date = ? AND (tedit IS NULL OR tedit = '')",
+                [$tr, $trayId ?: null, $ppt ?: null, $ppt ? $ppt * $tr : null, $user, (string) $projectid, $loc, $d])->close();
+            gf_exec($krf, "INSERT INTO krf_grafting_target_daily (projectid, productid, product_sku, locationid, target_date, trayid, target_traycount, target_plants, plantpertray, remarks, created_by)
+                VALUES (?, '', '', ?, ?, ?, ?, ?, ?, 'krf_grafting Set Target', ?)
+                ON DUPLICATE KEY UPDATE target_traycount = VALUES(target_traycount), trayid = VALUES(trayid), target_plants = VALUES(target_plants),
+                    plantpertray = VALUES(plantpertray), update_by = VALUES(created_by), updated_at = NOW(), tedit = NULL, teditremark = NULL, id = LAST_INSERT_ID(id)",
+                [(string) $projectid, $loc, $d, $trayId ? (string) $trayId : null, $tr, $ppt ? $ppt * $tr : null, $ppt ?: null, $user])->close();
+            $n++;
+        }
+        if (!$n) {
+            $krf->rollback();
+            gf_fail('No day to save (only Tuesdays picked).');
+        }
+        $krf->commit();
+        gf_ok(['days' => $n], 'Target ' . $tr . ' trays per labour saved for ' . $units[$uid]['polyhousename'] . ': ' . $n . ' day' . ($n > 1 ? 's' : '') . ' (' . gf_dmy($from) . ($to !== $from ? ' to ' . gf_dmy($to) : '') . ').');
+    }
+
+    if ($action === 'target_delete') {
+        $id = (int) gf_post('id', 0);
+        $t = gf_rows($krf, "SELECT locationid, target_date FROM krf_grafting_target_daily WHERE id = ? AND projectid = ?", [$id, (string) $projectid]);
+        if (!$t) {
+            gf_fail('Target not found. Please refresh.');
+        }
+        gf_exec($krf, "UPDATE krf_grafting_target_daily SET tedit = 'deleted', teditremark = ?, update_by = ?, updated_at = NOW()
+            WHERE projectid = ? AND locationid = ? AND target_date = ? AND (tedit IS NULL OR tedit = '')",
+            ['Deleted on krf_grafting Set Target', gf_user(), (string) $projectid, $t[0]['locationid'], $t[0]['target_date']])->close();
+        gf_ok([], 'Target of ' . gf_dmy($t[0]['target_date']) . ' deleted.');
     }
 
     if ($action === 'alloc_more') {

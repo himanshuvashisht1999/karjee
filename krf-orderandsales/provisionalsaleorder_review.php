@@ -2294,6 +2294,9 @@ function getOrderGroupColor($psono) {
                   <div class="amount-box-mini">
                     <span>Received Amount</span>
                     <strong class="text-success">₹<?php echo number_format((float)($row['advanceamt'] ?? 0), 2); ?></strong>
+                    <?php if ((float)($row['paiddiscountamt'] ?? 0) != 0): ?>
+                      <small class="text-muted d-block">+ ₹<?php echo number_format((float)$row['paiddiscountamt'], 2); ?> discount</small>
+                    <?php endif; ?>
                   </div>
                   <div class="amount-box-mini">
                     <span>Balance Pending</span>

@@ -576,11 +576,13 @@ function getProvisionalSalesOrders($conn, $companyid, $subcompanyid, $projectid,
                 o.created_at, 
                 o.updated_at,
                 IFNULL(p.paid_amount, 0) AS paid_amount,
+                IFNULL(p.paid_discount_amount, 0) AS paid_discount_amount,
                 IFNULL(f.payable_freightamount, 0) AS freight_amount
             FROM krf_provisional_sales_order o
             LEFT JOIN (
-                SELECT invoiceno, SUM(advanceamount) AS paid_amount 
-                FROM advance_payment_transactions 
+                SELECT invoiceno, SUM(advanceamount) AS paid_amount,
+                    SUM(COALESCE(otherdiscount, 0) + COALESCE(roundoffamount, 0)) AS paid_discount_amount
+                FROM advance_payment_transactions
                 WHERE invoiceno IS NOT NULL AND invoiceno != '' AND (tedit IS NULL OR tedit = '')
                 GROUP BY invoiceno
             ) p ON o.psono = p.invoiceno
@@ -792,7 +794,9 @@ function getProvisionalSalesOrders($conn, $companyid, $subcompanyid, $projectid,
 
                 $orders[$p]['total_charges'] = round((float)$orders[$p]['freight_amount'] + $boxAmt, 2);
                 $orders[$p]['total_amount'] = round((float)$orders[$p]['items_amount'] + (float)$orders[$p]['freight_amount'] + $boxAmt, 2);
-                $orders[$p]['pending_balance'] = round(max(0, (float)$orders[$p]['total_amount'] - (float)$orders[$p]['paid_amount']), 2);
+                // Special Discount / round-off entered with payments also settle the order; under Rs 1 = rounding
+                $pendBal = round(max(0, (float)$orders[$p]['total_amount'] - (float)$orders[$p]['paid_amount'] - (float)($orders[$p]['paid_discount_amount'] ?? 0)), 2);
+                $orders[$p]['pending_balance'] = ($pendBal < 1) ? 0.0 : $pendBal;
                 $data[] = $orders[$p];
             }
         }
@@ -871,16 +875,14 @@ function getProvisionalSalesOrdersDetailed(
                     0
                 ) AS advanceamt,
 
-                (
-                    COALESCE(
-                        item_total.orderamount,
-                        0
-                    )
-                    -
-                    COALESCE(
-                        advance_total.advanceamt,
-                        0
-                    )
+                COALESCE(advance_total.discountamt, 0) AS paiddiscountamt,
+
+                -- Special Discount / round-off entered with payments also settle the order; under Rs 1 = rounding
+                IF(
+                    ROUND(COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0) - COALESCE(advance_total.discountamt, 0), 2) > 0
+                    AND ROUND(COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0) - COALESCE(advance_total.discountamt, 0), 2) < 1,
+                    0,
+                    ROUND(COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0) - COALESCE(advance_total.discountamt, 0), 2)
                 ) AS balanceamt
 
             FROM krf_provisional_sales_order AS o
@@ -908,7 +910,10 @@ function getProvisionalSalesOrdersDetailed(
                     clientid,
                     SUM(
                         COALESCE(advanceamount, 0)
-                    ) AS advanceamt
+                    ) AS advanceamt,
+                    SUM(
+                        COALESCE(otherdiscount, 0) + COALESCE(roundoffamount, 0)
+                    ) AS discountamt
                 FROM advance_payment_transactions
                 WHERE tedit IS NULL
                    OR tedit = ''
@@ -1284,17 +1289,29 @@ function getPendingProvisionalSalesOrdersDetailed(
                     0
                 ) AS advanceamt,
 
+                COALESCE(advance_total.discountamt, 0) AS paiddiscountamt,
+
+                -- Special Discount / round-off entered with payments also settle the order
+                -- (same as the dispatch invoice screen); a gap under Rs 1 is only rounding.
                 (
-                    (
-                        COALESCE(item_total.orderamount, 0)
-                        +
-                        GREATEST(COALESCE(fc_total.freight_charges, 0), COALESCE(loc_total.loc_charges, 0))
-                    )
-                    -
-                    COALESCE(
-                        advance_total.advanceamt,
-                        0
-                    )
+                    CASE
+                        WHEN ROUND(
+                            COALESCE(item_total.orderamount, 0)
+                            + GREATEST(COALESCE(fc_total.freight_charges, 0), COALESCE(loc_total.loc_charges, 0))
+                            - COALESCE(advance_total.advanceamt, 0)
+                            - COALESCE(advance_total.discountamt, 0), 2) > 0
+                         AND ROUND(
+                            COALESCE(item_total.orderamount, 0)
+                            + GREATEST(COALESCE(fc_total.freight_charges, 0), COALESCE(loc_total.loc_charges, 0))
+                            - COALESCE(advance_total.advanceamt, 0)
+                            - COALESCE(advance_total.discountamt, 0), 2) < 1
+                        THEN 0
+                        ELSE ROUND(
+                            COALESCE(item_total.orderamount, 0)
+                            + GREATEST(COALESCE(fc_total.freight_charges, 0), COALESCE(loc_total.loc_charges, 0))
+                            - COALESCE(advance_total.advanceamt, 0)
+                            - COALESCE(advance_total.discountamt, 0), 2)
+                    END
                 ) AS balanceamt,
                 o.mobileno
 
@@ -1349,7 +1366,10 @@ function getPendingProvisionalSalesOrdersDetailed(
                     clientid,
                     SUM(
                         COALESCE(advanceamount, 0)
-                    ) AS advanceamt
+                    ) AS advanceamt,
+                    SUM(
+                        COALESCE(otherdiscount, 0) + COALESCE(roundoffamount, 0)
+                    ) AS discountamt
                 FROM advance_payment_transactions
                 WHERE tedit IS NULL
                    OR tedit = ''
@@ -1361,7 +1381,7 @@ function getPendingProvisionalSalesOrdersDetailed(
                AND advance_total.clientid = o.clientid
 
             WHERE (
-                    o.status IN ( 
+                    o.status IN (
                         'Draft',
 						'Pending Approval',
                         'Emergency Sowing',
@@ -2274,9 +2294,14 @@ function GetFinalSalesOrdersWithProductDetails(
                 p.pickupfrom,
                 COALESCE(  item_total.orderamount,  0  ) AS orderamount,
                 COALESCE( advance_total.advanceamt,  0 ) AS advanceamt,
-                    (  COALESCE(  item_total.orderamount,  0  )  -
-                        COALESCE( advance_total.advanceamt,  0  )
-                    ) AS balanceamt,
+                COALESCE( advance_total.discountamt, 0 ) AS paiddiscountamt,
+                -- Special Discount / round-off entered with payments also settle the order; under Rs 1 = rounding
+                IF(
+                    ROUND(COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0) - COALESCE(advance_total.discountamt, 0), 2) > 0
+                    AND ROUND(COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0) - COALESCE(advance_total.discountamt, 0), 2) < 1,
+                    0,
+                    ROUND(COALESCE(item_total.orderamount, 0) - COALESCE(advance_total.advanceamt, 0) - COALESCE(advance_total.discountamt, 0), 2)
+                ) AS balanceamt,
                     o.mobileno
 
             FROM krf_sales_order AS o
@@ -2294,7 +2319,8 @@ function GetFinalSalesOrdersWithProductDetails(
                 ON item_total.psono = o.psono
             LEFT JOIN
             (
-                SELECT  invoiceno, clientid,  SUM(  COALESCE(advanceamount, 0) ) AS advanceamt
+                SELECT  invoiceno, clientid,  SUM(  COALESCE(advanceamount, 0) ) AS advanceamt,
+                    SUM( COALESCE(otherdiscount, 0) + COALESCE(roundoffamount, 0) ) AS discountamt
                 FROM advance_payment_transactions
                 WHERE (tedit IS NULL  OR tedit = '')
                 GROUP BY

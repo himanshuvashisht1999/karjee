@@ -45,11 +45,12 @@ function getPendingProvisionalSalesOrdersPage250($conn,$authconn,$companyid,$sub
         $sql="SELECT o.id,o.psono,o.companyid,o.subcompanyid,o.projectid,o.clientid,o.clientname,o.emailid,o.delivery_address,o.districtname,o.statename,o.mobileno,o.payment_terms,o.remarks,o.status,o.pickupfrom,o.created_by,o.created_at,o.updated_by,o.updated_at,
             i.product_name,i.quantity,i.expecteddeliverydate,COALESCE(i.amount,0) AS item_amount,
             COALESCE((SELECT SUM(t.amount) FROM krf_provisional_sales_order_items t WHERE t.psono=o.psono),0) AS orderamount,
-            COALESCE((SELECT SUM(a.advanceamount) FROM advance_payment_transactions a WHERE a.invoiceno=o.psono AND a.clientid=o.clientid AND (a.tedit IS NULL OR a.tedit='')),0) AS advanceamt
+            COALESCE((SELECT SUM(a.advanceamount) FROM advance_payment_transactions a WHERE a.invoiceno=o.psono AND a.clientid=o.clientid AND (a.tedit IS NULL OR a.tedit='')),0) AS advanceamt,
+            COALESCE((SELECT SUM(COALESCE(a.otherdiscount,0)+COALESCE(a.roundoffamount,0)) FROM advance_payment_transactions a WHERE a.invoiceno=o.psono AND a.clientid=o.clientid AND (a.tedit IS NULL OR a.tedit='')),0) AS paiddiscountamt
             FROM krf_provisional_sales_order o LEFT JOIN krf_provisional_sales_order_items i ON i.psono=o.psono
             WHERE o.psono IN ($placeholders) AND o.companyid = ? AND o.subcompanyid = ? AND o.projectid = ? ORDER BY o.created_at DESC,o.psono DESC,i.expecteddeliverydate ASC";
         $rows=$run($sql,str_repeat('s',count($psonos)).'ssi',array_merge($psonos,[(string)$companyid,(string)$subcompanyid,(int)$projectid]));
-        $ids=[]; foreach($rows as &$r) { $r['balanceamt']=(float)$r['orderamount']-(float)$r['advanceamt']; $r['loginname']=(string)($r['created_by']??''); $r['loginroleid']=''; $r['updatedby_name']=(string)($r['updated_by']??''); foreach(['created_by','updated_by'] as $k) if(!empty($r[$k])) $ids[(string)$r[$k]]=(string)$r[$k]; } unset($r);
+        $ids=[]; foreach($rows as &$r) { $bal=round((float)$r['orderamount']-(float)$r['advanceamt']-(float)$r['paiddiscountamt'],2); $r['balanceamt']=($bal>0 && $bal<1)?0.0:$bal; /* discount/round-off settle the order; under Rs 1 = rounding */ $r['loginname']=(string)($r['created_by']??''); $r['loginroleid']=''; $r['updatedby_name']=(string)($r['updated_by']??''); foreach(['created_by','updated_by'] as $k) if(!empty($r[$k])) $ids[(string)$r[$k]]=(string)$r[$k]; } unset($r);
         if($ids) {
             $idvals=array_values($ids); $ph=implode(',',array_fill(0,count($idvals),'?'));
             $stmt=$authconn->prepare("SELECT loginid,loginname,loginroleid FROM login_user_master WHERE loginid IN ($ph)");

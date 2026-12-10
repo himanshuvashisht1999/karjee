@@ -4809,7 +4809,8 @@ $(document).ready(function() {
         today.setHours(0, 0, 0, 0);
         let todayStr = today.toISOString().split("T")[0];
 
-        data.forEach((row, index) => {
+        // Builds the HTML of one table row (rows are drawn 50 at a time, see fdsAppendNextBatch)
+        const buildRowHtml = (row, index) => {
             let rowDataJson = JSON.stringify(row).replace(/"/g, '&quot;');
             let deliveryDateStr = row.delivery_date;
             let rowClass = "";
@@ -5273,7 +5274,7 @@ $(document).ready(function() {
                 `;
             }
 
-            tbody.append(`
+            return `
                 <tr class="${rowClass}">
                     <td class="text-center fw-bold text-secondary">${index + 1}</td>
                     <td>${renderDeliveryDateColHtml(row)}</td>
@@ -5282,9 +5283,59 @@ $(document).ready(function() {
                     <td>${orderStockCol}</td>
                     <td class="text-center">${actionCol}</td>
                 </tr>
-            `);
-        });
+            `;
+        };
+
+        fdsLazy.data = data;
+        fdsLazy.build = buildRowHtml;
+        fdsLazy.next = 0;
+        fdsAppendNextBatch();
     }
+
+    // Lazy table: draw the first 50 rows, then the next 50 each time the user scrolls near the end.
+    // (All rows are still loaded in memory, so cards, filters, search, Excel and Print use the full list.)
+    const FDS_PAGE_SIZE = 50;
+    let fdsLazy = { data: [], build: null, next: 0, observer: null };
+
+    function fdsAppendNextBatch() {
+        let tbody = $("#finalDispatchTableBody");
+        $("#fdsLoadMoreRow").remove();
+        let total = fdsLazy.data.length;
+        let end = Math.min(fdsLazy.next + FDS_PAGE_SIZE, total);
+        let html = "";
+        for (let i = fdsLazy.next; i < end; i++) {
+            html += fdsLazy.build(fdsLazy.data[i], i);
+        }
+        tbody.append(html);
+        fdsLazy.next = end;
+
+        if (end < total) {
+            tbody.append(`
+                <tr id="fdsLoadMoreRow">
+                    <td colspan="6" class="text-center py-3">
+                        <button type="button" class="btn btn-sm btn-outline-success fw-bold" id="fdsLoadMoreBtn">
+                            <i class="fa fa-arrow-down me-1"></i>Showing ${end.toLocaleString()} of ${total.toLocaleString()} - scroll down or click to load next ${Math.min(FDS_PAGE_SIZE, total - end)}
+                        </button>
+                    </td>
+                </tr>
+            `);
+            if ('IntersectionObserver' in window) {
+                if (!fdsLazy.observer) {
+                    fdsLazy.observer = new IntersectionObserver(function(entries) {
+                        if (entries.some(e => e.isIntersecting)) fdsAppendNextBatch();
+                    }, { rootMargin: "300px 0px" });
+                }
+                fdsLazy.observer.disconnect();
+                fdsLazy.observer.observe(document.getElementById("fdsLoadMoreRow"));
+            }
+        } else if (fdsLazy.observer) {
+            fdsLazy.observer.disconnect();
+        }
+    }
+
+    $(document).on("click", "#fdsLoadMoreBtn", function() {
+        fdsAppendNextBatch();
+    });
 
     let lastSelectedGrowthRow = null;
 

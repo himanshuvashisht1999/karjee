@@ -1117,6 +1117,15 @@ if ($action == "GetActiveFinalDispatchDates") {
     exit;
 
 } else if ($action == "GetFinalDispatchScheduleData") {
+    // Full-year view returns a very large JSON: allow time/memory and gzip it (about 10x smaller to download)
+    @set_time_limit(300);
+    $fdsMem = ini_get('memory_limit');
+    if ($fdsMem !== '-1' && (int)$fdsMem < 1024 && stripos((string)$fdsMem, 'G') === false) {
+        @ini_set('memory_limit', '1024M');
+    }
+    if (!headers_sent() && extension_loaded('zlib') && !ini_get('zlib.output_compression')) {
+        ob_start('ob_gzhandler');
+    }
     $projectid = intval($_POST['projectid'] ?? 0);
     if ($projectid <= 0 && isset($_SESSION['projectid']) && intval($_SESSION['projectid']) > 0) {
         $projectid = intval($_SESSION['projectid']);
@@ -1184,195 +1193,59 @@ if ($action == "GetActiveFinalDispatchDates") {
           AND IFNULL(soi.allocate_ordqty, 0) <= 0";
     }
 
-    // 3. Main Query: Sales Orders, Items, Consumed, and Stock Order details
+    // 3. Main data.
+    // Speed fix (2026-12-10): the old single query joined ~15 tables with per-row sub-selects
+    // and latin1/utf8mb4 joins; a full-year view took 50s+ and timed out ("Failed to load
+    // schedule"). Now: one fast query for the order lines, then each related table is read
+    // ONCE for all lines and the matching row is picked in PHP with the same rules
+    // (same filters, same ORDER BY ... LIMIT 1 priorities) as the old sub-selects.
+    @set_time_limit(300);
+
+    if (!function_exists('fdsK')) {
+        // SQL string '=' on these _ci collations: case-insensitive, trailing spaces ignored, NULL never matches
+        function fdsK($v) { return $v === null ? null : strtolower(rtrim((string)$v)); }
+        function fdsEq($a, $b) { return $a !== null && $b !== null && fdsK($a) === fdsK($b); }
+        // SQL '=' between a number column and a text value compares as numbers
+        function fdsNumEq($a, $b) { return $a !== null && $b !== null && (float)$a == (float)$b; }
+        function fdsNullIfEmpty($v) { return ($v === null || $v === '') ? null : $v; }
+        function fdsNullIfBlank($v) { if ($v === null) return null; $t = trim((string)$v); return $t === '' ? null : $t; }
+        function fdsCoalesce(...$vals) { foreach ($vals as $v) { if ($v !== null) return $v; } return null; }
+        // Run "SELECT ... WHERE col IN (%IN%) ..." in chunks; returns all rows
+        function fdsFetchIn($conn, $sqlTpl, array $values, $type = 's') {
+            $rows = [];
+            $values = array_values(array_unique(array_filter($values, function($v) { return $v !== null; })));
+            foreach (array_chunk($values, 2000) as $chunk) {
+                $sql = str_replace('%IN%', implode(',', array_fill(0, count($chunk), '?')), $sqlTpl);
+                $st = $conn->prepare($sql);
+                if (!$st) continue;
+                $st->bind_param(str_repeat($type, count($chunk)), ...$chunk);
+                $st->execute();
+                $r = $st->get_result();
+                while ($row = $r->fetch_assoc()) $rows[] = $row;
+                $st->close();
+            }
+            return $rows;
+        }
+        function fdsIndex(array $rows, $col) {
+            $map = [];
+            foreach ($rows as $row) { $k = fdsK($row[$col] ?? null); if ($k !== null) $map[$k][] = $row; }
+            return $map;
+        }
+    }
+
+    // 3a. Order lines (sales order item + sales order header) - fast, no correlated joins
     $sql = "
-        SELECT 
-            soi.id AS soi_id,
-            soi.sono,
-            soi.psono,
-            soi.product_id,
-            soi.product_name,
-            rsa.productname AS rsa_productname,
-            rsa.productid AS rsa_productid,
-            rsa.allocatedbed AS rsa_allocatedbed,
-            rsa.allocate_ordqty AS rsa_allocate_ordqty,
-            rsa.dispatchqty AS rsa_dispatchqty,
-            rsa.status AS rsa_status,
-            rsa.invoice_number AS rsa_invoice_number,
-            rsa.invoice_date AS rsa_invoice_date,
-            COALESCE(NULLIF(TRIM(alloc_pso.product_name), ''), NULLIF(TRIM(pso.product_name), ''), NULLIF(TRIM(alloc_rts.productname), ''), NULLIF(TRIM(rsa.productname), ''), soi.product_name) AS allocated_product_name,
-            COALESCE(NULLIF(TRIM(alloc_pso.productid), ''), NULLIF(TRIM(pso.productid), ''), NULLIF(TRIM(alloc_rts.productid), ''), NULLIF(TRIM(rsa.productid), ''), soi.product_id) AS allocated_product_id,
-            soi.quantity AS order_qty,
-            soi.deliverydate AS delivery_date,
-            soi.confirmdeliverydate AS confirm_delivery_date,
-            soi.confirmdeliverydateremark AS confirm_delivery_date_remark,
-            IFNULL(soi.reservedqty, 0) AS reserved_qty,
-            IFNULL(soi.allocate_ordqty, 0) AS allocate_ordqty,
-            IFNULL(soi.balancereservedqty, IFNULL(soi.quantity, 0) - IFNULL(soi.reservedqty, 0)) AS balance_reserved_qty,
-            IFNULL(soi.status, 'Pending') AS item_status,
-            soi.stockorder_no AS soi_stockorderno,
-            soi.invoiceno AS soi_invoiceno,
-            soi.invoicedate AS soi_invoicedate,
-            
-            so.clientid,
-            so.clientname,
-            so.mobileno,
-            so.statename,
-            so.districtname,
-            so.delivery_address,
-            IFNULL(so.status, 'Pending') AS sales_order_status,
-            so.created_at AS sales_order_created_at,
-            so.created_by AS so_created_by,
-            so.invoicetype,
-            so.dinvoiceno,
-            
-            poc.id AS consumed_id,
-            poc.stockorderno AS consumed_stockorderno,
-            poc.allocated_stockorderno AS poc_allocated_stockorderno,
-            poc.allocated_psono AS poc_allocated_psono,
-            IFNULL(poc.consumed_qty, 0) AS consumed_qty,
-            IFNULL(poc.confirmstatus, 'Pending') AS consumed_confirmstatus,
-            poc.status AS consumed_status,
-            poc.allocatedat AS allocated_at,
-            poc.allocatedby AS allocated_by_id,
-            poc.dispatchedat AS dispatched_at,
-            poc.dispatchedby AS dispatched_by_id,
-            poc.remark AS consumed_remark,
-            poc.isshifted,
-            poc.percentextrashifting,
-            poc.extraqtyforshifting,
-            poc.allocate_healthyplant,
-            poc.allocate_unhealthyplant,
-            
-            pso.id AS pso_id,
-            pso.clientid AS pso_clientid,
-            pso.psono AS pso_psono,
-            pso.remarks AS pso_remarks,
-            pso.po_number AS pso_po_number,
-            COALESCE(pso_cm.client_name, '') AS pso_client_name,
-            COALESCE(pso_cm.is_trader, 0) AS pso_is_trader,
-            COALESCE(NULLIF(poc.stockorderno, ''), NULLIF(soi.stockorder_no, ''), 'N/A') AS original_sown_stockorderno,
-            poc.allocated_stockorderno,
-            COALESCE(NULLIF(poc.allocated_psono, ''), alloc_pso.psono, '') AS allocated_psono,
-            COALESCE(alloc_so.clientid, alloc_pso_so.clientid, '') AS allocated_clientid,
-            COALESCE(alloc_so.clientname, alloc_pso_so.clientname, '') AS allocated_clientname,
-            COALESCE(alloc_so.sono, alloc_pso_so.sono, '') AS allocated_sono,
-            COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no, pso.stockorder_no, 'Not Allocated') AS effective_stockorderno,
-            pso.quantity AS pso_total_qty,
-            pso.expected_delivery_date AS pso_expected_delivery_date,
-            pso.sowingdate AS pso_sowingdate,
-            pso.status AS pso_status,
-            pso.workingstatus AS pso_workingstatus,
-            pso.dispatchqty AS pso_dispatchqty,
-
-            dl.id AS dl_id,
-            dl.pickuptype AS dl_pickuptype,
-            dl.deliveryaddress AS dl_deliveryaddress,
-            dl.dest_state AS dl_dest_state,
-            dl.dest_district AS dl_dest_district,
-            dl.dest_city AS dl_dest_city,
-            dl.dest_pincode AS dl_dest_pincode,
-            dl.totaldistance AS dl_totaldistance,
-            dl.freedistance AS dl_freedistance,
-            dl.distance AS dl_distance,
-            dl.freightamt AS dl_freightamt,
-            dl.remark AS dl_remark,
-            dl.boxperpack AS dl_boxperpack,
-            dl.chargesperbox AS dl_chargesperbox,
-            dl.cityid AS dl_cityid,
-            dl.stateid AS dl_stateid,
-            dl.districtid AS dl_districtid,
-            dl.noofbox AS dl_noofbox,
-            dl.totalamount AS dl_totalamount,
-            dl.pickuppoint AS dl_pickuppoint,
-            dl.deliverycharges AS dl_deliverycharges,
-            dl.delivery_status AS dl_delivery_status,
-            dl.vehicleno AS dl_vehicleno,
-            dl.drivername AS dl_drivername,
-            dl.drivercontactno AS dl_drivercontactno,
-
-            vth.id AS ova_id,
-            COALESCE(vth.vehicle_id, vt.vehicle_id, 0) AS ova_vehicle_id,
-            COALESCE(vth.vehicle_no, vt.vehicle_no, '') AS ova_vehicleno,
-            COALESCE(vm.vehiclename, '') AS ova_vehiclename,
-            COALESCE(vm.vehicleownername, '') AS ova_vehicleownername,
-            COALESCE(vth.driver_name, vt.driver_name, '') AS ova_drivername,
-            COALESCE(vth.driver_mobileno, vt.driver_mobile_no, '') AS ova_drivermobileno,
-            'vehicle_allocation' AS ova_allocation_source,
-            COALESCE(vt.status, 'Allocated') AS ova_allocation_status
-
+        SELECT soi.id AS soi_id, soi.sono, soi.psono, soi.product_id, soi.product_name, soi.quantity,
+               soi.deliverydate, soi.confirmdeliverydate, soi.confirmdeliverydateremark,
+               soi.reservedqty, soi.allocate_ordqty, soi.balancereservedqty, soi.status AS soi_status,
+               soi.stockorder_no, soi.invoiceno, soi.invoicedate, soi.projectid AS soi_projectid,
+               so.clientid, so.clientname, so.mobileno, so.statename, so.districtname, so.delivery_address,
+               so.status AS so_status, so.created_at, so.created_by, so.invoicetype, so.dinvoiceno,
+               so.psono AS so_psono, so.projectid AS so_projectid
         FROM krf_sales_order_items soi
         JOIN krf_sales_order so ON soi.sono = so.sono
-        LEFT JOIN krf_productionorder_consumed poc ON poc.id = (
-            SELECT poc2.id 
-            FROM krf_productionorder_consumed poc2 
-            WHERE (poc2.psono = soi.psono OR (poc2.sono = soi.sono AND soi.sono != ''))
-              AND poc2.product_id = soi.product_id
-              AND IFNULL(poc2.tedit, '') = ''
-            ORDER BY 
-              CASE WHEN NULLIF(TRIM(soi.stockorder_no), '') IS NOT NULL AND poc2.stockorderno = soi.stockorder_no AND ROUND(poc2.consumed_qty, 0) = ROUND(soi.quantity, 0) THEN 1
-                   WHEN NULLIF(TRIM(soi.stockorder_no), '') IS NOT NULL AND poc2.stockorderno = soi.stockorder_no THEN 2
-                   WHEN ROUND(poc2.consumed_qty, 0) = ROUND(soi.quantity, 0) THEN 3
-                   ELSE 4 END,
-              CASE WHEN poc2.status = 'allocated' THEN 1 WHEN poc2.status = 'dispatched' THEN 2 ELSE 3 END,
-              poc2.id DESC 
-            LIMIT 1
-        )
-        LEFT JOIN krf_production_stockorder pso ON (COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no) = pso.stockorder_no)
-        LEFT JOIN krf_client_master pso_cm ON (pso_cm.client_id = pso.clientid)
-        LEFT JOIN krf_sales_order alloc_so ON (alloc_so.psono = poc.allocated_psono AND poc.allocated_psono IS NOT NULL AND poc.allocated_psono != '')
-        LEFT JOIN krf_production_stockorder alloc_pso ON (alloc_pso.stockorder_no = poc.allocated_stockorderno AND poc.allocated_stockorderno IS NOT NULL AND poc.allocated_stockorderno != '')
-        LEFT JOIN krf_sales_order alloc_pso_so ON (alloc_pso_so.psono = alloc_pso.psono AND alloc_pso.psono IS NOT NULL AND alloc_pso.psono != '')
-        LEFT JOIN (
-            SELECT stockorder_no, productid, productname 
-            FROM krf_readytosale_stocks 
-            GROUP BY stockorder_no
-        ) alloc_rts ON (alloc_rts.stockorder_no = COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no))
-        LEFT JOIN krf_readystock_allocation rsa ON rsa.id = (
-            SELECT rsa2.id FROM krf_readystock_allocation rsa2 
-            WHERE (
-                (rsa2.psono = so.psono AND (rsa2.productid = soi.product_id OR rsa2.productname = soi.product_name))
-                OR rsa2.allocate_stockorder_no = COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no)
-                OR rsa2.stockorder_no = COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no)
-                OR (rsa2.clientid = so.clientid AND (rsa2.productid = soi.product_id OR rsa2.productname = soi.product_name))
-            )
-            AND LOWER(IFNULL(rsa2.status, '')) != 'cancel'
-            AND (rsa2.tedit IS NULL OR rsa2.tedit = '' OR rsa2.tedit = '0')
-            ORDER BY 
-              CASE WHEN rsa2.psono = so.psono AND (rsa2.productid = soi.product_id OR rsa2.productname = soi.product_name) THEN 1
-                   WHEN rsa2.allocate_stockorder_no = COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no) THEN 2 
-                   WHEN rsa2.stockorder_no = COALESCE(NULLIF(poc.allocated_stockorderno, ''), poc.stockorderno, soi.stockorder_no) THEN 3 
-                   ELSE 4 END,
-              rsa2.id DESC 
-            LIMIT 1
-        )
-        LEFT JOIN krf_vehicle_travel_history vth ON vth.id = (
-            SELECT vth2.id 
-            FROM krf_vehicle_travel_history vth2 
-            WHERE (
-                (COALESCE(vth2.stockorder_no, '') != '' AND (vth2.stockorder_no = so.sono OR vth2.stockorder_no = soi.stockorder_no)) OR 
-                (COALESCE(vth2.psono, '') != '' AND vth2.psono = so.psono)
-            )
-            ORDER BY vth2.id DESC 
-            LIMIT 1
-        )
-        LEFT JOIN krf_vehicletrip vt ON (vt.trip_no = vth.trip_id OR vt.trip_id = vth.trip_id)
-        LEFT JOIN krf_vehicle_master vm ON (vm.vehicleid = COALESCE(vth.vehicle_id, vt.vehicle_id) AND vm.vehicleid > 0)
-        LEFT JOIN krf_deliveryaddress_location dl ON dl.id = (
-            SELECT d2.id 
-            FROM krf_deliveryaddress_location d2 
-            WHERE (d2.projectid = soi.projectid OR d2.projectid = so.projectid)
-              AND (
-                  (COALESCE(d2.psono,'') != '' AND COALESCE(d2.psono,'') = COALESCE(soi.psono,''))
-                  OR (COALESCE(d2.sono,'') != '' AND COALESCE(d2.sono,'') = COALESCE(soi.sono,''))
-              )
-              AND (COALESCE(d2.productid,'') = '' OR COALESCE(d2.productid,'') = COALESCE(soi.product_id,''))
-              AND (COALESCE(d2.clientid,'') = '' OR COALESCE(d2.clientid,'') = COALESCE(so.clientid,''))
-            ORDER BY d2.id DESC 
-            LIMIT 1
-        )
         WHERE (soi.projectid = ? OR so.projectid = ?)
-          AND soi.deliverydate IS NOT NULL 
+          AND soi.deliverydate IS NOT NULL
           AND soi.deliverydate != '0000-00-00'
           AND (soi.tedit IS NULL OR soi.tedit = '' OR soi.tedit = '0')
           AND (so.tedit IS NULL OR so.tedit = '' OR so.tedit = '0')
@@ -1389,16 +1262,267 @@ if ($action == "GetActiveFinalDispatchDates") {
     }
     $stmt->execute();
     $res = $stmt->get_result();
+    $baseRows = [];
+    while ($b = $res->fetch_assoc()) $baseRows[] = $b;
+    $stmt->close();
+
+    $colVals = function($rows, $col) { return array_map(function($r) use ($col) { return $r[$col] ?? null; }, $rows); };
+
+    // 3b. Production order consumed (poc): same match + priority as the old sub-select
+    $pocRows = array_merge(
+        fdsFetchIn($krfconn, "SELECT * FROM krf_productionorder_consumed WHERE psono IN (%IN%) AND IFNULL(tedit, '') = ''", $colVals($baseRows, 'psono')),
+        fdsFetchIn($krfconn, "SELECT * FROM krf_productionorder_consumed WHERE sono IN (%IN%) AND sono != '' AND IFNULL(tedit, '') = ''", $colVals($baseRows, 'sono'))
+    );
+    $pocById = [];
+    foreach ($pocRows as $p) $pocById[$p['id']] = $p;
+    $pocByPsono = fdsIndex($pocById, 'psono');
+    $pocBySono = fdsIndex($pocById, 'sono');
+
+    foreach ($baseRows as &$b) {
+        $cands = [];
+        foreach ($pocByPsono[fdsK($b['psono'])] ?? [] as $p) $cands[$p['id']] = $p;
+        if ($b['sono'] !== null && $b['sono'] !== '') {
+            foreach ($pocBySono[fdsK($b['sono'])] ?? [] as $p) $cands[$p['id']] = $p;
+        }
+        $hasStk = fdsNullIfBlank($b['stockorder_no']) !== null;
+        $best = null; $bestKey = null;
+        foreach ($cands as $p) {
+            if (!fdsNumEq($p['product_id'], $b['product_id'])) continue;
+            $stkEq = $hasStk && fdsEq($p['stockorderno'], $b['stockorder_no']);
+            $qtyEq = $p['consumed_qty'] !== null && $b['quantity'] !== null && round((float)$p['consumed_qty']) == round((float)$b['quantity']);
+            $r1 = ($stkEq && $qtyEq) ? 1 : ($stkEq ? 2 : ($qtyEq ? 3 : 4));
+            $st = fdsK($p['status']);
+            $r2 = $st === 'allocated' ? 1 : ($st === 'dispatched' ? 2 : 3);
+            $key = [$r1, $r2, -intval($p['id'])];
+            if ($bestKey === null || $key < $bestKey) { $bestKey = $key; $best = $p; }
+        }
+        $b['_poc'] = $best;
+        // stock order used by the old joins: COALESCE(NULLIF(poc.allocated_stockorderno,''), poc.stockorderno, soi.stockorder_no)
+        $b['_joinstk'] = $best
+            ? fdsCoalesce(fdsNullIfEmpty($best['allocated_stockorderno']), $best['stockorderno'], $b['stockorder_no'])
+            : $b['stockorder_no'];
+    }
+    unset($b);
+
+    // 3c. Production stock orders (own + allocated), their sale orders, clients, ready-to-sale names
+    $allocStks = []; $allocPsonos = [];
+    foreach ($baseRows as $b) {
+        if ($b['_poc']) {
+            if (($b['_poc']['allocated_stockorderno'] ?? '') !== '') $allocStks[] = $b['_poc']['allocated_stockorderno'];
+            if (($b['_poc']['allocated_psono'] ?? '') !== '') $allocPsonos[] = $b['_poc']['allocated_psono'];
+        }
+    }
+    $psoMap = fdsIndex(fdsFetchIn($krfconn, "SELECT * FROM krf_production_stockorder WHERE stockorder_no IN (%IN%)", array_merge($colVals($baseRows, '_joinstk'), $allocStks)), 'stockorder_no');
+    $psoPsonos = [];
+    foreach ($allocStks as $s) { $ap = $psoMap[fdsK($s)][0] ?? null; if ($ap && ($ap['psono'] ?? '') !== '') $psoPsonos[] = $ap['psono']; }
+    $soByPsono = fdsIndex(fdsFetchIn($krfconn, "SELECT id, psono, sono, clientid, clientname FROM krf_sales_order WHERE psono IN (%IN%)", array_merge($allocPsonos, $psoPsonos)), 'psono');
+    $psoClientIds = [];
+    foreach ($baseRows as $b) { $p = $psoMap[fdsK($b['_joinstk'])][0] ?? null; if ($p) $psoClientIds[] = $p['clientid']; }
+    $cmMap = fdsIndex(fdsFetchIn($krfconn, "SELECT client_id, client_name, is_trader FROM krf_client_master WHERE client_id IN (%IN%)", $psoClientIds), 'client_id');
+    $rtsMap = fdsIndex(fdsFetchIn($krfconn, "SELECT stockorder_no, productid, productname FROM krf_readytosale_stocks WHERE stockorder_no IN (%IN%) GROUP BY stockorder_no", $colVals($baseRows, '_joinstk')), 'stockorder_no');
+
+    // 3d. Ready stock allocation (rsa) candidates
+    $rsaWhere = "AND LOWER(IFNULL(status, '')) != 'cancel' AND (tedit IS NULL OR tedit = '' OR tedit = '0')";
+    $rsaById = [];
+    foreach ([
+        ['psono', $colVals($baseRows, 'so_psono')],
+        ['allocate_stockorder_no', $colVals($baseRows, '_joinstk')],
+        ['stockorder_no', $colVals($baseRows, '_joinstk')],
+        ['clientid', $colVals($baseRows, 'clientid')],
+    ] as $rc) {
+        foreach (fdsFetchIn($krfconn, "SELECT * FROM krf_readystock_allocation WHERE {$rc[0]} IN (%IN%) $rsaWhere", $rc[1]) as $r) $rsaById[$r['id']] = $r;
+    }
+    $rsaByPsono = fdsIndex($rsaById, 'psono');
+    $rsaByAllocStk = fdsIndex($rsaById, 'allocate_stockorder_no');
+    $rsaByStk = fdsIndex($rsaById, 'stockorder_no');
+    $rsaByClient = fdsIndex($rsaById, 'clientid');
+
+    // 3e. Vehicle travel history, trips, vehicles
+    $vthById = [];
+    foreach (fdsFetchIn($krfconn, "SELECT * FROM krf_vehicle_travel_history WHERE stockorder_no IN (%IN%)", array_merge($colVals($baseRows, 'sono'), $colVals($baseRows, 'stockorder_no'))) as $v) $vthById[$v['id']] = $v;
+    foreach (fdsFetchIn($krfconn, "SELECT * FROM krf_vehicle_travel_history WHERE psono IN (%IN%)", $colVals($baseRows, 'so_psono')) as $v) $vthById[$v['id']] = $v;
+    $vthByStk = fdsIndex($vthById, 'stockorder_no');
+    $vthByPsono = fdsIndex($vthById, 'psono');
+    $tripIds = array_map(function($v) { return $v['trip_id']; }, $vthById);
+    $vtRows = [];
+    foreach (fdsFetchIn($krfconn, "SELECT * FROM krf_vehicletrip WHERE trip_no IN (%IN%)", $tripIds) as $t) $vtRows[$t['trip_id']] = $t;
+    foreach (fdsFetchIn($krfconn, "SELECT * FROM krf_vehicletrip WHERE trip_id IN (%IN%)", $tripIds) as $t) $vtRows[$t['trip_id']] = $t;
+    $vehIds = [];
+    foreach ($vthById as $v) if ($v['vehicle_id'] !== null) $vehIds[] = $v['vehicle_id'];
+    foreach ($vtRows as $t) if ($t['vehicle_id'] !== null) $vehIds[] = $t['vehicle_id'];
+    $vmMap = [];
+    foreach (fdsFetchIn($krfconn, "SELECT vehicleid, vehiclename, vehicleownername FROM krf_vehicle_master WHERE vehicleid IN (%IN%) AND vehicleid > 0", $vehIds, 'i') as $m) $vmMap[intval($m['vehicleid'])] = $m;
+
+    // 3f. Delivery address / location
+    $dlById = [];
+    foreach (fdsFetchIn($krfconn, "SELECT * FROM krf_deliveryaddress_location WHERE psono IN (%IN%) AND psono != ''", $colVals($baseRows, 'psono')) as $d) $dlById[$d['id']] = $d;
+    foreach (fdsFetchIn($krfconn, "SELECT * FROM krf_deliveryaddress_location WHERE sono IN (%IN%) AND sono != ''", $colVals($baseRows, 'sono')) as $d) $dlById[$d['id']] = $d;
+    $dlByPsono = fdsIndex($dlById, 'psono');
+    $dlBySono = fdsIndex($dlById, 'sono');
 
     $userIds = [];
     $data = [];
     $stockOrderNos = [];
 
-    while ($row = $res->fetch_assoc()) {
+    foreach ($baseRows as $b) {
+        $poc = $b['_poc'];
+        $joinStk = $b['_joinstk'];
+        $pso = $psoMap[fdsK($joinStk)][0] ?? null;
+        $psoCm = $pso ? ($cmMap[fdsK($pso['clientid'])][0] ?? null) : null;
+        $allocSo = ($poc && ($poc['allocated_psono'] ?? null) !== null && $poc['allocated_psono'] !== '') ? ($soByPsono[fdsK($poc['allocated_psono'])][0] ?? null) : null;
+        $allocPso = ($poc && ($poc['allocated_stockorderno'] ?? null) !== null && $poc['allocated_stockorderno'] !== '') ? ($psoMap[fdsK($poc['allocated_stockorderno'])][0] ?? null) : null;
+        $allocPsoSo = ($allocPso && ($allocPso['psono'] ?? null) !== null && $allocPso['psono'] !== '') ? ($soByPsono[fdsK($allocPso['psono'])][0] ?? null) : null;
+        $allocRts = $rtsMap[fdsK($joinStk)][0] ?? null;
+
+        // rsa: same OR-match + priority + id DESC
+        $rsaC = [];
+        foreach ([$rsaByPsono[fdsK($b['so_psono'])] ?? [], $rsaByAllocStk[fdsK($joinStk)] ?? [], $rsaByStk[fdsK($joinStk)] ?? [], $rsaByClient[fdsK($b['clientid'])] ?? []] as $lst) {
+            foreach ($lst as $r) $rsaC[$r['id']] = $r;
+        }
+        $rsa = null; $rsaKey = null;
+        foreach ($rsaC as $r) {
+            $prodEq = fdsEq($r['productid'], $b['product_id']) || fdsEq($r['productname'], $b['product_name']);
+            $m1 = fdsEq($r['psono'], $b['so_psono']) && $prodEq;
+            $m2 = fdsEq($r['allocate_stockorder_no'], $joinStk);
+            $m3 = fdsEq($r['stockorder_no'], $joinStk);
+            $m4 = fdsEq($r['clientid'], $b['clientid']) && $prodEq;
+            if (!($m1 || $m2 || $m3 || $m4)) continue;
+            $key = [$m1 ? 1 : ($m2 ? 2 : ($m3 ? 3 : 4)), -intval($r['id'])];
+            if ($rsaKey === null || $key < $rsaKey) { $rsaKey = $key; $rsa = $r; }
+        }
+
+        // vehicle travel history: latest matching row
+        $vth = null;
+        $vthC = [];
+        foreach ($vthByStk[fdsK($b['sono'])] ?? [] as $v) $vthC[$v['id']] = $v;
+        foreach ($vthByStk[fdsK($b['stockorder_no'])] ?? [] as $v) $vthC[$v['id']] = $v;
+        foreach ($vthByPsono[fdsK($b['so_psono'])] ?? [] as $v) $vthC[$v['id']] = $v;
+        foreach ($vthC as $v) {
+            $ok = ((string)($v['stockorder_no'] ?? '') !== '' && (fdsEq($v['stockorder_no'], $b['sono']) || fdsEq($v['stockorder_no'], $b['stockorder_no'])))
+               || ((string)($v['psono'] ?? '') !== '' && fdsEq($v['psono'], $b['so_psono']));
+            if ($ok && ($vth === null || intval($v['id']) > intval($vth['id']))) $vth = $v;
+        }
+        $vt = null;
+        if ($vth) {
+            foreach ($vtRows as $t) {
+                if (fdsEq($t['trip_no'], $vth['trip_id']) || fdsNumEq($t['trip_id'], $vth['trip_id'])) { $vt = $t; break; }
+            }
+        }
+        $vehId = fdsCoalesce($vth['vehicle_id'] ?? null, $vt['vehicle_id'] ?? null);
+        $vm = ($vehId !== null && intval($vehId) > 0) ? ($vmMap[intval($vehId)] ?? null) : null;
+
+        // delivery address: latest matching row
+        $dl = null;
+        $dlC = [];
+        foreach ($dlByPsono[fdsK($b['psono'] ?? '')] ?? [] as $d) $dlC[$d['id']] = $d;
+        foreach ($dlBySono[fdsK($b['sono'] ?? '')] ?? [] as $d) $dlC[$d['id']] = $d;
+        foreach ($dlC as $d) {
+            if (!(fdsNumEq($d['projectid'], $b['soi_projectid']) || fdsNumEq($d['projectid'], $b['so_projectid']))) continue;
+            $dPs = (string)($d['psono'] ?? ''); $dSo = (string)($d['sono'] ?? '');
+            if (!(($dPs !== '' && fdsEq($dPs, $b['psono'] ?? '')) || ($dSo !== '' && fdsEq($dSo, $b['sono'] ?? '')))) continue;
+            $dPid = (string)($d['productid'] ?? ''); $dCid = (string)($d['clientid'] ?? '');
+            if (!($dPid === '' || fdsEq($dPid, $b['product_id'] ?? ''))) continue;
+            if (!($dCid === '' || fdsEq($dCid, $b['clientid'] ?? ''))) continue;
+            if ($dl === null || intval($d['id']) > intval($dl['id'])) $dl = $d;
+        }
+
+        $tr = function($v) { return $v === null ? null : (string)$v; };
+        $row = [
+            'soi_id' => $b['soi_id'],
+            'sono' => $b['sono'],
+            'psono' => $b['psono'],
+            'product_id' => $b['product_id'],
+            'product_name' => $b['product_name'],
+            'rsa_productname' => $rsa['productname'] ?? null,
+            'rsa_productid' => $rsa['productid'] ?? null,
+            'rsa_allocatedbed' => $rsa['allocatedbed'] ?? null,
+            'rsa_allocate_ordqty' => $rsa['allocate_ordqty'] ?? null,
+            'rsa_dispatchqty' => $rsa['dispatchqty'] ?? null,
+            'rsa_status' => $rsa['status'] ?? null,
+            'rsa_invoice_number' => $rsa['invoice_number'] ?? null,
+            'rsa_invoice_date' => $rsa['invoice_date'] ?? null,
+            'allocated_product_name' => $tr(fdsCoalesce(fdsNullIfBlank($allocPso['product_name'] ?? null), fdsNullIfBlank($pso['product_name'] ?? null), fdsNullIfBlank($allocRts['productname'] ?? null), fdsNullIfBlank($rsa['productname'] ?? null), $b['product_name'])),
+            'allocated_product_id' => $tr(fdsCoalesce(fdsNullIfBlank($allocPso['productid'] ?? null), fdsNullIfBlank($pso['productid'] ?? null), fdsNullIfBlank($allocRts['productid'] ?? null), fdsNullIfBlank($rsa['productid'] ?? null), $b['product_id'])),
+            'order_qty' => $b['quantity'],
+            'delivery_date' => $b['deliverydate'],
+            'confirm_delivery_date' => $b['confirmdeliverydate'],
+            'confirm_delivery_date_remark' => $b['confirmdeliverydateremark'],
+            'reserved_qty' => $b['reservedqty'] ?? 0,
+            'allocate_ordqty' => $b['allocate_ordqty'] ?? 0,
+            'balance_reserved_qty' => $b['balancereservedqty'] ?? (intval($b['quantity'] ?? 0) - intval($b['reservedqty'] ?? 0)),
+            'item_status' => $b['soi_status'] ?? 'Pending',
+            'soi_stockorderno' => $b['stockorder_no'],
+            'soi_invoiceno' => $b['invoiceno'],
+            'soi_invoicedate' => $b['invoicedate'],
+
+            'clientid' => $b['clientid'],
+            'clientname' => $b['clientname'],
+            'mobileno' => $b['mobileno'],
+            'statename' => $b['statename'],
+            'districtname' => $b['districtname'],
+            'delivery_address' => $b['delivery_address'],
+            'sales_order_status' => $b['so_status'] ?? 'Pending',
+            'sales_order_created_at' => $b['created_at'],
+            'so_created_by' => $b['created_by'],
+            'invoicetype' => $b['invoicetype'],
+            'dinvoiceno' => $b['dinvoiceno'],
+
+            'consumed_id' => $poc['id'] ?? null,
+            'consumed_stockorderno' => $poc['stockorderno'] ?? null,
+            'poc_allocated_stockorderno' => $poc['allocated_stockorderno'] ?? null,
+            'poc_allocated_psono' => $poc['allocated_psono'] ?? null,
+            'consumed_qty' => $poc['consumed_qty'] ?? '0.000',
+            'consumed_confirmstatus' => $poc['confirmstatus'] ?? 'Pending',
+            'consumed_status' => $poc['status'] ?? null,
+            'allocated_at' => $poc['allocatedat'] ?? null,
+            'allocated_by_id' => $poc['allocatedby'] ?? null,
+            'dispatched_at' => $poc['dispatchedat'] ?? null,
+            'dispatched_by_id' => $poc['dispatchedby'] ?? null,
+            'consumed_remark' => $poc['remark'] ?? null,
+            'isshifted' => $poc['isshifted'] ?? null,
+            'percentextrashifting' => $poc['percentextrashifting'] ?? null,
+            'extraqtyforshifting' => $poc['extraqtyforshifting'] ?? null,
+            'allocate_healthyplant' => $poc['allocate_healthyplant'] ?? null,
+            'allocate_unhealthyplant' => $poc['allocate_unhealthyplant'] ?? null,
+
+            'pso_id' => $pso['id'] ?? null,
+            'pso_clientid' => $pso['clientid'] ?? null,
+            'pso_psono' => $pso['psono'] ?? null,
+            'pso_remarks' => $pso['remarks'] ?? null,
+            'pso_po_number' => $pso['po_number'] ?? null,
+            'pso_client_name' => $psoCm['client_name'] ?? '',
+            'pso_is_trader' => $psoCm['is_trader'] ?? 0,
+            'original_sown_stockorderno' => fdsCoalesce(fdsNullIfEmpty($poc['stockorderno'] ?? null), fdsNullIfEmpty($b['stockorder_no']), 'N/A'),
+            'allocated_stockorderno' => $poc['allocated_stockorderno'] ?? null,
+            'allocated_psono' => fdsCoalesce(fdsNullIfEmpty($poc['allocated_psono'] ?? null), $allocPso['psono'] ?? null, ''),
+            'allocated_clientid' => fdsCoalesce($allocSo['clientid'] ?? null, $allocPsoSo['clientid'] ?? null, ''),
+            'allocated_clientname' => fdsCoalesce($allocSo['clientname'] ?? null, $allocPsoSo['clientname'] ?? null, ''),
+            'allocated_sono' => fdsCoalesce($allocSo['sono'] ?? null, $allocPsoSo['sono'] ?? null, ''),
+            'effective_stockorderno' => fdsCoalesce(fdsNullIfEmpty($poc['allocated_stockorderno'] ?? null), $poc['stockorderno'] ?? null, $b['stockorder_no'], $pso['stockorder_no'] ?? null, 'Not Allocated'),
+            'pso_total_qty' => $pso['quantity'] ?? null,
+            'pso_expected_delivery_date' => $pso['expected_delivery_date'] ?? null,
+            'pso_sowingdate' => $pso['sowingdate'] ?? null,
+            'pso_status' => $pso['status'] ?? null,
+            'pso_workingstatus' => $pso['workingstatus'] ?? null,
+            'pso_dispatchqty' => $pso['dispatchqty'] ?? null,
+        ];
+        foreach (['id', 'pickuptype', 'deliveryaddress', 'dest_state', 'dest_district', 'dest_city', 'dest_pincode', 'totaldistance', 'freedistance', 'distance', 'freightamt', 'remark', 'boxperpack', 'chargesperbox', 'cityid', 'stateid', 'districtid', 'noofbox', 'totalamount', 'pickuppoint', 'deliverycharges', 'delivery_status', 'vehicleno', 'drivername', 'drivercontactno'] as $dc) {
+            $row['dl_' . $dc] = $dl[$dc] ?? null;
+        }
+        $row['ova_id'] = $vth['id'] ?? null;
+        $row['ova_vehicle_id'] = (string)fdsCoalesce($vth['vehicle_id'] ?? null, $vt['vehicle_id'] ?? null, 0); // old SQL returned this as text
+        $row['ova_vehicleno'] = fdsCoalesce($vth['vehicle_no'] ?? null, $vt['vehicle_no'] ?? null, '');
+        $row['ova_vehiclename'] = $vm['vehiclename'] ?? '';
+        $row['ova_vehicleownername'] = $vm['vehicleownername'] ?? '';
+        $row['ova_drivername'] = fdsCoalesce($vth['driver_name'] ?? null, $vt['driver_name'] ?? null, '');
+        $row['ova_drivermobileno'] = fdsCoalesce($vth['driver_mobileno'] ?? null, $vt['driver_mobile_no'] ?? null, '');
+        $row['ova_allocation_source'] = 'vehicle_allocation';
+        $row['ova_allocation_status'] = $vt['status'] ?? 'Allocated';
+
         if (!empty($row['allocated_by_id'])) $userIds[] = $row['allocated_by_id'];
         if (!empty($row['dispatched_by_id'])) $userIds[] = $row['dispatched_by_id'];
         if (!empty($row['so_created_by'])) $userIds[] = $row['so_created_by'];
-        
+
         $effStk = trim($row['effective_stockorderno'] ?? '');
         if (!empty($effStk) && $effStk !== 'Not Allocated') {
             $stockOrderNos[] = $effStk;
@@ -1420,6 +1544,7 @@ if ($action == "GetActiveFinalDispatchDates") {
 
         $data[] = $row;
     }
+    unset($baseRows, $pocRows, $pocById, $rsaById, $vthById, $dlById);
 
     // 4. Batch Polyhouse Plants Summary for all active stock orders
     $plantMap = [];

@@ -212,7 +212,8 @@ if ($action == "sowingProductLIst") {
     try {
         // 1. Guard check: check if any tray in this batch/lot has already progressed beyond Sowing
         $chkSql = "SELECT COUNT(*) AS total_trays,
-                          SUM(CASE WHEN (germinationboxid IS NOT NULL AND germinationboxid > 0) THEN 1 ELSE 0 END) AS in_box,
+                          SUM(CASE WHEN (germinationboxid IS NOT NULL AND germinationboxid > 0)
+                                     OR IFNULL(germination_qrcode, '') <> '' THEN 1 ELSE 0 END) AS in_box,
                           SUM(CASE WHEN status IN ('Polyhouse', 'Tray Allocated To Polyhouse', 'Tray Received At Germination', 'Readytosale', 'Dispatched') THEN 1 ELSE 0 END) AS beyond_sowing
                    FROM krf_polyhouse_sowingplant_details 
                    WHERE projectid = ? AND stockorder_no = ? AND status != 'removed'";
@@ -240,6 +241,9 @@ if ($action == "sowingProductLIst") {
         if (!$chkStmt) {
             throw new Exception("Prepare failed: " . $krfconn->error);
         }
+        // Packed trays are linked to their box by germination_qrcode (germinationboxid stays empty
+        // until the box is received), so both are checked above. (Fix 10-Dec-2026: batch 100808 of
+        // KFP6508 was removed while 670 of its trays were in 96 boxes.)
         $chkStmt->bind_param($types, ...$params);
         $chkStmt->execute();
         $chkRes = $chkStmt->get_result()->fetch_assoc();

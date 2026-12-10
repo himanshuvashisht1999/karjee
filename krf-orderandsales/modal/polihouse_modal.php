@@ -1482,6 +1482,8 @@ if ($action == "saveupdatePolihouseDetails") {
         // Workflow: Process box-wide allocation (Box Receipt Workflow)
         foreach ($boxids as $bid) {
             $bid = (int) $bid;
+            // germinationboxid / plant_details.sowingplantid are text columns: compare as text so their indexes are used
+            $bidStr = (string) $bid;
             // 1. Get box info
             $bStmt = $krfconn->prepare("SELECT stockorderno, traycountinbox, sowinglotno_internal, qrcode FROM krf_polyhouse_germinated_boxes WHERE boxid = ?");
             $bStmt->bind_param("i", $bid);
@@ -1501,11 +1503,11 @@ if ($action == "saveupdatePolihouseDetails") {
             // 1.1 Check if trays were ALREADY moved into polyhouse plant inventory previously
             $alreadySql = "SELECT COUNT(*) as cnt 
                            FROM krf_polyhouse_plant_details p 
-                           INNER JOIN krf_polyhouse_sowingplant_details s ON p.sowingplantid = s.sowingplantid 
+                           INNER JOIN krf_polyhouse_sowingplant_details s ON p.sowingplantid = CAST(s.sowingplantid AS CHAR CHARACTER SET latin1) 
                            WHERE (s.germinationboxid = ? OR (s.germination_qrcode = ? AND s.germination_qrcode != '')) 
                              AND s.projectid = ?";
             $alreadyStmt = $krfconn->prepare($alreadySql);
-            $alreadyStmt->bind_param("isi", $bid, $boxQrcode, $projectid);
+            $alreadyStmt->bind_param("ssi", $bidStr, $boxQrcode, $projectid);
             $alreadyStmt->execute();
             $alreadyCount = (int)($alreadyStmt->get_result()->fetch_assoc()['cnt'] ?? 0);
             $alreadyStmt->close();
@@ -1546,10 +1548,10 @@ if ($action == "saveupdatePolihouseDetails") {
                          FROM krf_polyhouse_sowingplant_details s 
                          WHERE (s.germinationboxid = ? OR (s.germination_qrcode = ? AND s.germination_qrcode != '')) 
                            AND s.projectid = ? 
-                           AND NOT EXISTS (SELECT 1 FROM krf_polyhouse_plant_details p WHERE p.sowingplantid = s.sowingplantid)
+                           AND NOT EXISTS (SELECT 1 FROM krf_polyhouse_plant_details p WHERE p.sowingplantid = CAST(s.sowingplantid AS CHAR CHARACTER SET latin1))
                            AND s.status NOT IN ('Removed', 'Readytosale', 'Dispatched')";
             $checkStmt = $krfconn->prepare($checkSql);
-            $checkStmt->bind_param("isi", $bid, $boxQrcode, $projectid);
+            $checkStmt->bind_param("ssi", $bidStr, $boxQrcode, $projectid);
             $checkStmt->execute();
             $availableInBox = (int)($checkStmt->get_result()->fetch_assoc()['cnt'] ?? 0);
             $checkStmt->close();
@@ -1565,7 +1567,7 @@ if ($action == "saveupdatePolihouseDetails") {
                                     AND (s.germination_qrcode IS NULL OR s.germination_qrcode = '')
                                     AND s.sowinglotno_internal = ?
                                     AND s.status NOT IN ('Removed', 'Readytosale', 'Dispatched')
-                                    AND NOT EXISTS (SELECT 1 FROM krf_polyhouse_plant_details p WHERE p.sowingplantid = s.sowingplantid)
+                                    AND NOT EXISTS (SELECT 1 FROM krf_polyhouse_plant_details p WHERE p.sowingplantid = CAST(s.sowingplantid AS CHAR CHARACTER SET latin1))
                                   LIMIT ?";
                 $selectLinkStmt = $krfconn->prepare($selectLinkSql);
                 if ($selectLinkStmt) {
@@ -1611,19 +1613,19 @@ if ($action == "saveupdatePolihouseDetails") {
                             FROM krf_polyhouse_sowingplant_details s
                             WHERE (s.germinationboxid = ? OR (s.germination_qrcode = ? AND s.germination_qrcode != '')) 
                               AND s.projectid = ? 
-                              AND NOT EXISTS (SELECT 1 FROM krf_polyhouse_plant_details p WHERE p.sowingplantid = s.sowingplantid)
+                              AND NOT EXISTS (SELECT 1 FROM krf_polyhouse_plant_details p WHERE p.sowingplantid = CAST(s.sowingplantid AS CHAR CHARACTER SET latin1))
                               AND s.status NOT IN ('Removed', 'Readytosale', 'Dispatched')
                             LIMIT ?";
 
             $moveLimit = ($traycountinbox > 0) ? $traycountinbox : 100;
             $moveStmt = $krfconn->prepare($moveSql);
             $moveStmt->bind_param(
-                 "sissisii",
+                 "sissssii",
                  $locationid,    // ? 1 (s)
                  $polyhouseid,   // ? 2 (i)
                  $targetStatus,  // ? 3 (s)
                  $loginid,       // ? 4 (s)
-                 $bid,           // ? 5 (i)
+                 $bidStr,        // ? 5 (s)
                  $boxQrcode,     // ? 6 (s)
                  $projectid,     // ? 7 (i)
                  $moveLimit      // ? 8 (i)
@@ -1638,7 +1640,7 @@ if ($action == "saveupdatePolihouseDetails") {
                 $workingstatus = "Polyhouse";
                 $updatedat = date('Y-m-d H:i:s');
                 $updStmt = $krfconn->prepare("UPDATE krf_polyhouse_sowingplant_details SET status=?, workingstatus=?, germinationboxid=?, updated_at=?, updated_by=? WHERE (germinationboxid=? OR (germination_qrcode=? AND germination_qrcode != '')) AND projectid=? AND status NOT IN ('Removed', 'Readytosale', 'Dispatched')");
-                $updStmt->bind_param("ssissisi", $workingstatus, $workingstatus, $bid, $updatedat, $loginid, $bid, $boxQrcode, $projectid);
+                $updStmt->bind_param("ssissssi", $workingstatus, $workingstatus, $bid, $updatedat, $loginid, $bidStr, $boxQrcode, $projectid);
                 $updStmt->execute();
                 $updStmt->close();
 

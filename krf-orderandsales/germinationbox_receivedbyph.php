@@ -1663,7 +1663,7 @@ if (isset($krfconn) && $stmtToday = $krfconn->prepare($todayQuery)) {
                     method: 'POST',
                     body: fd
                 });
-                const res = await response.json();
+                const res = await readServerJson(response);
                 $btn.prop("disabled", false).html('<i class="bi bi-check-lg me-1"></i> CONFIRM ALLOCATION');
 
                 if (res.status === "success") {
@@ -1685,9 +1685,34 @@ if (isset($krfconn) && $stmtToday = $krfconn->prepare($todayQuery)) {
                 }
             } catch (err) {
                 $btn.prop("disabled", false).html('<i class="bi bi-check-lg me-1"></i> CONFIRM ALLOCATION');
-                Swal.fire('Error', 'Failed to communicate with server', 'error');
+                Swal.fire({ title: 'Error', html: err.message || 'Failed to communicate with server', icon: 'error' });
             }
         });
+
+        /* Read the server reply. When the server sends an error page instead of data
+           (time-out, server error, login expired), throw a clear message for the user
+           instead of the browser's "Unexpected ... JSON at position 4" text. */
+        async function readServerJson(response) {
+            const text = await response.text();
+            try {
+                return JSON.parse(text);
+            } catch (e) {
+                const code = response.status;
+                const head = text.trim().slice(0, 3);
+                const timedOut = [502, 503, 504, 524].includes(code) || ['502', '503', '504', '524'].includes(head) || /time-?out/i.test(text.slice(0, 300));
+                const checkFirst = '<br><br><b>Please refresh the page and check whether the boxes now show as received before trying again.</b>';
+                if (timedOut) {
+                    throw new Error('The server took too long to answer (time-out). The receipt may or may not have been saved.' + checkFirst);
+                }
+                if (code >= 500 || head === '500') {
+                    throw new Error('The server had an error while saving (error ' + (code || 500) + ').' + checkFirst);
+                }
+                if (/login|sign in|password/i.test(text.slice(0, 2000))) {
+                    throw new Error('Your login session has expired. Please log in again and retry.');
+                }
+                throw new Error('The server sent an unexpected reply (HTTP ' + code + '). Please try again.' + checkFirst);
+            }
+        }
 
         /* --- Direct Polyhouse Inward Receipt Handler (Option A) --- */
         $("#confirmPolyhouseReceiveBtn").on("click", async function () {
@@ -1744,7 +1769,7 @@ if (isset($krfconn) && $stmtToday = $krfconn->prepare($todayQuery)) {
                     method: 'POST',
                     body: fd
                 });
-                const res = await response.json();
+                const res = await readServerJson(response);
                 $btn.prop("disabled", false).html('<i class="bi bi-check2-circle fs-5"></i> <span>CONFIRM & RECEIVE BOXES IN POLYHOUSE</span>');
 
                 if (res.status === "success") {
@@ -1761,7 +1786,7 @@ if (isset($krfconn) && $stmtToday = $krfconn->prepare($todayQuery)) {
                 }
             } catch (err) {
                 $btn.prop("disabled", false).html('<i class="bi bi-check2-circle fs-5"></i> <span>CONFIRM & RECEIVE BOXES IN POLYHOUSE</span>');
-                Swal.fire('Error', 'Failed to communicate with server: ' + err.message, 'error');
+                Swal.fire({ title: 'Error', html: err.message || 'Failed to communicate with server', icon: 'error' });
             }
         });
 

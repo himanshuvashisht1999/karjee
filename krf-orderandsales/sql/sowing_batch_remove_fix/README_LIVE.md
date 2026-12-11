@@ -4,6 +4,8 @@
 |---|------|----|------|
 | 01 | 01_remove_empty_boxes_kfp6508_batch100808.sql | karjeefarm | Marks the 96 empty germination boxes of KFP6508 (sowing batch 100808, lot 172Scion20261207) as Removed. Preview tab must show 96 boxes / 670 trays. Backup table `bak_germbox_kfp6508_b100808`. Safe to run twice (2nd run changes 0 rows). |
 
+| 02 | 02_restore_96_boxes_kfp6508_remove_reentry.sql | karjeefarm | 11-Dec: the 96 boxes are physically in the polyhouse. Boxes back to Allocated, their 670 trays (batch 100808) back to Sowing, the 674 unboxed re-entry trays (100851 + 100853, lot 172Scion20261209) removed. Preview must show 96 / 670 / 670 / 674 OK. Ends with ROLLBACK. Backups `bak_fx2_kfp6508_boxes`, `bak_fx2_kfp6508_trays`. Tested on local 11-Dec (rolled back). |
+
 Run in MySQL Workbench with Ctrl+Shift+Enter and no text selected.
 
 ### Why (2026-12-10)

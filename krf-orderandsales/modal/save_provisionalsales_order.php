@@ -362,7 +362,18 @@ try {
  
     // Save or Update order header
     if ($isEditMode) {
-        $hdrSql = "UPDATE krf_provisional_sales_order SET 
+        // Client before this edit (to move the order's payments if the client is changed)
+        $oldClientId = '';
+        $oldCliQ = $krfconn->prepare("SELECT clientid FROM krf_provisional_sales_order WHERE psono = ? AND projectid = ? LIMIT 1");
+        if ($oldCliQ) {
+            $oldCliQ->bind_param("si", $psono, $projectid);
+            $oldCliQ->execute();
+            $oldCliRow = $oldCliQ->get_result()->fetch_assoc();
+            $oldCliQ->close();
+            $oldClientId = trim((string)($oldCliRow['clientid'] ?? ''));
+        }
+
+        $hdrSql = "UPDATE krf_provisional_sales_order SET
             clientid = ?, clientname = ?, mobileno = ?, emailid = ?, delivery_address = ?, districtname = ?, statename = ?, remarks = ?, pickupfrom = ?, updated_by = ?, updated_at = NOW()
             WHERE psono = ? AND projectid = ?";
         $hdrStmt = $krfconn->prepare($hdrSql);
@@ -396,6 +407,38 @@ try {
                 $upSoHdr->execute();
                 $upSoHdr->close();
             }
+        }
+
+        // Client changed? Move this order's payments to the new client too.
+        // Otherwise the order cards (which match payments by order no AND client) show "Received ₹0"
+        // (KF-PS-02478, 2026-12-11). Payments are found by order no, sales order no and this order's
+        // sale invoice nos; only rows of the old client (or with no client) are moved.
+        if ($oldClientId !== '' && $clientid !== '' && $oldClientId !== $clientid) {
+            $payRefs = [$psono];
+            if (!empty($sono)) $payRefs[] = $sono;
+            $invQ = $krfconn->prepare("SELECT DISTINCT invoiceno FROM sales_invoice WHERE psono = ? AND invoiceno IS NOT NULL AND invoiceno <> ''");
+            if ($invQ) {
+                $invQ->bind_param("s", $psono);
+                $invQ->execute();
+                $invRes = $invQ->get_result();
+                while ($invRow = $invRes->fetch_assoc()) $payRefs[] = (string)$invRow['invoiceno'];
+                $invQ->close();
+            }
+            $payRefs = array_values(array_unique($payRefs));
+            $refPh = implode(',', array_fill(0, count($payRefs), '?'));
+            $movePay = $krfconn->prepare("UPDATE advance_payment_transactions
+                SET clientid = ?, clientname = ?
+                WHERE invoiceno IN ($refPh)
+                  AND (clientid = ? OR clientid IS NULL OR clientid IN ('', '0'))");
+            if (!$movePay) {
+                throw new Exception("Failed to move payments to the new client: " . $krfconn->error);
+            }
+            $moveParams = array_merge([$clientid, $clientname], $payRefs, [$oldClientId]);
+            $movePay->bind_param(str_repeat('s', count($moveParams)), ...$moveParams);
+            if (!$movePay->execute()) {
+                throw new Exception("Failed to move payments to the new client: " . $movePay->error);
+            }
+            $movePay->close();
         }
 
         // Soft-delete removed items with auto remark containing login person name & date

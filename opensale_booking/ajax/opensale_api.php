@@ -1067,7 +1067,7 @@ try {
             }
             $updPsoH->close();
 
-            $updPsoI = $krfconn->prepare("UPDATE krf_provisional_sales_order_items SET status = 'Confirmed' WHERE psono = ?");
+            $updPsoI = $krfconn->prepare("UPDATE krf_provisional_sales_order_items SET status = 'Confirmed' WHERE psono = ? AND (tedit IS NULL OR tedit = '') AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('cancel', 'cancelled')");
             if (!$updPsoI) {
                 throw new Exception("Failed to prepare update for krf_provisional_sales_order_items: " . $krfconn->error);
             }

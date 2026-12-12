@@ -1836,8 +1836,13 @@ function createSalesOrderFromProvisional($conn, $psono, $created_by) {
             return ["status" => "error", "message" => "Sales Order already exists for Provisional Order No: $psono", "sono" => $existingSono, "already_exists" => true];
         }
 
-        // The provisional order and its items must exist before anything is written
-        $chk = $conn->prepare("SELECT (SELECT COUNT(*) FROM krf_provisional_sales_order WHERE psono = ?), (SELECT COUNT(*) FROM krf_provisional_sales_order_items WHERE psono = ?)");
+        // FIX 2026-12-12: only LIVE lines count. A line deleted from the provisional order stays in the table
+        // (tedit filled, status cancelled); before, it was copied to the Sales Order, added to its total and set
+        // back to Confirmed together with its production order. $live is the one rule for a live line.
+        $live = "(tedit IS NULL OR tedit = '') AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('cancel', 'cancelled')";
+
+        // The provisional order and its live items must exist before anything is written
+        $chk = $conn->prepare("SELECT (SELECT COUNT(*) FROM krf_provisional_sales_order WHERE psono = ?), (SELECT COUNT(*) FROM krf_provisional_sales_order_items WHERE psono = ? AND $live)");
         if (!$chk) {
             return ["status" => "error", "message" => "Prepare failed (check provisional order): " . $conn->error];
         }
@@ -1851,7 +1856,7 @@ function createSalesOrderFromProvisional($conn, $psono, $created_by) {
             return ["status" => "error", "message" => "Provisional Order not found: $psono"];
         }
         if ((int)$itemCount === 0) {
-            return ["status" => "error", "message" => "No provisional items found for $psono"];
+            return ["status" => "error", "message" => "No provisional items found for $psono (all its lines are deleted)"];
         }
 
         $conn->begin_transaction();
@@ -1901,11 +1906,12 @@ function createSalesOrderFromProvisional($conn, $psono, $created_by) {
         }
 
         // Copy items from provisional to final sales order including roundoffamount, isshifted, and shiftingqty (1 bonus plant per 126 tray = CEIL(quantity / 125))
+        // Only live lines (deleted / cancelled lines are not copied)
         $insertItemsSql = "INSERT INTO krf_sales_order_items
         (sono, psono, projectid, clientid, product_sku, product_id, product_name, quantity, rate, taxableamount, cgst_percent, cgst_amount, sgst_percent, sgst_amount, igst_percent, igst_amount, discount_percent, discount_amount, amount, roundoffamount, deliverydate, created_by, status, stockorder_no, isshifted, shiftingqty)
         SELECT ?, psono, projectid, clientid, product_sku, product_id, product_name, quantity, rate ,taxableamount, cgst_percent, cgst_amount, sgst_percent, sgst_amount, igst_percent, igst_amount, discount_percent, discount_amount, amount, roundoffamount, expecteddeliverydate, ?, status, stockorder_no, 'yes', CEIL(quantity / 125)
         FROM krf_provisional_sales_order_items
-        WHERE psono = ?";
+        WHERE psono = ? AND $live";
 
         $stmt = $conn->prepare($insertItemsSql);
         if (!$stmt) {
@@ -1926,15 +1932,18 @@ function createSalesOrderFromProvisional($conn, $psono, $created_by) {
             ["UPDATE krf_sales_order_items SET tax_amount = ROUND(amount * ?, 2) WHERE sono = ?", 'ds', [$tax_rate, $sono]],
             // Update sales order totals (tax rate is 0, so tax = 0 and grand total = total)
             ["UPDATE krf_sales_order so
-                 JOIN (SELECT sono, IFNULL(SUM(amount), 0) AS t FROM krf_sales_order_items WHERE sono = ? GROUP BY sono) x ON x.sono = so.sono
+                 JOIN (SELECT sono, IFNULL(SUM(amount), 0) AS t FROM krf_sales_order_items WHERE sono = ? AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('cancel', 'cancelled') GROUP BY sono) x ON x.sono = so.sono
               SET so.total_amount = ROUND(x.t, 2), so.tax_amount = ROUND(x.t * ?, 2), so.grand_total = ROUND(x.t + x.t * ?, 2)
               WHERE so.sono = ?", 'sdds', [$sono, $tax_rate, $tax_rate, $sono]],
             ["UPDATE krf_provisional_sales_order SET status = 'Confirmed' WHERE psono = ?", 's', [$psono]],
-            ["UPDATE krf_provisional_sales_order_items SET status = 'Confirmed' WHERE psono = ?", 's', [$psono]],
+            ["UPDATE krf_provisional_sales_order_items SET status = 'Confirmed' WHERE psono = ? AND $live", 's', [$psono]],
             // Link Freight Charges to Final Sales Order
             ["UPDATE krf_freightcharges SET sono = ? WHERE psono = ?", 'ss', [$sono, $psono]],
-            // Mark production stock order as Confirmed
-            ["UPDATE krf_production_stockorder SET status = 'Confirmed' WHERE psono = ?", 's', [$psono]],
+            // Mark production stock order as Confirmed: not one removed, nor one used only by deleted lines
+            ["UPDATE krf_production_stockorder s SET s.status = 'Confirmed'
+              WHERE s.psono = ? AND LOWER(TRIM(IFNULL(s.status, ''))) NOT IN ('remove', 'removed', 'cancel', 'cancelled')
+                AND NOT (EXISTS (SELECT 1 FROM krf_provisional_sales_order_items c WHERE c.psono = s.psono AND c.stockorder_no = s.stockorder_no AND NOT ($live))
+                         AND NOT EXISTS (SELECT 1 FROM krf_provisional_sales_order_items l WHERE l.psono = s.psono AND l.stockorder_no = s.stockorder_no AND $live))", 's', [$psono]],
             // Mark consumed as Confirmed (not rows that were cancelled / swapped away), and link the Sales Order
             ["UPDATE krf_productionorder_consumed SET confirmstatus = 'Confirmed' WHERE psono = ? AND LOWER(IFNULL(confirmstatus, '')) != 'cancelled'", 's', [$psono]],
             ["UPDATE krf_productionorder_consumed SET sono = ? WHERE psono = ? AND (sono IS NULL OR sono = '')", 'ss', [$sono, $psono]],

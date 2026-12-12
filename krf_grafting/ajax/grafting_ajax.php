@@ -90,7 +90,10 @@ try {
             gf_fail('Please select the grafting unit.');
         }
         if ($demandDate === '') {
-            gf_fail('Please enter the demand date.');
+            gf_fail('Please enter the Demand For date.');
+        }
+        if ($demandDate < date('Y-m-d')) {
+            gf_fail('Demand For cannot be a past date. Pick today or a later day.');
         }
         $unit = null;
         foreach (gf_grafting_units($krf, $projectid) as $u) {

@@ -84,7 +84,7 @@
     }
 
     function download() {
-        var out = [['Sr.', 'Demand no.', 'Demand date', 'Grafting date', 'Grafting unit', 'Order no.', 'Product', 'Client', 'Order qty', 'Plants to graft',
+        var out = [['Sr.', 'Demand no.', 'Demand For', 'Grafting date', 'Grafting unit', 'Order no.', 'Product', 'Client', 'Order qty', 'Plants to graft',
             'Root demand', 'Root sent', 'Root received', 'Scion demand', 'Scion sent', 'Scion received',
             'Stage', 'Note', 'Made by', 'Made on', 'Cancelled by', 'Cancel reason']];
         shown.forEach(function (x, i) {
@@ -108,7 +108,7 @@
             rc = { id: d.id, sent: { Root: [0, 0], Scion: [0, 0] } };
             r.data.pending.forEach(function (p) { rc.sent[p.roottype][0] += +p.trays; rc.sent[p.roottype][1] += +p.plants; });
             $('#rcNo').text(d.demand_no);
-            $('#rcInfo').html('<b>' + GF.esc(d.stockorder_no) + '</b> · ' + GF.esc(d.product_name) + ' <span class="muted">(' + GF.esc(d.client_name || d.clientid) + ')</span> · Demand date <b>' +
+            $('#rcInfo').html('<b>' + GF.esc(d.stockorder_no) + '</b> · ' + GF.esc(d.product_name) + ' <span class="muted">(' + GF.esc(d.client_name || d.clientid) + ')</span> · Demand For <b>' +
                 GF.d(d.demand_date) + '</b> · Grafting date <b>' + GF.d(d.grafting_date) + '</b> · ' + GF.esc(d.grafting_unit_name || ''));
             $('#rcBeds').html(r.data.pending.length ? '<table class="gf-mini"><thead><tr><th>Type</th><th>Polyhouse</th><th>Bed</th><th class="num">Trays</th><th class="num">Plants</th><th>Tray barcodes</th><th>Sent by</th></tr></thead><tbody>' +
                 r.data.pending.map(function (p) {

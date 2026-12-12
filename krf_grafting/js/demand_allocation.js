@@ -128,11 +128,11 @@
             }
             $('#alNo').text(cur.demand_no);
             $('#alInfo').html('<b>' + GF.esc(cur.stockorder_no) + '</b> · ' + GF.esc(cur.product_name) + ' <span class="muted">(' + GF.esc(cur.client_name || cur.clientid) + ')</span>' +
-                ' · Demand date <b>' + GF.d(cur.demand_date) + '</b> · Grafting date <b>' + GF.d(cur.grafting_date) + '</b> · ' + GF.esc(cur.grafting_unit_name || ''));
+                ' · Demand For <b>' + GF.d(cur.demand_date) + '</b> · Grafting date <b>' + GF.d(cur.grafting_date) + '</b> · ' + GF.esc(cur.grafting_unit_name || ''));
             $('#alBeds').html('<div class="al-sides">' + bedTable('Root') + bedTable('Scion') + '</div>');
             $('#alSave').prop('disabled', false);
             sums();
-            setTimeout(function () { $('#alBeds input').first().trigger('focus'); }, 300);
+            setTimeout(function () { $('#alBeds .alQty').first().trigger('focus'); }, 300);
         }).fail(function (m) {
             $('#alBeds').html('<div class="gf-empty gf-warn">' + GF.esc(m) + '</div>');
         });
@@ -153,17 +153,22 @@
                 lastPh = b.polyhouse;
             }
             var freeTitle = 'Plants ' + GF.n(b.plants) + ' in ' + GF.n(b.trays) + ' trays of ' + b.tray_size + (b.other ? '; ' + GF.n(b.other) + ' given to other demands' : '');
-            body.push('<tr><td class="al-bed">' + GF.esc(b.bed || 'No bed') + '</td>' +
+            body.push('<tr class="al-row" data-s="' + GF.esc([b.bed || 'No bed', b.polyhouse, b.location].join(' ').toLowerCase()) + '"><td class="al-bed">' + GF.esc(b.bed || 'No bed') + '</td>' +
                 '<td>' + GF.d(b.due_from).substr(0, 5) + (b.due_to !== b.due_from ? ' – ' + GF.d(b.due_to).substr(0, 5) : '') + '</td>' +
                 '<td class="num" title="' + GF.esc(freeTitle) + '"><b>' + GF.n(b.free) + '</b><div class="muted small">' + GF.n(b.other ? Math.floor(b.free / (b.tray_size || 1)) : b.trays) + ' trays of ' + b.tray_size + '</div></td>' +
-                '<td class="gf-alloc-cell"><input type="number" min="0" step="1" class="form-control form-control-sm num alQty" data-i="' + i + '" value="' + (b.mine || '') + '"' +
-                    (b.free <= 0 && !b.mine ? ' disabled' : '') + ' placeholder="0"><div class="gf-tray-hint alHint" data-i="' + i + '"></div></td></tr>');
+                '<td class="gf-alloc-cell"><div class="al-pick"><input type="checkbox" class="alPick" data-i="' + i + '" title="Tick: take from this bed what is still left of the demand"' +
+                    (b.mine ? ' checked' : '') + (b.free <= 0 && !b.mine ? ' disabled' : '') + '>' +
+                    '<input type="number" min="0" step="1" class="form-control form-control-sm num alQty" data-i="' + i + '" value="' + (b.mine || '') + '"' +
+                    (b.free <= 0 && !b.mine ? ' disabled' : '') + ' placeholder="0"></div><div class="gf-tray-hint alHint" data-i="' + i + '"></div></td></tr>');
         });
         if (!list.length) { body.push('<tr><td colspan="4" class="muted">No ' + side.toLowerCase() + ' trays of this order in the polyhouse.</td></tr>'); }
         return '<div class="gf-alloc-side"><h6 class="' + cls + '">' + side +
             (list.length ? ' <a href="#" class="alFill" data-side="' + side + '">Fill up to demand</a>' : '') + '</h6>' +
+            (list.length ? '<div class="al-search"><i class="fa fa-search"></i><input type="search" class="form-control form-control-sm alSearch" data-side="' + side + '"' +
+                ' placeholder="Search ' + side.toLowerCase() + ' bed no., polyhouse or location"><span class="muted small alSearchN" data-side="' + side + '"></span></div>' : '') +
+            '<div class="al-wrap" data-side="' + side + '">' +
             '<table class="gf-mini al-table"><thead><tr><th>Bed</th><th>Due</th><th class="num">Free plants</th><th>Allocate plants</th></tr></thead>' +
-            '<tbody>' + body.join('') + '</tbody><tfoot><tr><td colspan="3"><b>Total ' + side.toLowerCase() + '</b></td><td class="num"><b class="alTot" data-side="' + side + '">0</b> <span class="muted alTotT" data-side="' + side + '"></span></td></tr></tfoot></table></div>';
+            '<tbody>' + body.join('') + '</tbody><tfoot><tr><td colspan="3"><b>Total ' + side.toLowerCase() + '</b></td><td class="num"><b class="alTot" data-side="' + side + '">0</b> <span class="muted alTotT" data-side="' + side + '"></span></td></tr></tfoot></table></div></div>';
     }
     /** Totals per side against the demand; marks beds where too many plants are entered. */
     function sums() {
@@ -171,6 +176,7 @@
         var tot = { Root: 0, Scion: 0 }, trays = { Root: 0, Scion: 0 }, bad = [];
         $('.alQty').each(function () {
             var i = +$(this).data('i'), b = beds[i], q = +$(this).val() || 0;
+            $('.alPick[data-i="' + i + '"]').prop('checked', q > 0);
             if (!bedHint(b, $(this), $('.alHint[data-i="' + i + '"]'))) {
                 bad.push(b.roottype + ' ' + b.polyhouse + ' / ' + (b.bed || 'no bed') + ': plants must be full trays of ' + b.tray_size + ', up to ' + GF.n(b.free) + '.');
                 return;
@@ -210,6 +216,55 @@
             $(this).val(q > 0 ? q : '');
             need -= q;
         });
+        sums();
+    }
+
+    /**
+     * Search in the popup: shows only beds whose bed no., polyhouse or location has every word typed
+     * (location / polyhouse headings stay when one of their beds is shown). Hidden beds keep their plants and still count.
+     */
+    function searchBeds(side) {
+        var words = ($('.alSearch[data-side="' + side + '"]').val() || '').toLowerCase().split(/\s+/).filter(Boolean), shown = 0, all = 0;
+        $('.al-wrap[data-side="' + side + '"] .al-table tbody').each(function () {
+            var $loc = null, $ph = null, locOn = false, phOn = false;
+            $(this).children('tr').each(function () {
+                var $r = $(this);
+                if ($r.hasClass('al-loc')) { if ($loc) { $loc.toggle(locOn); } if ($ph) { $ph.toggle(phOn); } $loc = $r; $ph = null; locOn = false; return; }
+                if ($r.hasClass('al-ph')) { if ($ph) { $ph.toggle(phOn); } $ph = $r; phOn = false; return; }
+                if (!$r.hasClass('al-row')) { return; }
+                var s = String($r.data('s') || ''), on = words.every(function (w) { return s.indexOf(w) !== -1; });
+                $r.toggle(on);
+                all++;
+                if (on) { shown++; locOn = true; phOn = true; }
+            });
+            if ($loc) { $loc.toggle(locOn); }
+            if ($ph) { $ph.toggle(phOn); }
+        });
+        $('.alSearchN[data-side="' + side + '"]').text(words.length ? 'Showing ' + shown + ' of ' + all + ' beds' : '');
+    }
+
+    /**
+     * Bed checkbox ticked: this bed gets what is still left of the demand of its side
+     * (demand minus the other beds of that side), up to the bed's free plants, in full trays (same rounding as Fill up to demand).
+     * Unticked: the bed is cleared.
+     */
+    function pickBed(i, on) {
+        var b = beds[i], $in = $('.alQty[data-i="' + i + '"]');
+        if (!on) { $in.val(''); sums(); return; }
+        var need = b.roottype === 'Root' ? +cur.root_qty : +cur.scion_qty;
+        $('.alQty').each(function () {
+            var j = +$(this).data('i');
+            if (j !== i && beds[j].roottype === b.roottype) { need -= +$(this).val() || 0; }
+        });
+        if (need <= 0) {
+            $in.val('');
+            sums();
+            $('#alMsg').text(b.roottype + ' demand is already allocated from the other beds. Nothing left to take from ' + (b.bed || 'this bed') + '.');
+            return;
+        }
+        var q = b.tray_size ? Math.min(Math.ceil(need / b.tray_size) * b.tray_size, b.free) : Math.min(need, b.free);
+        if (q > 0 && !isFull(b, q)) { q = fullFloor(b, q); }
+        $in.val(q > 0 ? q : '');
         sums();
     }
 
@@ -343,7 +398,7 @@
     }
 
     function download() {
-        var out = [['Sr.', 'Demand no.', 'Demand date', 'Grafting date', 'Grafting unit', 'Order no.', 'Product', 'Client', 'Root demand', 'Root allocated',
+        var out = [['Sr.', 'Demand no.', 'Demand For', 'Grafting date', 'Grafting unit', 'Order no.', 'Product', 'Client', 'Root demand', 'Root allocated',
             'Scion demand', 'Scion allocated', 'Allocation', 'Made by']];
         shown.forEach(function (x, i) {
             out.push([i + 1, x.demand_no, GF.d(x.demand_date), GF.d(x.grafting_date), x.grafting_unit_name, x.stockorder_no, x.product_name, x.client_name || x.clientid,
@@ -366,6 +421,8 @@
         // Click anywhere on an open demand's row (or its View button) to open the allocation popup
         $('#gfBody').on('click', 'tr.main', function () { openAlloc($(this).data('id')); });
         $('#alBeds').on('input', '.alQty', sums);
+        $('#alBeds').on('input search', '.alSearch', function () { searchBeds($(this).data('side')); });
+        $('#alBeds').on('change', '.alPick', function () { pickBed(+$(this).data('i'), $(this).is(':checked')); });
         $('#alBeds').on('click', '.alFill', function (e) { e.preventDefault(); fill($(this).data('side')); });
         $('#alBeds').on('click', '.gf-sug', function () {
             $('.alQty[data-i="' + $(this).data('i') + '"]').val($(this).data('v'));

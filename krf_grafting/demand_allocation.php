@@ -18,7 +18,7 @@ $gfFrom = date('Y-m-d');
     <div class="gf-card">
         <div class="gf-bar">
             <div class="gf-field">
-                <label for="fFrom">Demand date from</label>
+                <label for="fFrom">Demand For from</label>
                 <input type="date" class="form-control" id="fFrom" data-wf="all,today,onward" value="<?php echo $gfFrom; ?>">
             </div>
             <div class="gf-field">
@@ -48,7 +48,7 @@ $gfFrom = date('Y-m-d');
             <table class="gf-table gp-table gx-list">
                 <thead>
                     <tr>
-                        <th rowspan="2">Sr.</th><th rowspan="2">Demand no.</th><th rowspan="2" title="The day the demand was made">Demand date</th><th rowspan="2" title="Expected grafting date, from the Grafting Plan">Grafting date</th>
+                        <th rowspan="2">Sr.</th><th rowspan="2">Demand no.</th><th rowspan="2" title="The day the demand is for">Demand For</th><th rowspan="2" title="Expected grafting date, from the Grafting Plan">Grafting date</th>
                         <th rowspan="2">Order no. · Client</th><th rowspan="2">Product</th><th rowspan="2">Grafting unit</th>
                         <th colspan="2" class="grp gp-hr">Root</th><th colspan="2" class="grp gp-hs">Scion</th>
                         <th rowspan="2">Allocation</th><th rowspan="2">Made by</th><th rowspan="2"></th>

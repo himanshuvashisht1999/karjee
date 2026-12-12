@@ -156,6 +156,16 @@ table.gf-mini tr.out td { color: #6b7280; }
 .gf-alloc-side h6 { font-size: 13.5px; font-weight: 700; margin: 4px 0; }
 .gf-alloc-cell { width: 200px; padding: 3px 4px !important; white-space: normal !important; }
 .gf-alloc-cell input { height: 26px; padding: 1px 6px; }
+.al-search { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; }
+.al-search .fa-search { color: #2e7d32; }
+.al-search input { flex: 1; max-width: 320px; height: 28px; }
+.gf-alloc-cell .al-pick { display: flex; align-items: center; gap: 6px; }
+.gf-alloc-cell .al-pick input.alPick {
+    appearance: auto !important; -webkit-appearance: checkbox !important; position: static !important;
+    width: 15px !important; height: 15px !important; min-width: 15px !important; max-width: 15px !important; min-height: 15px !important;
+    flex: 0 0 15px !important; padding: 0 !important; margin: 0 !important; transform: none !important;
+    cursor: pointer; accent-color: #2e7d32;
+}
 .gf-sum .ok-txt { color: #2e7d32; font-weight: 600; }
 table.gf-table tbody tr.out td { color: #6b7280; }.gf-modal .modal-dialog.gf-alloc-dialog { max-width: 1100px; width: 96%; }
 .al-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }

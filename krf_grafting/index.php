@@ -85,8 +85,8 @@ $gfTo = date('Y-m-d', strtotime('sunday this week'));
                         <select class="form-control" id="dmUnit"></select>
                     </div>
                     <div class="form-group col-md-6">
-                        <label for="dmDate">Demand date *</label>
-                        <input type="date" class="form-control" id="dmDate" title="The day the demand is made (today unless changed)">
+                        <label for="dmDate">Demand For *</label>
+                        <input type="date" class="form-control" id="dmDate" title="The day the demand is for: today or a later day">
                     </div>
                 </div>
                 <div class="form-row">

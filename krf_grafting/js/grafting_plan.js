@@ -263,8 +263,8 @@
         $('#dmUnit').html((units.length === 1 ? '' : '<option value="">Select grafting unit</option>') + units.map(function (u) {
             return '<option value="' + GF.esc(u.polyhouseid) + '">' + GF.esc(u.polyhousename) + '</option>';
         }).join(''));
-        // Demand date: today, can be changed. The grafting date is set by the server from the plan (earliest due date of the trays).
-        $('#dmDate').val(today);
+        // Demand For: today by default, can be changed to a later day (no past date). The grafting date is set by the server from the plan.
+        $('#dmDate').attr('min', today).val(today);
         // Start with the most full trays that fit in pending
         var r = fullFloor(o.root_free, o.root_tray), s = fullFloor(o.scion_free, o.scion_tray);
         $('#dmRoot').val(r > 0 ? r : '');
@@ -284,7 +284,8 @@
         var sOk = trayHint('scion', $('#dmScion'), $('#dmScionHint'), cur.scion_tray, cur.scion_free);
         $('#dmTotal').text(GF.n(Math.min(r, s)));
         if (!$('#dmUnit').val()) { m.push('Please select the grafting unit.'); }
-        if (!$('#dmDate').val()) { m.push('Please enter the demand date.'); }
+        if (!$('#dmDate').val()) { m.push('Please enter the Demand For date.'); }
+        else if ($('#dmDate').val() < GF.today()) { m.push('Demand For cannot be a past date. Pick today or a later day.'); }
         if (!allDates(cur).length) { m.push('This order has no trays due for grafting in these days.'); }
         if (r <= 0 || !rOk) { m.push('Root plants must be full trays' + (cur.root_tray ? ' of ' + cur.root_tray : '') + ', up to ' + GF.n(cur.root_free) + '.'); }
         if (s <= 0 || !sOk) { m.push('Scion plants must be full trays' + (cur.scion_tray ? ' of ' + cur.scion_tray : '') + ', up to ' + GF.n(cur.scion_free) + '.'); }

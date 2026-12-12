@@ -50,6 +50,7 @@
     function sideTitle(side) {
         if (!side.plants) { return ''; }
         return 'Sown ' + GF.n(side.sown) + ' − germination failure ' + GF.n(side.failed) + ' = ' + GF.n(side.plants) + ' plants\n' +
+            'Ready for Grafting: ' + GF.n(side.ready || 0) + ' plants (' + GF.n(side.ready_trays || 0) + ' trays) · still Polyhouse (not marked): ' + GF.n(side.plants - (side.ready || 0)) + ' plants\n' +
             Object.keys(side.dates).map(function (k) { return GF.d(k) + ': ' + GF.n(side.dates[k]) + ' plants'; }).join('\n');
     }
 
@@ -58,6 +59,12 @@
         return '<div class="gp-stat' + (cls ? ' ' + cls : '') + '"' + (title ? ' title="' + GF.esc(title) + '"' : '') + '><span>' + label + '</span><b>' + value + '</b></div>';
     }
     function num(n) { return n ? GF.n(n) : '<span class="muted">—</span>'; }
+    /** Total of a side with its Ready for Grafting plants under it (sql 36: only ready plants can be allocated). */
+    function totReady(side) {
+        if (!side.plants) { return num(0); }
+        var r = side.ready || 0;
+        return GF.n(side.plants) + '<span class="gp-ready' + (r ? '' : ' none') + '">Ready ' + GF.n(r) + '</span>';
+    }
 
     function setView(v) {
         view = v;
@@ -90,8 +97,8 @@
                 '<td class="gp-oc" title="' + GF.esc(o.stockorder_no + ' · ' + (o.client_name || '')) + '"><b class="mono">' + GF.esc(o.stockorder_no) + '</b> <span class="gp-ocl">· ' + GF.esc(o.client_name || '') + '</span></td>' +
                 '<td class="prod gp-pname" title="' + GF.esc(o.display_name || o.product_name) + '">' + pname(o) + '</td>' +
                 '<td class="num">' + GF.n(o.order_qty) + '</td>' +
-                '<td class="num bl gp-tr" title="' + GF.esc(sideTitle(o.root)) + '">' + num(o.root.plants) + '</td><td class="num gp-tr">' + GF.n(o.demanded_here.root) + '</td><td class="num gp-tr"><b>' + GF.n(o.root_free) + '</b></td>' +
-                '<td class="num bl gp-ts" title="' + GF.esc(sideTitle(o.scion)) + '">' + num(o.scion.plants) + '</td><td class="num gp-ts">' + GF.n(o.demanded_here.scion) + '</td><td class="num gp-ts"><b>' + GF.n(o.scion_free) + '</b></td>' +
+                '<td class="num bl gp-tr" title="' + GF.esc(sideTitle(o.root)) + '">' + totReady(o.root) + '</td><td class="num gp-tr">' + GF.n(o.demanded_here.root) + '</td><td class="num gp-tr"><b>' + GF.n(o.root_free) + '</b></td>' +
+                '<td class="num bl gp-ts" title="' + GF.esc(sideTitle(o.scion)) + '">' + totReady(o.scion) + '</td><td class="num gp-ts">' + GF.n(o.demanded_here.scion) + '</td><td class="num gp-ts"><b>' + GF.n(o.scion_free) + '</b></td>' +
                 '<td>' + badgeOf(o) + '</td>' +
                 '<td class="text-nowrap">' + demandBtn(o) + ' <i class="fa fa-chevron-' + (open ? 'up' : 'down') + ' muted"></i></td></tr>');
             if (open) {
@@ -153,9 +160,9 @@
                 '<div class="gp-stats">' +
                     stat('Order qty', GF.n(o.order_qty), 'gp-q', 'Quantity of the production order') +
                     '<div class="gp-grp gp-root"><div class="gp-gt">Root</div>' +
-                        stat(anyDate('root') ? 'Total · any date' : 'Total', num(o.root.plants), '', sideTitle(o.root)) + stat('Demanded', GF.n(o.demanded_here.root)) + stat('Left', '<b>' + GF.n(o.root_free) + '</b>', 'gp-left') + '</div>' +
+                        stat(anyDate('root') ? 'Total · any date' : 'Total', totReady(o.root), '', sideTitle(o.root)) + stat('Demanded', GF.n(o.demanded_here.root)) + stat('Left', '<b>' + GF.n(o.root_free) + '</b>', 'gp-left') + '</div>' +
                     '<div class="gp-grp gp-scion"><div class="gp-gt">Scion</div>' +
-                        stat(anyDate('scion') ? 'Total · any date' : 'Total', num(o.scion.plants), '', sideTitle(o.scion)) + stat('Demanded', GF.n(o.demanded_here.scion)) + stat('Left', '<b>' + GF.n(o.scion_free) + '</b>', 'gp-left') + '</div>' +
+                        stat(anyDate('scion') ? 'Total · any date' : 'Total', totReady(o.scion), '', sideTitle(o.scion)) + stat('Demanded', GF.n(o.demanded_here.scion)) + stat('Left', '<b>' + GF.n(o.scion_free) + '</b>', 'gp-left') + '</div>' +
                 '</div>' +
                 (openNo === o.stockorder_no ? '<div class="gp-detail" data-for="' + GF.esc(o.stockorder_no) + '"><div class="gf-detail-box"><i class="fa fa-spinner fa-spin"></i> Loading…</div></div>' : '') +
                 '</div>');
@@ -197,8 +204,8 @@
                     '<td>' + GF.d(x.dt) + '</td><td class="' + (x.roottype === 'Root' ? 'gf-side-root' : 'gf-side-scion') + '">' + GF.esc(x.roottype) + '</td>' +
                     '<td>' + (x.seed_name ? '<b>' + GF.esc(x.seed_name) + '</b>' + (x.seed_brand ? ' <span class="muted">(' + GF.esc(x.seed_brand) + ')</span>' : '') : '<span class="muted">-</span>') + '</td>' +
                     '<td class="num">' + GF.esc(x.qtypertray) + '</td>' +
-                    '<td class="num">' + GF.n(x.trays) + '</td><td class="num">' + GF.n(x.plants) + '</td></tr>';
-            }).join('') : '<tr><td colspan="6" class="muted">No trays due in these days.</td></tr>';
+                    '<td class="num">' + GF.n(x.trays) + '</td><td class="num">' + GF.n(x.plants) + '</td><td class="num"><b>' + GF.n(x.ready_trays) + '</b></td></tr>';
+            }).join('') : '<tr><td colspan="7" class="muted">No trays due in these days.</td></tr>';
             var t2 = dm.length ? dm.map(function (x) {
                 return '<tr' + (x.status === 'Cancelled' ? ' class="out"' : '') + '><td class="mono">' + GF.esc(x.demand_no) + '</td><td>' + GF.d(x.demand_date) + '</td><td>' + GF.d(x.grafting_date) + '</td>' +
                     '<td class="num">' + GF.n(x.total_qty) + '</td><td class="num">' + GF.n(x.root_qty) + '</td><td class="num">' + GF.n(x.scion_qty) + '</td>' +
@@ -207,7 +214,7 @@
             }).join('') : '<tr><td colspan="7" class="muted">No demand yet.</td></tr>';
             $box.html('<div class="gf-detail"><div><h6>Trays of this order due ' + GF.d(data.from) + ' to ' + GF.d(data.to) +
                 (matchMode() !== 'both' ? ' <span class="muted">(' + (matchMode() === 'root' ? 'scion' : 'root') + ': any date)</span>' : '') + '</h6>' +
-                '<div class="gp-scroll"><table class="gf-mini"><thead><tr><th>Grafting date</th><th>Side</th><th>Root / scion name</th><th class="num">Plants per tray</th><th class="num">Trays</th><th class="num">Plants</th></tr></thead><tbody>' + t1 + '</tbody></table></div></div>' +
+                '<div class="gp-scroll"><table class="gf-mini"><thead><tr><th>Grafting date</th><th>Side</th><th>Root / scion name</th><th class="num">Plants per tray</th><th class="num">Trays</th><th class="num">Plants</th><th class="num" title="Trays marked Ready for Grafting by the polyhouse">Ready trays</th></tr></thead><tbody>' + t1 + '</tbody></table></div></div>' +
                 '<div><h6>Demands for this order</h6><div class="gp-scroll"><table class="gf-mini"><thead><tr><th>Demand no.</th><th>Demand date</th><th>Grafting date</th><th class="num">Plants</th><th class="num">Root</th><th class="num">Scion</th><th>Status</th><th>Made by</th></tr></thead><tbody>' + t2 + '</tbody></table></div></div></div>');
         }).fail(function (m) { $box.html('<span class="gf-warn">' + GF.esc(m) + '</span>'); });
     }
@@ -318,10 +325,10 @@
     }
     function download() {
         var rows = [['Sr.', 'Grafting dates', 'Dispatch date', 'Order no.', 'Product', 'Client', 'Production order qty',
-            'Total root', 'Total scion', 'Demanded root', 'Demanded scion', 'Left root', 'Left scion']];
+            'Total root', 'Ready root', 'Total scion', 'Ready scion', 'Demanded root', 'Demanded scion', 'Left root', 'Left scion']];
         shown.forEach(function (o, i) {
             rows.push([i + 1, allDates(o).map(GF.d).join(' '), o.dispatch_date ? GF.d(o.dispatch_date) : '', o.stockorder_no, o.display_name || o.product_name, o.client_name, o.order_qty,
-                o.root.plants, o.scion.plants, o.demanded_here.root, o.demanded_here.scion, o.root_free, o.scion_free]);
+                o.root.plants, o.root.ready || 0, o.scion.plants, o.scion.ready || 0, o.demanded_here.root, o.demanded_here.scion, o.root_free, o.scion_free]);
         });
         GF.csv('grafting_plan_' + data.from + '_to_' + data.to + '.csv', rows);
     }

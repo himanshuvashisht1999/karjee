@@ -10,7 +10,7 @@
  */
 
 /** Statuses of a tray that still sits in a bed. ('' = blank status, a broken record.) */
-const BDC_IN_BED = "'Polyhouse','Readytosale','Hardening','Healing','Clip Stick Removal','Allocated','Loading','Move for Opensale','OpenStock','reverify','Bed Shifting',''";
+const BDC_IN_BED = "'Polyhouse','Ready for Grafting','Readytosale','Hardening','Healing','Clip Stick Removal','Allocated','Loading','Move for Opensale','OpenStock','reverify','Bed Shifting',''";
 
 function bdc_rows(mysqli $db, string $sql, string $types = '', array $params = []): array
 {
@@ -85,7 +85,7 @@ function bdc_unverified(mysqli $db, int $pid, int $ph): array
                 COUNT(*) AS trays, MIN(DATE(created_at)) AS arrived, DATEDIFF(CURDATE(), MIN(DATE(created_at))) AS days_waiting,
                 MAX(dispatchdate_internal) AS due
          FROM krf_polyhouse_plant_details
-         WHERE projectid = ? AND (tedit IS NULL OR tedit = '') AND status = 'Polyhouse'
+         WHERE projectid = ? AND (tedit IS NULL OR tedit = '') AND status IN ('Polyhouse', 'Ready for Grafting')
            AND (bed_verify IS NULL OR bed_verify = '' OR bed_verify = '0000-00-00 00:00:00')
            AND created_at < CURDATE() - INTERVAL 2 DAY" . bdc_ph_filter($ph) . "
          GROUP BY polyhouseid, bed_no, stockorder_no, productname, status

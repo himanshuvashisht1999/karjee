@@ -7,7 +7,7 @@
         projectid: function () { return $('.gf-page').data('projectid'); },
 
         // lists: only the newest request of each shows (quick clicks on the week arrows must not show an older week)
-        latestOnly: ['plan', 'demands', 'loading_list', 'done_list', 'report', 'bonus_report', 'recv_list', 'send_list', 'labour_list', 'sticker_list'],
+        latestOnly: ['ready_list', 'stage_list', 'stage_beds', 'plan', 'demands', 'loading_list', 'done_list', 'report', 'bonus_report', 'recv_list', 'send_list', 'labour_list', 'sticker_list'],
         _seq: {},
 
         post: function (data) {

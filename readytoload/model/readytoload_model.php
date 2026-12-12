@@ -878,17 +878,19 @@ if ($action === 'get_orders') {
                 t.stockorder_no,
                 t.dispd_agst_stockorderno,
                 t.productname,
+                t.productid,
                 t.bed_no,
                 t.polyhouseid,
                 t.barcode,
                 t.unique_tray_id,
                 t.tray_plants
             FROM (
-                SELECT 
+                SELECT
                     CASE WHEN dispd_agst_psono IN ($escPsos) THEN dispd_agst_psono ELSE psono END as matched_pso,
                     stockorder_no,
                     dispd_agst_stockorderno,
                     productname,
+                    MAX(productid) as productid,
                     bed_no,
                     polyhouseid,
                     barcode,
@@ -899,11 +901,12 @@ if ($action === 'get_orders') {
                   AND status IN ('Loaded', 'ReadyToDispatch', 'readytodispatch', 'loaded', 'Ready to dispatch')
                 GROUP BY matched_pso, stockorder_no, dispd_agst_stockorderno, productname, bed_no, polyhouseid, barcode, unique_tray_id
                 UNION
-                SELECT 
+                SELECT
                     CASE WHEN dispd_agst_psono IN ($escPsos) THEN dispd_agst_psono ELSE psono END as matched_pso,
                     stockorder_no,
                     dispd_agst_stockorderno,
                     productname,
+                    MAX(productid) as productid,
                     '' as bed_no,
                     0 as polyhouseid,
                     barcode,
@@ -1426,15 +1429,19 @@ if ($action === 'get_orders') {
                 $tStk = trim($tRow['stockorder_no'] ?? '');
                 $tDisp = trim($tRow['dispd_agst_stockorderno'] ?? '');
                 $tProd = trim($tRow['productname'] ?? '');
+                $tProdId = trim(strval($tRow['productid'] ?? ''));
 
                 // Batch check: tray batch must be in itemBatches
                 $stkMatch = (!empty($itemBatches) && (in_array($tStk, $itemBatches) || in_array($tDisp, $itemBatches)));
 
                 // Product check: tray product must match booked product OR actively substituted variety product
+                // (by name, or by product id: tray names carry a "NonGrafted-"/"Grafted-" prefix that invoice/allocation names may not)
                 $prodMatch = false;
                 if (!empty($prodNameParam) && $tProd === $prodNameParam) {
                     $prodMatch = true;
                 } elseif (!empty($activeRsaProdName) && $tProd === $activeRsaProdName) {
+                    $prodMatch = true;
+                } elseif ($tProdId !== '' && $tProdId !== '0' && ($tProdId === $prodIdParam || $tProdId === $activeRsaProdId)) {
                     $prodMatch = true;
                 } elseif (empty($prodNameParam) && empty($activeRsaProdName)) {
                     $prodMatch = true;
@@ -6770,6 +6777,37 @@ if ($action === 'confirm_final_dispatch') {
                 'can_undo'        => true,
                 'can_load'        => true
             ]);
+        }
+
+        // Strict Server-Side Validation: the open bill must be for the trays that were scanned.
+        // (KF-PS-02149, 12-Dec-2026: 104 trays / 13,000 plants were loaded but the bill said 20,375 and still went out.)
+        // Compared in trays, because a scanned tray counts full (126 / 125) while the bill is in plants.
+        $billWhere = (!empty($escInv)) ? "invoiceno = '{$escInv}'" : "(psono = '{$escPso}' OR sono = '{$escPso}')";
+        $qBill = $krfconn->query("
+            SELECT IFNULL(SUM(quantity), 0) AS billed, COUNT(*) AS n
+            FROM sales_invoice_items
+            WHERE {$billWhere} {$invItemProdCond}
+              AND LOWER(TRIM(COALESCE(status, ''))) IN ('readytoload', 'ready to load', 'readytodispatch', 'pending')
+              AND (tedit IS NULL OR tedit = '')
+        ");
+        $billRow = $qBill ? $qBill->fetch_assoc() : null;
+        $billedPlants = (int)($billRow['billed'] ?? 0);
+        if ($billedPlants > 0 && $loadedTraysCount >= $totalAllocatedTrays) {   // a partial trip is billed later, skip it
+            $billCap = $rsaIsShifted ? 125 : 126;
+            $billTrays = (int)ceil($billedPlants / $billCap);
+            $extraTrays = $rsaIsShifted ? 0 : (int)ceil($rsaShiftingQty / $billCap);   // extra shifting trays are loaded but not billed
+            if ($billTrays > $loadedTraysCount || $billTrays + $extraTrays < $loadedTraysCount) {
+                $krfconn->rollback();
+                $prodLabel = !empty($productName) ? " for {$productName}" : "";
+                $invLabel = !empty($invoiceno) ? "Bill {$invoiceno}" : "The bill";
+                outJson([
+                    'status'         => 'error',
+                    'message'        => "Status cannot be updated to Dispatched{$prodLabel}! {$invLabel} is for " . number_format($billedPlants) . " plants ({$billTrays} trays), but {$loadedTraysCount} trays were scanned (allocated " . number_format($totalAllocatedPlants) . " plants). Please correct the bill quantity or the allocation first.",
+                    'billed_plants'  => $billedPlants,
+                    'billed_trays'   => $billTrays,
+                    'loaded_trays'   => $loadedTraysCount
+                ]);
+            }
         }
 
         $isPartial = ($loadedTraysCount < $totalAllocatedTrays);

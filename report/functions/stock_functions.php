@@ -35,7 +35,7 @@ if (!function_exists('os_compute_batches')) {
     /** Polyhouse tray statuses that still hold living plants. */
     function os_live_statuses(): array
     {
-        return ['Polyhouse', 'Hardening', 'Clip Stick Removal', 'Healing', 'Grafted', 'Readytosale', 'Allocated', 'Loaded'];
+        return ['Polyhouse', 'Ready for Grafting', 'Hardening', 'Clip Stick Removal', 'Healing', 'Grafted', 'Readytosale', 'Allocated', 'Loaded'];
     }
 
     /** Polyhouse tray statuses that are ready to sell (subset of live). */
@@ -625,7 +625,7 @@ if (!function_exists('os_tray_status_options')) {
     /** Default tray statuses counted as "plants we have now" (user, 2026-11-29). */
     function os_default_tray_statuses(): array
     {
-        return ['ReadyToAllocated', 'Allocated', 'Polyhouse', 'Readytosale', 'OpenStock', 'Loading', 'Grafted'];
+        return ['ReadyToAllocated', 'Allocated', 'Polyhouse', 'Ready for Grafting', 'Readytosale', 'OpenStock', 'Loading', 'Grafted'];
     }
 
     /** Statuses whose plants have left, died or are counted again elsewhere: shown with a warning. */

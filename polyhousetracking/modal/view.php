@@ -222,7 +222,7 @@ if ($action === 'bedwisereport') {
                 MAX(ord.clientid) AS clientid,
                 COUNT(*) AS total_trays,
                 SUM(CASE 
-                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                    WHEN p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')
                     THEN 1 ELSE 0 END
                 ) AS occupied_trays,
@@ -233,63 +233,63 @@ if ($action === 'bedwisereport') {
                     THEN 1 ELSE 0 END
                 ) AS ready_to_sale_trays,
                 SUM(CASE 
-                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                    WHEN p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')
                      AND NULLIF(TRIM(p.bed_no),'') IS NOT NULL
                      AND NULLIF(TRIM(p.bed_verifyby),'') IS NOT NULL
                     THEN 1 ELSE 0 END
                 ) AS verified_trays,
                 SUM(CASE 
-                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                    WHEN p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')
                      AND (NULLIF(TRIM(p.bed_no),'') IS NULL OR NULLIF(TRIM(p.bed_verifyby),'') IS NULL)
                     THEN 1 ELSE 0 END
                 ) AS unverified_trays,
                 MAX(p.bed_verifyat) AS verification_date,
                 SUM(CASE 
-                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                    WHEN p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')
                      AND p.health_status='Germination Failure'
                     THEN 1 ELSE 0 END
                 ) AS germination_failure_trays,
                 COALESCE(SUM(CASE 
-                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                    WHEN p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')
                     THEN p.failurecount ELSE 0 END
                 ),0) AS germination_failure_qty,
                 MAX(p.shiftingstatus) AS shiftingstatus,
                 MAX(p.failerpercent) AS failerpercent,
                 SUM(CASE 
-                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                    WHEN p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')
                      AND p.shiftingstatus = 'shifted'
                     THEN 1 ELSE 0 END
                 ) AS shifted_trays,
                 SUM(CASE 
-                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                    WHEN p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')
                      AND (p.shiftingstatus = 'nonshifted' OR p.shiftingstatus IS NULL OR p.shiftingstatus = '')
                     THEN 1 ELSE 0 END
                 ) AS nonshifted_trays,
                 SUM(CASE 
-                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                    WHEN p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')
                      AND (p.health_status = 'Healthy' OR p.health_status IS NULL OR p.health_status = '')
                     THEN 1 ELSE 0 END
                 ) AS healthy_trays,
                 SUM(CASE 
-                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                    WHEN p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')
                      AND p.health_status IN ('Unhealthy','Weak','Diseased','Dead','Infested')
                     THEN 1 ELSE 0 END
                 ) AS unhealthy_trays,
                 SUM(CASE
-                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                    WHEN p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND p.roottype = 'Scion'
                     THEN 1 ELSE 0 END
                 ) AS scion_trays,
                 SUM(CASE
-                    WHEN p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
+                    WHEN p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock')
                      AND COALESCE(p.roottype, '') <> 'Scion'
                     THEN 1 ELSE 0 END
                 ) AS root_trays,
@@ -327,7 +327,7 @@ if ($action === 'bedwisereport') {
               AND (p.tedit IS NULL OR p.tedit = '')
               AND p.status != 'Removed'
               AND p.workingstatus != 'Removed'
-              AND (p.status IN ('Polyhouse','Grafted','Grafting','Move for Grafting','Healing','Hardening','Clip Stick Removal','Readytosale','Ready to sale','ReadyToSale','OpenStock','Open Stock','Internal Dispatch','Final Dispatch','Loaded','Loading','ReadyToDispatch','Empty After Shifting','Empty After Grafting','Move for Opensale','OpenSale') OR p.workingstatus = 'Polyhouse')
+              AND (p.status IN ('Polyhouse','Ready for Grafting','Grafted','Grafting','Move for Grafting','Healing','Hardening','Clip Stick Removal','Readytosale','Ready to sale','ReadyToSale','OpenStock','Open Stock','Internal Dispatch','Final Dispatch','Loaded','Loading','ReadyToDispatch','Empty After Shifting','Empty After Grafting','Move for Opensale','OpenSale') OR p.workingstatus = 'Polyhouse')
             GROUP BY p.polyhouseid, COALESCE(NULLIF(TRIM(p.bed_no),''),'Unknown Bed'), p.tray_id, p.stockorder_no, p.psono, p.productid
             HAVING occupied_trays > 0
             ORDER BY " . ($isAllPolyhouses ? "p.polyhouseid, " : "") . "(MAX(NULLIF(TRIM(p.bed_no),'')) IS NULL), CAST(REPLACE(REPLACE(MAX(p.bed_no),'Bed-',''),'Bed ','') AS UNSIGNED), p.stockorder_no, productname";
@@ -1970,7 +1970,7 @@ if ($action === 'getoccupiedtrays') {
         "(p.tedit IS NULL OR p.tedit = '')",
         "p.status != 'Removed'",
         "p.workingstatus != 'Removed'",
-        "(p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock') OR p.workingstatus = 'Polyhouse')",
+        "(p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock') OR p.workingstatus = 'Polyhouse')",
         "p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')"
     ];
     if ($productid > 0) {
@@ -2078,7 +2078,7 @@ if ($action === 'removeselectedtrays') {
                    AND (tedit IS NULL OR tedit = '')
                    AND status != 'Removed'
                    AND workingstatus != 'Removed'
-                   AND (status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock') OR workingstatus = 'Polyhouse')
+                   AND (status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock') OR workingstatus = 'Polyhouse')
                    AND status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')";
         $vRes = $krfconn->query($vSql);
         if (!$vRes) throw new Exception("Verification query failed: " . $krfconn->error);
@@ -2158,7 +2158,7 @@ if ($action === 'removeselectedtrays') {
                    AND (tedit IS NULL OR tedit = '')
                    AND status != 'Removed'
                    AND workingstatus != 'Removed'
-                   AND (status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock') OR workingstatus = 'Polyhouse')
+                   AND (status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock') OR workingstatus = 'Polyhouse')
                    AND status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')";
         $cRes = $krfconn->query($cSql);
         $remTrays = $cRes ? (int)$cRes->fetch_assoc()['rem'] : 0;
@@ -2526,7 +2526,7 @@ if ($action === 'addtrays') {
                    AND (tedit IS NULL OR tedit = '')
                    AND status != 'Removed'
                    AND workingstatus != 'Removed'
-                   AND (status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock') OR workingstatus = 'Polyhouse')
+                   AND (status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock') OR workingstatus = 'Polyhouse')
                    AND status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')";
         $cRes = $krfconn->query($cSql);
         $totTrays = $cRes ? (int)$cRes->fetch_assoc()['tot'] : count($newTrays);
@@ -3072,7 +3072,7 @@ if ($action === 'gettraystatus') {
         "(tedit IS NULL OR tedit = '')",
         "status != 'Removed'",
         "workingstatus != 'Removed'",
-        "(status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock') OR workingstatus = 'Polyhouse')",
+        "(status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock') OR workingstatus = 'Polyhouse')",
         "status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting', 'Destroy After grafted', 'Tray Free After Shifting')"
     ];
     if ($polyhouseid > 0) {
@@ -3168,7 +3168,7 @@ if ($action === 'updatetraystatus') {
             "(tedit IS NULL OR tedit = '')",
             "status != 'Removed'",
             "workingstatus != 'Removed'",
-            "(status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock') OR workingstatus = 'Polyhouse')",
+            "(status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'Open Stock') OR workingstatus = 'Polyhouse')",
             "status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting', 'Destroy After grafted', 'Tray Free After Shifting')"
         ];
         if ($polyhouseid > 0) {

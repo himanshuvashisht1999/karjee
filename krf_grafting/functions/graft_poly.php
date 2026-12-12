@@ -11,7 +11,7 @@
  *  Receive from Grafting (polyhouse, receive_grafting.php)
  *    pick the location, scan one tray of an order -> all trays of that order sent to that location (top total),
  *    trays received (can be less) and trays per polyhouse + bed of that location (room = capacity for this tray type - trays in the bed) ->
- *    Save: those trays get status 'Readytosale' on their bed (+ one krf_readytosale_stocks row each); trays not received = Short.
+ *    Save: those trays get status 'Hardening' on their bed (sql 38; then Grafted Tray Stages: Clip Stick Removal -> Readytosale); trays not received = Short.
  */
 
 if (!function_exists('gp_in_bed_statuses')) {
@@ -19,7 +19,7 @@ if (!function_exists('gp_in_bed_statuses')) {
     /** Statuses of trays that take a place in a bed (same list as Bed Data Check). */
     function gp_in_bed_statuses(): array
     {
-        return ['Polyhouse', 'Readytosale', 'Hardening', 'Healing', 'Clip Stick Removal', 'Allocated', 'Loading', 'Move for Opensale', 'OpenStock', 'reverify', 'Bed Shifting', ''];
+        return ['Polyhouse', 'Ready for Grafting', 'Readytosale', 'Hardening', 'Healing', 'Clip Stick Removal', 'Allocated', 'Loading', 'Move for Opensale', 'OpenStock', 'reverify', 'Bed Shifting', ''];
     }
 
     /** Polyhouses a grafting unit can send to (polyhouse master, not grafting units), with location names. */
@@ -380,7 +380,7 @@ if (!function_exists('gp_in_bed_statuses')) {
      * Receive one order sent to location $loc: $got trays (0..sent) put on $beds = [[ph => polyhouseid, bed => name, n => trays], ...]
      * (any polyhouses of that location); the rest are Short (grafting unit decides).
      * Call inside the transaction. Bed room is read again here, so trays saved by an earlier order of the same save count.
-     * Trays become Readytosale (+ one krf_readytosale_stocks row each). Throws RuntimeException with a plain message.
+     * Trays become Hardening (the ready-to-sale stock row is made later, at Readytosale). Throws RuntimeException with a plain message.
      */
     function gp_receive_one(mysqli $krf, int $projectid, array $loc, string $code, int $got, array $beds, string $remark, string $user): array
     {
@@ -450,7 +450,7 @@ if (!function_exists('gp_in_bed_statuses')) {
                 short_trays, scanned_barcode, remark, received_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             [$projectid, $order, $onePh, $phNames !== '' ? $phNames : null, $locid, count($pend), $got, $plants, count($short), $code, $remark !== '' ? $remark : null, $user])->close();
         $rid = $krf->insert_id;
-        // order facts for the ready-to-sale rows
+        // order facts for the plant rows
         $soRow = gf_rows($krf, "SELECT psono, clientid, IFNULL(confirmdeliverydate, expected_delivery_date) delivery FROM krf_production_stockorder
             WHERE projectid = ? AND stockorder_no = ? AND (tedit IS NULL OR tedit = '') ORDER BY id DESC LIMIT 1", [$projectid, $order]);
         $so = ['psono' => ($soRow[0]['psono'] ?? '') !== '' ? $soRow[0]['psono'] : null, 'clientid' => $soRow[0]['clientid'] ?? null, 'delivery' => $soRow[0]['delivery'] ?? null];
@@ -464,33 +464,20 @@ if (!function_exists('gp_in_bed_statuses')) {
             $part = array_slice($take, $i, $n);
             $i += $n;
             $parts[] = $ph['polyhousename'] . ' ' . $b . ' ' . $n;
-            $note = "[Moved to 'Readytosale' | " . $n . ' tray(s) by ' . $user . ' on ' . date('d-M-Y h:i A') . ' | Note: received from grafting in '
+            $note = "[Moved to 'Hardening' | " . $n . ' tray(s) by ' . $user . ' on ' . date('d-M-Y h:i A') . ' | Note: received from grafting in '
                 . $ph['polyhousename'] . ' ' . $b . ' (receipt ' . $rid . ')]';
             $ids = array_column($part, 'polyhouseplantid');
-            // plant row: now in this polyhouse + bed, ready to sale (same fields as other ready-to-sale trays)
-            if (gp_set_status($krf, $ids, 'Move for Polyhouse', 'Readytosale', $note, $user,
+            // plant row: now in this polyhouse + bed, in Hardening (next: Clip Stick Removal, then Readytosale on Grafted Tray Stages)
+            if (gp_set_status($krf, $ids, 'Move for Polyhouse', 'Hardening', $note, $user,
                     ['locationid' => $locid, 'polyhouseid' => (string) $ph['polyhouseid'], 'bed_no' => $b, 'bedrackname' => $b,
-                     'shelf_level' => null, 'bedqrcode' => $b, 'growth_stage' => 'ReadyToSale', 'workingstatus' => 'Polyhouse']) !== count($ids)) {
+                     'shelf_level' => null, 'bedqrcode' => $b, 'growth_stage' => 'Hardening', 'workingstatus' => 'Hardening']) !== count($ids)) {
                 throw new RuntimeException('Some trays of ' . $order . ' changed while saving. Please scan again.');
             }
             $in = implode(',', array_fill(0, count($ids), '?'));
             gf_exec($krf, "UPDATE krf_polyhouse_plant_details SET psono = IFNULL(NULLIF(psono, ''), ?), dispatchdate_internal = IFNULL(dispatchdate_internal, ?),
                     health_status = IFNULL(NULLIF(health_status, ''), 'Healthy'), updated_at = NOW() WHERE polyhouseplantid IN ($in)",
                 array_merge([$so['psono'], $dispatch], array_map('intval', $ids)))->close();
-            // ready-to-sale stock: one row per tray (skipped when the tray already has an open one)
-            foreach (gf_rows($krf, "SELECT polyhouseplantid, barcode, tray_id, psono, productid, productname,
-                        GREATEST(IFNULL(qtypertray, 0) - IFNULL(failurecount, 0), 0) qty
-                    FROM krf_polyhouse_plant_details p WHERE polyhouseplantid IN ($in)
-                      AND NOT EXISTS (SELECT 1 FROM krf_readytosale_stocks r WHERE r.projectid = ? AND r.polyhouseplantid = CAST(p.polyhouseplantid AS CHAR)
-                                      AND r.status = 'Readytosale' AND (r.tedit IS NULL OR r.tedit = ''))",
-                    array_merge(array_map('intval', $ids), [$projectid])) as $t) {
-                gf_exec($krf, "INSERT INTO krf_readytosale_stocks (stockorder_no, psono, projectid, productionclientid, productid, productname, trayid, qtypertray,
-                        locationid, locationname, polyhouseplantid, barcode, bedqrcode, deliverydate, remarks, status, created_by, created_at, updated_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Readytosale',?,NOW(),NOW())",
-                    [$order, $t['psono'], $projectid, $so['clientid'], (string) $t['productid'], (string) $t['productname'], (int) $t['tray_id'], (int) $t['qty'],
-                     $locid, (string) ($loc['location_name'] ?? ''), (string) $t['polyhouseplantid'], (string) $t['barcode'], $b,
-                     $so['delivery'], 'Received from grafting: ' . $ph['polyhousename'] . ' ' . $b . ' (receipt ' . $rid . ')', $user])->close();
-            }
+            // no ready-to-sale stock row yet: it is made when the tray reaches Readytosale on Grafted Tray Stages (graft_stage.php)
             $in = implode(',', array_fill(0, count($part), '?'));
             gf_exec($krf, "UPDATE krf_graft_poly_send_tray SET state = 'Received', receipt_id = ?, to_polyhouseid = ?, to_bed = ?, received_at = NOW() WHERE id IN ($in)",
                 array_merge([$rid, (int) $ph['polyhouseid'], $b], array_map('intval', array_column($part, 'st_id'))))->close();

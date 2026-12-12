@@ -194,7 +194,7 @@ if ($action == "GetActivePostDispatchDates") {
                 SUM(GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED))) AS total_sowing_plants_in_trays,
                 SUM(CASE 
                     WHEN LOWER(IFNULL(ppd.health_status, '')) IN ('healthy','unhealthy') 
-                         AND LOWER(IFNULL(ppd.status, '')) IN ('openstock', 'polyhouse', 'readytosale', 'hardening') 
+                         AND LOWER(IFNULL(ppd.status, '')) IN ('openstock', 'polyhouse', 'ready for grafting', 'readytosale', 'hardening') 
                     THEN GREATEST(0, CAST(IFNULL(ppd.qtypertray, 0) AS SIGNED) - CAST(IFNULL(ppd.failurecount, 0) AS SIGNED)) 
                     ELSE 0 
                 END) AS polyhouse_plant_qty,
@@ -230,7 +230,7 @@ if ($action == "GetActivePostDispatchDates") {
                     ELSE NULL 
                 END) AS empty_shifting_trays_count,
                 COUNT(CASE 
-                    WHEN LOWER(IFNULL(ppd.status, '')) IN ('openstock', 'polyhouse', 'readytosale', 'hardening') 
+                    WHEN LOWER(IFNULL(ppd.status, '')) IN ('openstock', 'polyhouse', 'ready for grafting', 'readytosale', 'hardening') 
                     THEN 1 
                     ELSE NULL 
                 END) AS remaining_trays_count,

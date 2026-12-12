@@ -77,7 +77,7 @@
     // Plants are typed, but must be full trays (user, 2026-12-03, same as the demand popup):
     // a multiple of plants per tray, or exactly all free plants of the bed (the last tray can be short).
     function isFull(b, q) { return !b.tray_size || q % b.tray_size === 0 || q === b.free; }
-    function traysOf(b, q) { return (!b.other && q === b.free) ? b.trays : Math.ceil(q / (b.tray_size || 1)); }
+    function traysOf(b, q) { return (!b.other && q === b.free) ? b.ready_trays : Math.ceil(q / (b.tray_size || 1)); }
     /** Largest full-tray qty not more than max (or all free when max is all free). */
     function fullFloor(b, max) { return max >= b.free ? b.free : (b.tray_size ? Math.floor(max / b.tray_size) * b.tray_size : max); }
 
@@ -86,7 +86,7 @@
         var v = $in.val(), q = +v || 0, html = '', ok = true;
         if (v === '' || q === 0) { $hint.html(''); $in.removeClass('is-bad'); return true; }
         if (q < 0 || Math.floor(q) !== q) { ok = false; html = '<span class="bad">Whole plants only.</span>'; }
-        else if (q > b.free) { ok = false; html = '<span class="bad">More than free (' + GF.n(b.free) + ').</span> '; }
+        else if (q > b.free) { ok = false; html = '<span class="bad">More than Ready for Grafting and free (' + GF.n(b.free) + ').' + (b.poly_trays ? ' Mark the other trays Ready for Grafting first.' : '') + '</span> '; }
         else if (!isFull(b, q)) { ok = false; html = '<span class="bad">Not full trays of ' + b.tray_size + '.</span> '; }
         if (ok) {
             var t = traysOf(b, q);
@@ -157,10 +157,14 @@
                 body.push('<tr class="al-ph"><td colspan="4"><i class="fa fa-home"></i> ' + GF.esc(b.polyhouse) + '</td></tr>');
                 lastPh = b.polyhouse;
             }
-            var freeTitle = 'Plants ' + GF.n(b.plants) + ' in ' + GF.n(b.trays) + ' trays of ' + b.tray_size + (b.other ? '; ' + GF.n(b.other) + ' given to other demands' : '');
+            var freeTitle = 'Plants ' + GF.n(b.plants) + ' in ' + GF.n(b.trays) + ' trays of ' + b.tray_size + ': Ready for Grafting ' + GF.n(b.ready_plants) + ' (' + GF.n(b.ready_trays) + ' trays), not ready ' +
+                GF.n(b.poly_plants) + ' (' + GF.n(b.poly_trays) + ' trays)' + (b.other ? '; ' + GF.n(b.other) + ' ready plants given to other demands' : '');
+            // sql 36: only Ready for Grafting plants can be allocated; trays not marked are shown in red
+            var notReady = b.poly_trays ? '<span class="al-notready"><i class="fa fa-exclamation-triangle"></i> ' + GF.n(b.poly_trays) + ' tray' + (b.poly_trays > 1 ? 's' : '') +
+                ' not Ready for Grafting. ' + (b.free > 0 ? 'Mark them to allocate them too.' : 'You cannot allocate. First make their status Ready for Grafting.') + '</span>' : '';
             body.push('<tr class="al-row" data-s="' + GF.esc([b.bed || 'No bed', b.polyhouse, b.location].join(' ').toLowerCase()) + '"><td class="al-bed">' + GF.esc(b.bed || 'No bed') + '</td>' +
                 '<td>' + GF.d(b.due_from).substr(0, 5) + (b.due_to !== b.due_from ? ' – ' + GF.d(b.due_to).substr(0, 5) : '') + '</td>' +
-                '<td class="num" title="' + GF.esc(freeTitle) + '"><b>' + GF.n(b.free) + '</b><div class="muted small">' + GF.n(b.other ? Math.floor(b.free / (b.tray_size || 1)) : b.trays) + ' trays of ' + b.tray_size + '</div></td>' +
+                '<td class="num" title="' + GF.esc(freeTitle) + '"><b>' + GF.n(b.free) + '</b><div class="muted small">' + GF.n(b.other ? Math.floor(b.free / (b.tray_size || 1)) : b.ready_trays) + ' ready trays of ' + b.tray_size + '</div>' + notReady + '</td>' +
                 '<td class="gf-alloc-cell"><div class="al-pick"><input type="checkbox" class="alPick" data-i="' + i + '" title="Tick: take from this bed what is still left of the demand"' +
                     (b.mine ? ' checked' : '') + (b.free <= 0 && !b.mine ? ' disabled' : '') + '>' +
                     '<input type="number" min="0" step="1" class="form-control form-control-sm num alQty" data-i="' + i + '" value="' + (b.mine || '') + '"' +
@@ -172,7 +176,7 @@
             (list.length ? '<div class="al-search"><i class="fa fa-search"></i><input type="search" class="form-control form-control-sm alSearch" data-side="' + side + '"' +
                 ' placeholder="Search ' + side.toLowerCase() + ' bed no., polyhouse or location"><span class="muted small alSearchN" data-side="' + side + '"></span></div>' : '') +
             '<div class="al-wrap" data-side="' + side + '">' +
-            '<table class="gf-mini al-table"><thead><tr><th>Bed</th><th>Due</th><th class="num">Free plants</th><th>Allocate plants</th></tr></thead>' +
+            '<table class="gf-mini al-table"><thead><tr><th>Bed</th><th>Due</th><th class="num" title="Plants Ready for Grafting and not given to other demands">Ready plants</th><th>Allocate plants</th></tr></thead>' +
             '<tbody>' + body.join('') + '</tbody><tfoot><tr><td colspan="3"><b>Total ' + side.toLowerCase() + '</b></td><td class="num"><b class="alTot" data-side="' + side + '">0</b> <span class="muted alTotT" data-side="' + side + '"></span></td></tr></tfoot></table></div></div>';
     }
     /** Totals per side against the demand; marks beds where too many plants are entered. */

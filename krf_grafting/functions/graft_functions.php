@@ -3,7 +3,7 @@
  * New Grafting module (krf_grafting/): shared helpers.
  *
  * Source of the plan: krf_polyhouse_plant_details
- *   - status = 'Polyhouse', tedit empty
+ *   - status 'Polyhouse' or 'Ready for Grafting' (sql 36), tedit empty; only Ready for Grafting plants can be allocated
  *   - dispatchdate_internal = the day the tray goes for grafting
  *   - roottype Root / Scion; trays that are already grafted (source_type 'Graft') are skipped
  *   - plants in a tray = qtypertray - failurecount
@@ -123,10 +123,10 @@ if (!function_exists('gf_json')) {
         return $st;
     }
 
-    /** SQL pieces shared by every tray query. Alias d = krf_polyhouse_plant_details. */
+    /** SQL pieces shared by every tray query (trays still in the polyhouse: Polyhouse or Ready for Grafting, sql 36). Alias d = krf_polyhouse_plant_details. */
     function gf_tray_where(): string
     {
-        return "d.status = 'Polyhouse'
+        return "d.status IN ('Polyhouse', 'Ready for Grafting')
             AND (d.tedit IS NULL OR d.tedit = '')
             AND d.roottype IN ('Root','Scion')
             AND COALESCE(d.source_type,'Seed') <> 'Graft'";
@@ -229,7 +229,8 @@ if (!function_exists('gf_json')) {
             $params = array_merge($params, $keyNos);
         }
         $due = gf_rows($krf, "SELECT d.stockorder_no, d.roottype, d.dispatchdate_internal dt,
-                   COUNT(*) trays, SUM($pl) plants, SUM(COALESCE(CAST(d.qtypertray AS SIGNED),0)) sown, SUM(COALESCE(d.failurecount,0)) failed
+                   COUNT(*) trays, SUM($pl) plants, SUM(COALESCE(CAST(d.qtypertray AS SIGNED),0)) sown, SUM(COALESCE(d.failurecount,0)) failed,
+                   SUM(d.status = 'Ready for Grafting') ready_trays, SUM(IF(d.status = 'Ready for Grafting', $pl, 0)) ready_plants
             FROM krf_polyhouse_plant_details d
             JOIN krf_production_stockorder s ON s.stockorder_no = d.stockorder_no
             " . gf_grafted_join() . "
@@ -248,8 +249,8 @@ if (!function_exists('gf_json')) {
             if (!isset($orders[$no])) {
                 $orders[$no] = [
                     'stockorder_no' => $no,
-                    'root' => ['trays' => 0, 'plants' => 0, 'sown' => 0, 'failed' => 0, 'dates' => []],
-                    'scion' => ['trays' => 0, 'plants' => 0, 'sown' => 0, 'failed' => 0, 'dates' => []],
+                    'root' => ['trays' => 0, 'plants' => 0, 'sown' => 0, 'failed' => 0, 'ready_trays' => 0, 'ready' => 0, 'dates' => []],
+                    'scion' => ['trays' => 0, 'plants' => 0, 'sown' => 0, 'failed' => 0, 'ready_trays' => 0, 'ready' => 0, 'dates' => []],
                     'first_date' => '',
                 ];
             }
@@ -258,6 +259,8 @@ if (!function_exists('gf_json')) {
             $o[$side]['plants'] += (int) $r['plants'];
             $o[$side]['sown'] += (int) $r['sown'];
             $o[$side]['failed'] += (int) $r['failed'];
+            $o[$side]['ready_trays'] += (int) $r['ready_trays'];   // marked Ready for Grafting (sql 36)
+            $o[$side]['ready'] += (int) $r['ready_plants'];
             $o[$side]['dates'][$r['dt']] = ($o[$side]['dates'][$r['dt']] ?? 0) + (int) $r['plants'];
             // grafting date = earliest date of the matched side (both: of either side)
             if (($key === '' || $r['roottype'] === $key) && ($o['first_date'] === '' || $r['dt'] < $o['first_date'])) {
@@ -401,9 +404,12 @@ if (!function_exists('gf_json')) {
     }
 
     /**
-     * Allocation screen: the order's Root / Scion trays still in the polyhouse, one row per
-     * polyhouse + bed + side + plants per tray. free = plants in the bed minus what OTHER demands
-     * have allocated from it; mine = what this demand has allocated now.
+     * Allocation screen: the order's Root / Scion trays still in the polyhouse (Polyhouse or Ready for Grafting), one row per
+     * polyhouse + bed + side + plants per tray. Only Ready for Grafting plants can be allocated (user, 2026-12-12, sql 36):
+     *   ready_* = trays / plants marked Ready for Grafting; poly_* = trays / plants not marked yet (still Polyhouse);
+     *   free = ready plants minus what OTHER demands have allocated from them; mine = what this demand has allocated now.
+     * Allocations saved before sql 36 (ready_only = 0) load Polyhouse trays first; only what Polyhouse trays cannot cover
+     * is taken off the ready plants.
      */
     function gf_alloc_beds(mysqli $krf, int $projectid, string $no, int $demandId): array
     {
@@ -412,7 +418,8 @@ if (!function_exists('gf_json')) {
         $rows = gf_rows($krf, "SELECT d.roottype, d.polyhouseid, COALESCE(pm.polyhousename, d.polyhouseid) polyhouse,
                    COALESCE(pm.locationid, '') locationid, COALESCE(d.bed_no, '') bed, CAST(d.qtypertray AS SIGNED) tray_size,
                    MIN(d.dispatchdate_internal) due_from, MAX(d.dispatchdate_internal) due_to,
-                   COUNT(*) trays, SUM($pl) plants
+                   COUNT(*) trays, SUM($pl) plants,
+                   SUM(d.status = 'Ready for Grafting') ready_trays, SUM(IF(d.status = 'Ready for Grafting', $pl, 0)) ready_plants
             FROM krf_polyhouse_plant_details d
             LEFT JOIN krf_polyhouse_master pm ON pm.polyhouseid = d.polyhouseid
             WHERE d.projectid = ? AND $tw AND d.stockorder_no = ?
@@ -420,20 +427,24 @@ if (!function_exists('gf_json')) {
             ORDER BY d.roottype, locationid, polyhouse, due_from, bed", [$projectid, $no]);
         $used = [];
         foreach (gf_rows($krf, "SELECT roottype, polyhouseid, bed_no, tray_size,
-                    SUM(IF(demand_id = ?, 0, alloc_qty)) other, SUM(IF(demand_id = ?, alloc_qty, 0)) mine
+                    SUM(IF(demand_id <> ? AND ready_only = 1, alloc_qty, 0)) other_ready, SUM(IF(demand_id <> ? AND ready_only = 0, alloc_qty, 0)) other_old,
+                    SUM(IF(demand_id = ?, alloc_qty, 0)) mine
                 FROM krf_graft_demand_allocation WHERE stockorder_no = ? AND status = 'Active' AND loaded_at IS NULL
-                GROUP BY roottype, polyhouseid, bed_no, tray_size", [$demandId, $demandId, $no]) as $u) {
+                GROUP BY roottype, polyhouseid, bed_no, tray_size", [$demandId, $demandId, $demandId, $no]) as $u) {
             $used[$u['roottype'] . '|' . $u['polyhouseid'] . '|' . $u['bed_no'] . '|' . (int) $u['tray_size']] = $u;
         }
         foreach ($rows as &$r) {
             $r['key'] = $r['roottype'] . '|' . $r['polyhouseid'] . '|' . $r['bed'] . '|' . (int) $r['tray_size'];
-            $u = $used[$r['key']] ?? ['other' => 0, 'mine' => 0];
-            $r['tray_size'] = (int) $r['tray_size'];
-            $r['plants'] = (int) $r['plants'];
-            $r['trays'] = (int) $r['trays'];
-            $r['other'] = (int) $u['other'];
+            $u = $used[$r['key']] ?? ['other_ready' => 0, 'other_old' => 0, 'mine' => 0];
+            foreach (['tray_size', 'plants', 'trays', 'ready_trays', 'ready_plants'] as $k) {
+                $r[$k] = (int) $r[$k];
+            }
+            $r['poly_trays'] = $r['trays'] - $r['ready_trays'];
+            $r['poly_plants'] = max(0, $r['plants'] - $r['ready_plants']);
+            $oldOnReady = max(0, (int) $u['other_old'] - $r['poly_plants']);   // old allocations Polyhouse trays cannot cover
+            $r['other'] = (int) $u['other_ready'] + $oldOnReady;
             $r['mine'] = (int) $u['mine'];
-            $r['free'] = max(0, $r['plants'] - $r['other']);
+            $r['free'] = max(0, $r['ready_plants'] - $r['other']);
         }
         unset($r);
         return $rows;
@@ -511,19 +522,21 @@ if (!function_exists('gf_json')) {
 
     /**
      * Loading: the trays to move for one allocation row (one bed of one demand).
-     * Trays of the order in that bed / side / tray size still in the polyhouse; the scanned tray
-     * first, then by due date. Count = allocated plants / plants per tray (full trays), or every
-     * tray of the bed when all its plants were allocated (the last tray can be short).
+     * Trays of the order in that bed / side / tray size: Ready for Grafting only for allocations saved after sql 36
+     * (ready_only = 1); older allocations take Polyhouse trays first, then Ready for Grafting ones. The scanned tray
+     * first, then by due date. Count = allocated plants / plants per tray (full trays), or every tray when all were allocated.
      */
     function gf_load_trays(mysqli $krf, array $al, int $firstId = 0, bool $lock = false): array
     {
-        $tw = gf_tray_where();
         $pl = gf_plants_sql();
+        $readyOnly = (int) ($al['ready_only'] ?? 0) === 1;
         $trays = gf_rows($krf, "SELECT d.polyhouseplantid, d.barcode, d.status, d.lotno, d.dispatchdate_internal, $pl plants
             FROM krf_polyhouse_plant_details d
-            WHERE d.projectid = ? AND $tw AND d.stockorder_no = ? AND d.roottype = ? AND d.polyhouseid = ?
+            WHERE d.projectid = ? AND " . ($readyOnly ? "d.status = 'Ready for Grafting'" : "d.status IN ('Polyhouse', 'Ready for Grafting')") . "
+              AND (d.tedit IS NULL OR d.tedit = '') AND d.roottype IN ('Root','Scion') AND COALESCE(d.source_type,'Seed') <> 'Graft'
+              AND d.stockorder_no = ? AND d.roottype = ? AND d.polyhouseid = ?
               AND COALESCE(d.bed_no, '') = ? AND CAST(d.qtypertray AS SIGNED) = ?
-            ORDER BY (d.polyhouseplantid = ?) DESC, d.dispatchdate_internal, d.polyhouseplantid" . ($lock ? ' FOR UPDATE' : ''),
+            ORDER BY (d.polyhouseplantid = ?) DESC" . ($readyOnly ? '' : ", (d.status = 'Polyhouse') DESC") . ", d.dispatchdate_internal, d.polyhouseplantid" . ($lock ? ' FOR UPDATE' : ''),
             [$al['projectid'], $al['stockorder_no'], $al['roottype'], $al['polyhouseid'], $al['bed_no'], $al['tray_size'], $firstId]);
         $size = (int) $al['tray_size'];
         $qty = (int) $al['alloc_qty'];
@@ -587,8 +600,8 @@ if (!function_exists('gf_json')) {
     {
         $r = gf_rows($krf, "SELECT barcode FROM krf_polyhouse_plant_details
             WHERE projectid = ? AND stockorder_no = ? AND roottype = ? AND polyhouseid = ? AND COALESCE(bed_no, '') = ?
-              AND CAST(qtypertray AS SIGNED) = ? AND status = 'Polyhouse' AND (tedit IS NULL OR tedit = '') AND barcode <> ''
-            ORDER BY polyhouseplantid LIMIT 1", [$projectid, $order, $side, $polyhouseId, $bed, $size]);
+              AND CAST(qtypertray AS SIGNED) = ? AND status IN ('Ready for Grafting', 'Polyhouse') AND (tedit IS NULL OR tedit = '') AND barcode <> ''
+            ORDER BY (status = 'Ready for Grafting') DESC, polyhouseplantid LIMIT 1", [$projectid, $order, $side, $polyhouseId, $bed, $size]);
         return $r ? (string) $r[0]['barcode'] : '';
     }
 
@@ -620,7 +633,7 @@ if (!function_exists('gf_json')) {
         // seed name (root / scion variety) comes from the sowing row: sowingplant_details.seedid -> seed_master
         $rows = gf_rows($krf, "SELECT d.dispatchdate_internal dt, d.roottype, d.qtypertray,
                    COALESCE(MAX(sm.SeedName), '') seed_name, COALESCE(MAX(sm.BrandName), '') seed_brand,
-                   COUNT(*) trays, SUM($pl) plants
+                   COUNT(*) trays, SUM($pl) plants, SUM(d.status = 'Ready for Grafting') ready_trays, SUM(IF(d.status = 'Ready for Grafting', $pl, 0)) ready_plants
             FROM krf_polyhouse_plant_details d
             LEFT JOIN krf_polyhouse_sowingplant_details sw ON sw.sowingplantid = d.sowingplantid
             LEFT JOIN seed_master sm ON sm.SeedID = sw.seedid

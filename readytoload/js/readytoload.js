@@ -1859,6 +1859,7 @@
       const wasAlreadyVerified = matchedBed.is_verified;
       matchedBed.is_verified = true;
       matchedBed.verified_barcode = trayData.barcode;
+      matchedBed.inactive_scan = trayData.inactive_scan || null;
       if (trayData.is_swapped) {
         matchedBed.actual_bed_name = trayData.bed_no;
         matchedBed.actual_stockorder_no = trayData.stockorder_no;
@@ -1941,6 +1942,10 @@
               <span class="badge" style="background:#dcfce7; color:#15803d; border:1px solid #86efac; font-size:11px; padding:4px 8px; font-weight:700;">
                 <i class="fa fa-check-circle mr-1"></i> Verified ${b.verified_barcode ? `<small class="font-monospace">(${esc(b.verified_barcode)})</small>` : ''}
               </span>
+              ${b.inactive_scan ? `
+                <div class="mt-1"><span class="badge" title="${esc(b.inactive_scan.message || '')}" style="background:#fffbeb; color:#b45309; border:1px solid #fcd34d; font-size:10px; padding:3px 6px; font-weight:600; white-space:normal;">
+                  <i class="fa fa-exclamation-triangle mr-1"></i> Via inactive tray <span class="font-monospace">${esc(b.inactive_scan.scanned_barcode)}</span> (${esc(b.inactive_scan.scanned_status)})
+                </span></div>` : ''}
             ` : `
               <span class="badge" style="background:#fffbeb; color:#b45309; border:1px solid #fcd34d; font-size:11px; padding:4px 8px; font-weight:600;">
                 <i class="fa fa-hourglass-start mr-1 text-warning"></i> 1 Tray Scan Required
@@ -2038,6 +2043,24 @@
 
     // Mark matching bed as verified
     checkAndVerifyBedForTray(trayData);
+
+    // Inactive tray scanned (Move for Opensale, Hardening, ...): the bed was verified with an active tray of that bed.
+    // Not an error: a yellow note that closes by itself, so scanning goes on.
+    if (trayData.inactive_scan && trayData.inactive_scan.message) {
+      if (typeof playWarningTone === 'function') playWarningTone();
+      Swal.fire({
+        toast: true,
+        position: 'top',
+        icon: 'warning',
+        title: 'Inactive tray scanned',
+        html: `<div style="font-size:0.82rem; text-align:left;">${esc(trayData.inactive_scan.message)}</div>`,
+        showConfirmButton: false,
+        showCloseButton: true,
+        timer: 9000,
+        timerProgressBar: true,
+        background: '#fffbeb'
+      });
+    }
 
     let addedCount = 0;
     traysToAdd.forEach(t => {

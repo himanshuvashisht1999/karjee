@@ -2446,6 +2446,8 @@ if ($action === 'scan_tray') {
     $existingPso = !empty($found['dispd_agst_psono']) ? trim($found['dispd_agst_psono']) : trim($found['psono'] ?? '');
     $existingClientId = !empty($found['dispd_agst_clientid']) ? trim($found['dispd_agst_clientid']) : '';
 
+    // The tray as scanned (kept for the note when an inactive tray is swapped for an active tray of its bed)
+    $scanOrig = ['barcode' => $found['barcode'] ?? $cleanBarcode, 'status' => $foundStatus, 'polyhouseplantid' => (int)($found['polyhouseplantid'] ?? 0)];
     $isDispatched = in_array($foundStatusLower, ['final dispatch', 'internal dispatch', 'dispatched', 'fulldispatch', 'full dispatch']);
     $isDeadStatus = in_array($foundStatusLower, ['tray dead', 'removed', 'empty after shifting', 'tray free after shifting', 'empty after grafting', 'remove after over age']);
 
@@ -2492,6 +2494,72 @@ if ($action === 'scan_tray') {
                 'message'     => "No active plants available in polyhouse bed! Tray '{$cleanBarcode}' was previously dispatched to {$clientName}{$orderTxt} and bed has 0 available plants."
             ]);
         }
+    }
+
+    // Any other inactive status (Move for Opensale, Hardening, Clip Stick Removal, Healing, Move for Grafting, ...) (user, 2026-12-12):
+    // the scan only says "this bed is checked". The tray itself is not loaded; an active (Polyhouse / Ready to Sale) tray of the
+    // same batch in the bed the tray belongs to is used instead, and the whole allocated bed is loaded from active trays as usual.
+    // A tray moved to an open-sale rack belongs to the bed it came from (krf_opensale_stocks.from_polyhouseid / from_bed_no).
+    if (!in_array($foundStatusLower, ['readytosale', 'ready to sale', 'ready to sell', 'polyhouse', 'loaded', 'readytodispatch', 'ready to dispatch'])) {
+        $homePoly = (int)($found['polyhouseid'] ?? 0);
+        $homeBed  = trim((string)($found['bed_no'] ?? ''));
+        $homeStk  = trim((string)($found['stockorder_no'] ?: ($found['dispd_agst_stockorderno'] ?? '')));
+        if ($scanOrig['polyhouseplantid'] > 0) {
+            $qOs = $krfconn->query("SELECT from_polyhouseid, from_bed_no FROM krf_opensale_stocks
+                WHERE polyhouseplantid = {$scanOrig['polyhouseplantid']} AND barcode = '{$escBc}' AND IFNULL(from_bed_no, '') <> '' ORDER BY id DESC LIMIT 1");
+            if ($qOs && $os = $qOs->fetch_assoc()) {
+                if ($foundStatusLower === 'move for opensale' || strcasecmp($homeBed, 'OPEN RACK') === 0 || $homeBed === '') {
+                    $homePoly = (int)$os['from_polyhouseid'];
+                    $homeBed  = trim($os['from_bed_no']);
+                }
+            }
+        }
+        $stkTry = array_values(array_unique(array_filter(array_merge([$homeStk], array_map('trim', explode(',', $targetStockorder))))));
+        $swapRow = null;
+        foreach ($stkTry as $stk) {
+            if ($homeBed === '') break;
+            $eStk = mysqli_real_escape_string($krfconn, $stk);
+            $eBed = mysqli_real_escape_string($krfconn, $homeBed);
+            $qSw = $krfconn->query("SELECT * FROM krf_polyhouse_plant_details
+                WHERE (stockorder_no = '{$eStk}' OR dispd_agst_stockorderno = '{$eStk}')
+                  AND (bed_no = '{$eBed}' OR REPLACE(LOWER(bed_no), ' ', '') = REPLACE(LOWER('{$eBed}'), ' ', ''))
+                  " . ($homePoly > 0 ? "AND polyhouseid = '{$homePoly}'" : "") . "
+                  AND LOWER(TRIM(status)) IN ('readytosale', 'ready to sale', 'ready to sell', 'polyhouse')
+                  AND (tedit IS NULL OR tedit = '')
+                ORDER BY CASE WHEN LOWER(TRIM(status)) IN ('readytosale', 'ready to sale') THEN 1 ELSE 2 END, polyhouseplantid
+                LIMIT 1");
+            if ($qSw && $qSw->num_rows > 0) { $swapRow = $qSw->fetch_assoc(); break; }
+        }
+        if (!$swapRow) {
+            $phTxt = $homePoly > 0 ? (getPolyhouseNameMap($krfconn)[$homePoly] ?? ('PH ' . $homePoly)) : '';
+            outJson([
+                'status'      => 'error',
+                'error_type'  => 'tray_inactive',
+                'barcode'     => $cleanBarcode,
+                'message'     => "Tray '{$cleanBarcode}' is '{$foundStatus}', and its bed" . ($homeBed !== '' ? " ({$phTxt} {$homeBed}, batch {$homeStk})" : '')
+                    . " has no active (Polyhouse / Ready to Sale) tray left to load. Please scan a tray of another allocated bed."
+            ]);
+        }
+        $found = $swapRow;
+        $found['scanned_code'] = $cleanBarcode;
+        $foundStatus = trim($found['status'] ?? '');
+        $foundStatusLower = strtolower($foundStatus);
+        $existingPso = !empty($found['dispd_agst_psono']) ? trim($found['dispd_agst_psono']) : trim($found['psono'] ?? '');
+        $existingClientId = !empty($found['dispd_agst_clientid']) ? trim($found['dispd_agst_clientid']) : '';
+    }
+
+    // Note for the screen when the scanned tray was inactive and an active tray of its bed is used instead
+    $inactiveScan = null;
+    if (strcasecmp((string)($found['barcode'] ?? ''), (string)$scanOrig['barcode']) !== 0) {
+        $inactiveScan = [
+            'scanned_barcode' => $scanOrig['barcode'],
+            'scanned_status'  => $scanOrig['status'] !== '' ? $scanOrig['status'] : 'no status',
+            'active_barcode'  => (string)($found['barcode'] ?? ''),
+            'bed_no'          => (string)($found['bed_no'] ?? ''),
+            'polyhousename'   => getPolyhouseNameMap($krfconn)[(int)($found['polyhouseid'] ?? 0)] ?? ('PH ' . (int)($found['polyhouseid'] ?? 0)),
+        ];
+        $inactiveScan['message'] = "Tray {$inactiveScan['scanned_barcode']} is '{$inactiveScan['scanned_status']}'. Bed {$inactiveScan['polyhousename']} / {$inactiveScan['bed_no']}"
+            . " is verified using active tray {$inactiveScan['active_barcode']}. Please check tray {$inactiveScan['scanned_barcode']}.";
     }
 
     $isDeadOrRemoved = in_array($foundStatusLower, ['tray dead', 'removed', 'empty after shifting', 'tray free after shifting', 'empty after grafting', 'remove after over age'])
@@ -3257,6 +3325,22 @@ if ($action === 'scan_tray') {
 
     $response['data']['autoloaded_trays'] = $autoloadedTrays;
     $response['data']['autoloaded_count'] = count($autoloadedTrays);
+
+    // Inactive tray scanned: tell the screen, and note it once on that tray for the office (the tray itself is not loaded)
+    $response['data']['inactive_scan'] = $inactiveScan;
+    if ($inactiveScan) {
+        $response['warning'] = $inactiveScan['message'];
+        if ($scanOrig['polyhouseplantid'] > 0 && !empty($targetPsono)) {
+            $tag  = "Loading scan for {$targetPsono}";
+            $note = "[{$tag} | by {$loginname} on " . date('d-M-Y h:i A') . " | status '{$inactiveScan['scanned_status']}': not loaded, bed "
+                . "{$inactiveScan['polyhousename']} / {$inactiveScan['bed_no']} verified with active tray {$inactiveScan['active_barcode']}]";
+            $eNote = mysqli_real_escape_string($krfconn, $note);
+            $eTag  = mysqli_real_escape_string($krfconn, $tag);
+            $krfconn->query("UPDATE krf_polyhouse_plant_details
+                SET movementremark = IF(movementremark IS NULL OR movementremark = '', '{$eNote}', CONCAT(movementremark, '\\n', '{$eNote}'))
+                WHERE polyhouseplantid = {$scanOrig['polyhouseplantid']} AND barcode = '{$escBc}' AND IFNULL(movementremark, '') NOT LIKE '%{$eTag}%'");
+        }
+    }
 
     outJson($response);
 }

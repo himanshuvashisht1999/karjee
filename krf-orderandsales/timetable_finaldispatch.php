@@ -3947,7 +3947,10 @@ $(document).ready(function() {
                     if (effectiveStatus === 'dispatched') {
                         return (r.dispatch_status_code === 'dispatched' || (isPhysDispatched && !isPartialPending));
                     }
-                    if (isPhysDispatched && !isPartialPending && r.dispatch_status_code === 'dispatched') {
+                    // A dispatched row (also the dispatched part of a partly dispatched order) belongs only to Final Dispatched,
+                    // the same rule as the top cards. Its balance is a separate row (is_partial_pending) in Pending Allocation.
+                    // (allocated_qty is 0 on such a row, and "0 || allocate_ordqty" used to put it in Allocated too.)
+                    if (isPhysDispatched && !isPartialPending) {
                         return false;
                     }
 

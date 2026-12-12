@@ -182,36 +182,52 @@
         }).fail(function (m) { $('#adLoc').html(opt('', 'Error')); $('#adMsg').text(m); });
     }
 
+    // Order of choice (user, 2026-12-12): Location → Product → Variety → Polyhouse, then the beds of that polyhouse.
+    function locPhs() {
+        var loc = $('#adLoc').val(), ids = {};
+        stock.polyhouses.forEach(function (p) { if (p.locationid === loc && loc !== '') { ids[p.id] = true; } });
+        return ids;
+    }
+    // Add up items by a key (only polyhouses of the chosen location, plus an optional filter)
+    function sumBy(key, name, keep) {
+        var phs = locPhs(), map = {}, order = [];
+        stock.items.forEach(function (x) {
+            if (!phs[x.polyhouseid] || (keep && !keep(x))) { return; }
+            var k = x[key];
+            if (!map[k]) { map[k] = { id: k, name: x[name], plants: 0, free: 0 }; order.push(k); }
+            map[k].plants += x.plants; map[k].free += x.free;
+        });
+        return order.map(function (k) { return map[k]; });
+    }
+    function fill($sel, first, list, on) {
+        $sel.html(opt('', first) + list.map(function (x) { return opt(x.id, x.name + ' (' + freeTxt(x) + ')'); }).join('')).prop('disabled', !on);
+        if (list.length === 1) { $sel.val(list[0].id); }
+    }
+
     function pickLoc() {
         var loc = $('#adLoc').val();
         if (loc) { localStorage.setItem('osdLoc', loc); }
-        var list = stock.polyhouses.filter(function (p) { return p.locationid === loc; });
-        $('#adPh').html(opt('', 'Select polyhouse') + list.map(function (p) { return opt(p.id, p.name + ' (' + freeTxt(p) + ')'); }).join('')).prop('disabled', !loc);
-        if (list.length === 1) { $('#adPh').val(list[0].id); }
-        pickPh();
-    }
-
-    function pickPh() {
-        var ph = +$('#adPh').val() || 0, crops = {}, order = [];
-        stock.items.forEach(function (x) {
-            if (x.polyhouseid !== ph) { return; }
-            if (!crops[x.crop_id]) { crops[x.crop_id] = { id: x.crop_id, name: x.crop_name, plants: 0, free: 0 }; order.push(x.crop_id); }
-            crops[x.crop_id].plants += x.plants; crops[x.crop_id].free += x.free;
-        });
-        $('#adCrop').html(opt('', 'Select product') + order.map(function (id) { return opt(id, crops[id].name + ' (' + freeTxt(crops[id]) + ')'); }).join('')).prop('disabled', !ph);
-        if (order.length === 1) { $('#adCrop').val(order[0]); }
+        fill($('#adCrop'), 'Select product', loc ? sumBy('crop_id', 'crop_name') : [], !!loc);
         pickCrop();
     }
 
     function pickCrop() {
-        var ph = +$('#adPh').val() || 0, crop = $('#adCrop').val();
-        var list = stock.items.filter(function (x) { return x.polyhouseid === ph && x.crop_id === crop && crop !== ''; });
-        $('#adProd').html(opt('', 'Select variety') + list.map(function (x) { return opt(x.productid, x.product_name + ' (' + freeTxt(x) + ')'); }).join('')).prop('disabled', !list.length);
-        if (list.length === 1) { $('#adProd').val(list[0].productid); }
+        var crop = $('#adCrop').val();
+        var list = crop ? sumBy('productid', 'product_name', function (x) { return x.crop_id === crop; }) : [];
+        fill($('#adProd'), 'Select variety', list, list.length);
         pickProd();
     }
 
     function pickProd() {
+        var prod = $('#adProd').val(), names = {};
+        stock.polyhouses.forEach(function (p) { names[p.id] = p.name; });
+        var list = prod ? sumBy('polyhouseid', 'polyhouseid', function (x) { return x.productid === prod; }) : [];
+        list.forEach(function (x) { x.name = names[x.id] || ('PH ' + x.id); });
+        fill($('#adPh'), 'Select polyhouse', list, list.length);
+        pickPh();
+    }
+
+    function pickPh() {
         var ph = +$('#adPh').val() || 0, prod = $('#adProd').val();
         beds = [];
         veh.key = '';
@@ -288,7 +304,7 @@
         $('#adTotT').text(trays ? '(' + GF.n(trays) + ' trays from ' + n + ' bed' + (n > 1 ? 's' : '') + ')' : '');
         var err = '';
         if (!stock) { err = 'Loading…'; }
-        else if (!$('#adProd').val()) { err = 'Select the location, polyhouse, product and variety.'; }
+        else if (!$('#adPh').val() || !$('#adProd').val()) { err = 'Select the location, product, variety and polyhouse.'; }
         else if (bad.length) { err = bad.join('\n'); }
         else if (!tot) { err = 'Enter the plants to take from at least one bed.'; }
         else if (!$('#adCentre').val()) { err = 'Select the open sale centre.'; }

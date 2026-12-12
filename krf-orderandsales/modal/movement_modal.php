@@ -1792,6 +1792,218 @@ if ($action === 'move_trays') {
 }
 
 // -------------------------------------------------------------
+// ACTION 2.5: CHANGE ONE TRAY'S STATUS (correct a wrong scan) (user, 2026-12-12)
+// Scan one tray barcode; if it is not loaded / dispatched, staff can set any status from the list below.
+// Only that one tray changes. The change is written in the tray's movementremark, so it shows in Recent Movements.
+// The Ready to Sale stock row follows the new status; a tray that was moved to an open-sale rack goes back to its bed.
+// Not here (they need more than a status): Removed / Remove After Over Age (reduce the order qty, supervisor),
+// Move for Opensale (needs the open sale location) and Bed / Polyhouse Shifting (need the new bed): use the normal movement.
+// -------------------------------------------------------------
+function tcsTargets() {
+    // status => [growth_stage, workingstatus] (null = leave as it is)
+    return [
+        'Polyhouse'            => ['Polyhouse', 'Polyhouse'],
+        'Readytosale'          => ['ReadyToSale', 'Polyhouse'],
+        'Ready for Grafting'   => [null, null],
+        'Move for Grafting'    => ['Move for Grafting', 'Move for Grafting'],
+        'Healing'              => ['Healing', 'Healing'],
+        'Hardening'            => ['Hardening', 'Hardening'],
+        'Clip Stick Removal'   => ['Clip Stick Removal', 'Clip Stick Removal'],
+        'Tray Dead'            => ['Tray Dead', 'Tray Dead'],
+        'Empty After Shifting' => ['Empty After Shifting', 'Empty After Shifting'],
+        'Empty After Grafting' => ['Empty After Grafting', 'Empty After Grafting'],
+    ];
+}
+
+/** The tray by its own barcode (+ why it cannot be changed, its open-sale row and the orders it is allocated to). */
+function tcsTray($krfconn, $projectid, $barcode, $forUpdate = false) {
+    $stmt = $krfconn->prepare("SELECT * FROM krf_polyhouse_plant_details
+        WHERE barcode = ? AND (projectid = ? OR projectid = 17) AND (tedit IS NULL OR tedit = '')
+        ORDER BY polyhouseplantid DESC LIMIT 1" . ($forUpdate ? " FOR UPDATE" : ""));
+    $stmt->bind_param('si', $barcode, $projectid);
+    $stmt->execute();
+    $t = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!$t) return null;
+
+    $st = trim((string)$t['status']);
+    $blocked = '';
+    if (in_array($st, ['Loading', 'Loaded', 'ReadyToDispatch', 'Final Dispatch', 'Internal Dispatch', 'Allocated', 'ReadyToAllocated'])) {
+        $blocked = "This tray is '{$st}'" . (!empty($t['dispd_agst_psono']) ? " for order {$t['dispd_agst_psono']}" : '') . ". A loaded or dispatched tray cannot be changed here.";
+    } elseif (in_array($st, ['Removed', 'Remove After Over Age'])) {
+        $blocked = "This tray is '{$st}' (the order quantity was reduced). Only a supervisor can bring it back.";
+    }
+
+    // open-sale row (tray moved to an open-sale rack)
+    $os = null;
+    $id = (int)$t['polyhouseplantid'];
+    $q = $krfconn->query("SELECT * FROM krf_opensale_stocks WHERE polyhouseplantid = {$id} AND barcode = '" . $krfconn->real_escape_string($barcode) . "' ORDER BY id DESC LIMIT 1");
+    if ($q && $r = $q->fetch_assoc()) {
+        $os = $r;
+        if (!$blocked && strcasecmp((string)$r['status'], 'Sold') === 0 && in_array($st, ['Move for Opensale', 'OpenSale', 'OpenStock'])) {
+            $blocked = "This tray is already sold at the open sale centre. It cannot be changed here.";
+        }
+    }
+
+    // orders whose saved bed allocation includes this polyhouse + bed + batch (not loaded yet): warn only
+    $orders = [];
+    $stk = trim((string)$t['stockorder_no']);
+    if ($stk !== '') {
+        $eStk = $krfconn->real_escape_string($stk);
+        $q = $krfconn->query("SELECT psono, allocatedbed FROM krf_readystock_allocation
+            WHERE (tedit IS NULL OR tedit = '') AND status IN ('allocated', 'readytoload')
+              AND (allocate_stockorder_no = '{$eStk}' OR (IFNULL(allocate_stockorder_no, '') = '' AND stockorder_no = '{$eStk}'))");
+        while ($q && $r = $q->fetch_assoc()) {
+            foreach ((json_decode((string)$r['allocatedbed'], true) ?: []) as $b) {
+                $bed = trim((string)($b['bed_name'] ?? ($b['bed_no'] ?? '')));
+                if ((int)($b['polyhouse_id'] ?? 0) === (int)$t['polyhouseid'] && strcasecmp($bed, trim((string)$t['bed_no'])) === 0) {
+                    $orders[$r['psono']] = true;
+                }
+            }
+        }
+    }
+    return ['tray' => $t, 'blocked' => $blocked, 'os' => $os, 'orders' => array_keys($orders)];
+}
+
+if ($action === 'tray_status_info') {
+    $barcode = trim($_REQUEST['barcode'] ?? '');
+    if ($barcode === '') outJson(['status' => 'error', 'message' => 'Scan the tray barcode first.']);
+    $info = tcsTray($krfconn, $projectid, $barcode);
+    if (!$info) outJson(['status' => 'error', 'message' => "'{$barcode}' is not a tray barcode. Scan the barcode on the tray itself (not the order or bed QR)."]);
+    $t = $info['tray'];
+    $phName = getPolyhousesList($krfconn, $projectid);
+    $phMap = [];
+    foreach ($phName as $p) { $phMap[(string)($p['polyhouseid'] ?? $p['id'] ?? '')] = $p['polyhousename'] ?? ($p['name'] ?? ''); }
+    $back = null;
+    if ($info['os'] && strcasecmp((string)$info['os']['status'], 'OpenSale') === 0 && strcasecmp(trim((string)$t['bed_no']), 'OPEN RACK') === 0) {
+        $back = trim(($phMap[(string)$info['os']['from_polyhouseid']] ?? ($info['os']['from_polyhousename'] ?: 'PH ' . $info['os']['from_polyhouseid'])) . ' / ' . $info['os']['from_bed_no']);
+    }
+    outJson(['status' => 'success', 'data' => [
+        'barcode'        => $t['barcode'],
+        'status'         => $t['status'],
+        'productname'    => $t['productname'],
+        'stockorder_no'  => $t['stockorder_no'],
+        'polyhousename'  => $phMap[(string)$t['polyhouseid']] ?? ('PH ' . $t['polyhouseid']),
+        'bed_no'         => $t['bed_no'],
+        'plants'         => calculateActualPlantInTray($t),
+        'blocked'        => $info['blocked'],
+        'orders'         => $info['orders'],
+        'back_to_bed'    => $back,
+        'targets'        => array_values(array_filter(array_keys(tcsTargets()), function ($s) use ($t) { return strcasecmp($s, (string)$t['status']) !== 0; })),
+    ]]);
+}
+
+if ($action === 'change_tray_status') {
+    $barcode = trim($_POST['barcode'] ?? '');
+    $to      = trim($_POST['to_status'] ?? '');
+    $from    = trim($_POST['from_status'] ?? '');
+    $reason  = trim($_POST['reason'] ?? '');
+    $targets = tcsTargets();
+    if ($barcode === '') outJson(['status' => 'error', 'message' => 'Scan the tray barcode first.']);
+    if (!isset($targets[$to])) outJson(['status' => 'error', 'message' => 'Please select the new status.']);
+    if (mb_strlen($reason) < 3) outJson(['status' => 'error', 'message' => 'Please write the reason (for example: scanned by mistake).']);
+
+    $krfconn->begin_transaction();
+    try {
+        $info = tcsTray($krfconn, $projectid, $barcode, true);
+        if (!$info) throw new Exception("'{$barcode}' is not a tray barcode.");
+        $t = $info['tray'];
+        $id = (int)$t['polyhouseplantid'];
+        $old = trim((string)$t['status']);
+        if ($info['blocked'] !== '') throw new Exception($info['blocked']);
+        if ($from !== '' && strcasecmp($from, $old) !== 0) throw new Exception("The tray's status changed to '{$old}' meanwhile. Scan it again.");
+        if (strcasecmp($old, $to) === 0) throw new Exception("The tray is already '{$to}'.");
+
+        [$growth, $working] = $targets[$to];
+        $user = (string)$loginname;
+        $note = "[Status changed from '{$old}' to '{$to}' | 1 tray ({$t['barcode']}) by {$user} on " . date('d-M-Y h:i A') . " | Reason: {$reason}";
+
+        // a tray on an open-sale rack goes back to the bed it came from
+        $set = "status = ?, move_at = CURDATE(), updated_at = NOW(), updated_by = ?";
+        $par = [$to, $user];
+        if ($growth !== null)  { $set .= ", growth_stage = ?";  $par[] = $growth; }
+        if ($working !== null) { $set .= ", workingstatus = ?"; $par[] = $working; }
+        $os = $info['os'];
+        $osOpen = $os && strcasecmp((string)$os['status'], 'OpenSale') === 0;
+        if ($osOpen && strcasecmp(trim((string)$t['bed_no']), 'OPEN RACK') === 0 && trim((string)$os['from_bed_no']) !== '') {
+            $set .= ", polyhouseid = ?, locationid = ?, bed_no = ?, bedrackname = ?, movetolocation = NULL";
+            array_push($par, (string)$os['from_polyhouseid'], (string)($os['from_locationid'] ?: $t['locationid']), $os['from_bed_no'], $os['from_bed_no']);
+            $phNm = '';
+            foreach (getPolyhousesList($krfconn, $projectid) as $p) { if ((string)$p['polyhouseid'] === (string)$os['from_polyhouseid']) $phNm = $p['polyhousename']; }
+            $note .= " | Back to bed " . trim(($phNm ?: ($os['from_polyhousename'] ?: 'PH ' . $os['from_polyhouseid'])) . ' / ' . $os['from_bed_no']);
+            $t['polyhouseid'] = $os['from_polyhouseid'];
+            $t['locationid'] = $os['from_locationid'] ?: $t['locationid'];
+            $t['bed_no'] = $os['from_bed_no'];
+        }
+        $note .= "]";
+        $set .= ", movementremark = IF(movementremark IS NULL OR movementremark = '', ?, CONCAT(movementremark, '\n', ?))";
+        array_push($par, $note, $note);
+        $par[] = $id;
+        $st = $krfconn->prepare("UPDATE krf_polyhouse_plant_details SET {$set} WHERE polyhouseplantid = ?");
+        $st->bind_param(str_repeat('s', count($par) - 1) . 'i', ...$par);
+        if (!$st->execute()) throw new Exception('Tray update failed: ' . $st->error);
+        $st->close();
+
+        // the open-sale row is closed (the tray is no longer on the rack)
+        if ($osOpen) {
+            $st = $krfconn->prepare("UPDATE krf_opensale_stocks SET status = 'Returned', updated_at = NOW(),
+                remarks = CONCAT(COALESCE(remarks, ''), IF(COALESCE(remarks, '') = '', '', ' | '), ?) WHERE id = ?");
+            $osId = (int)$os['id'];
+            $st->bind_param('si', $note, $osId);
+            $st->execute();
+            $st->close();
+        }
+
+        // Ready to Sale stock row follows the tray (latest row that is not loaded / dispatched)
+        $eBc = $krfconn->real_escape_string($t['barcode']);
+        $q = $krfconn->query("SELECT id FROM krf_readytosale_stocks WHERE polyhouseplantid = {$id} AND barcode = '{$eBc}'
+            AND status NOT IN ('Loaded', 'ReadyToDispatch', 'Dispatched', 'Final Dispatch', 'Internal Dispatch') ORDER BY id DESC LIMIT 1");
+        $rts = $q ? $q->fetch_assoc() : null;
+        $rtsStatus = ($to === 'Readytosale') ? 'ReadyToSale' : $to;
+        if ($rts) {
+            $st = $krfconn->prepare("UPDATE krf_readytosale_stocks SET status = ?, updated_at = NOW(),
+                remarks = CONCAT(COALESCE(remarks, ''), IF(COALESCE(remarks, '') = '', '', ' | '), ?) WHERE id = ?");
+            $rid = (int)$rts['id'];
+            $st->bind_param('ssi', $rtsStatus, $note, $rid);
+            $st->execute();
+            $st->close();
+        } elseif ($to === 'Readytosale') {
+            $locName = (string)$t['locationid'];
+            if (!empty($t['locationid']) && isset($hrmconn)) {
+                $ls = $hrmconn->prepare("SELECT locationname FROM hrm_AttendanceLocationMaster WHERE projectid = ? AND locationid = ? LIMIT 1");
+                if ($ls) {
+                    $pidStr = (string)$projectid;
+                    $ls->bind_param('ss', $pidStr, $t['locationid']);
+                    $ls->execute();
+                    $lr = $ls->get_result()->fetch_assoc();
+                    if ($lr && !empty($lr['locationname'])) $locName = $lr['locationname'];
+                    $ls->close();
+                }
+            }
+            $st = $krfconn->prepare("INSERT INTO krf_readytosale_stocks (stockorder_no, psono, projectid, productid, productname,
+                    trayid, qtypertray, locationid, locationname, polyhouseplantid, barcode, bedqrcode, deliverydate, remarks, status, created_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ReadyToSale', ?, NOW(), NOW())");
+            $pj = (int)($t['projectid'] ?: $projectid);
+            $tid = (int)($t['tray_id'] ?: 1);
+            $qpt = (int)($t['qtypertray'] ?: 126);
+            $pid = (string)$id;
+            $bq = (string)($t['bedqrcode'] ?: $t['bed_no']);
+            $dd = !empty($t['dispatchdate_internal']) ? $t['dispatchdate_internal'] : null;
+            $st->bind_param('ssississsssssss', $t['stockorder_no'], $t['psono'], $pj, $t['productid'], $t['productname'],
+                $tid, $qpt, $t['locationid'], $locName, $pid, $t['barcode'], $bq, $dd, $note, $user);
+            if (!$st->execute()) throw new Exception('Ready to Sale stock row failed: ' . $st->error);
+            $st->close();
+        }
+
+        $krfconn->commit();
+        outJson(['status' => 'success', 'message' => "Tray {$t['barcode']} changed from '{$old}' to '{$to}'.", 'note' => $note]);
+    } catch (Throwable $e) {
+        $krfconn->rollback();
+        outJson(['status' => 'error', 'message' => $e->getMessage()]);
+    }
+}
+
+// -------------------------------------------------------------
 // ACTION 3: GET RECENT MOVEMENTS LOG (DATE & ORDER NO GROUPED WITH FILTERS)
 // -------------------------------------------------------------
 if ($action === 'recent_movements') {

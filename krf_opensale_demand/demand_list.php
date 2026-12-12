@@ -90,16 +90,16 @@ include_once('functions/osd_functions.php');
                         <div class="bad small" id="adLocErr" style="display:none"></div>
                     </div>
                     <div class="gf-field">
-                        <label for="adPh">Polyhouse *</label>
-                        <select class="form-control" id="adPh" disabled></select>
-                    </div>
-                    <div class="gf-field">
                         <label for="adCrop">Product *</label>
                         <select class="form-control" id="adCrop" disabled></select>
                     </div>
                     <div class="gf-field os-wide">
                         <label for="adProd">Variety *</label>
                         <select class="form-control" id="adProd" disabled></select>
+                    </div>
+                    <div class="gf-field">
+                        <label for="adPh">Polyhouse *</label>
+                        <select class="form-control" id="adPh" disabled></select>
                     </div>
                     <div class="gf-field">
                         <label for="adCentre">Open sale centre *</label>

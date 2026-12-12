@@ -1207,6 +1207,9 @@ $loginroleid = isset($loginroleid) ? (int)$loginroleid : (int)($_SESSION['loginr
               <button type="button" class="btn btn-outline-danger" id="btnClearScan" style="min-height:52px; padding:0 1.25rem; font-weight:700; border-radius:10px; display:inline-flex; align-items:center; justify-content:center; gap:0.45rem; border:1.5px solid #ef4444; color:#ef4444; background:#ffffff;">
                 <i class="fa fa-redo"></i> Reset / Clear
               </button>
+              <button type="button" class="btn btn-outline-warning" id="btnChangeTrayStatus" onclick="openChangeTrayStatus()" title="Scanned a tray by mistake? Change this one tray to the right status" style="min-height:52px; padding:0 1rem; font-weight:700; border-radius:10px; display:inline-flex; align-items:center; justify-content:center; gap:0.45rem; border:1.5px solid #d97706; color:#b45309; background:#fffbeb;">
+                <i class="fa fa-exchange-alt"></i> Change Tray Status
+              </button>
             </div>
           </form>
           <small class="text-muted d-block" style="font-size: 0.78rem;">
@@ -2028,6 +2031,7 @@ $(function() {
     const origBtn = $btn.html();
     $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i>');
     $('#inputBarcodeQuery').val(cleanQuery);
+    window.lastScannedCode = cleanQuery; // the code as scanned (the box later shows the order no.)
 
     $.post('modal/movement_modal.php?action=scan_qr', { query: cleanQuery, raw_query: query }, function(res) {
       $btn.prop('disabled', false).html(origBtn);
@@ -3451,6 +3455,74 @@ $(function() {
     if (s == null) return '';
     return $('<div>').text(s).html();
   }
+
+  // Change one tray's status (scanned by mistake) (user, 2026-12-12): scan the tray barcode, pick the right status, give a reason.
+  // Only that tray changes; the change is written in its movement remark (shows in Recent Movements).
+  window.openChangeTrayStatus = function () {
+    const code = $.trim(window.lastScannedCode || $('#inputBarcodeQuery').val() || '');
+    if (!code) {
+      Swal.fire({ icon: 'info', title: 'Scan the tray first', text: 'Scan the barcode on the tray, then press Change Tray Status.' });
+      return;
+    }
+    Swal.fire({ title: 'Loading tray…', didOpen: () => Swal.showLoading(), allowOutsideClick: false });
+    $.post('modal/movement_modal.php?action=tray_status_info', { barcode: code }, function (res) {
+      if (res.status !== 'success') {
+        Swal.fire({ icon: 'error', title: 'Change Tray Status', text: res.message || 'Tray not found.' });
+        return;
+      }
+      const d = res.data;
+      const info = `
+        <div style="text-align:left; font-size:0.88rem; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px 12px; margin-bottom:10px;">
+          <div><b>Tray:</b> <span class="font-monospace">${esc(d.barcode)}</span> &nbsp; <b>Now:</b>
+            <span style="background:#fef3c7; color:#92400e; border:1px solid #fde68a; border-radius:6px; padding:1px 8px; font-weight:700;">${esc(d.status)}</span></div>
+          <div><b>Product:</b> ${esc(d.productname)} &nbsp; <b>Batch:</b> ${esc(d.stockorder_no)}</div>
+          <div><b>Polyhouse / Bed:</b> ${esc(d.polyhousename)} / ${esc(d.bed_no)} &nbsp; <b>Plants:</b> ${Number(d.plants || 0)}</div>
+        </div>`;
+      if (d.blocked) {
+        Swal.fire({ icon: 'warning', title: 'Cannot change this tray', html: info + `<div style="color:#b91c1c; font-weight:600;">${esc(d.blocked)}</div>` });
+        return;
+      }
+      const warn = (d.orders && d.orders.length)
+        ? `<div style="text-align:left; font-size:0.82rem; color:#92400e; background:#fffbeb; border:1px solid #fcd34d; border-radius:8px; padding:8px 10px; margin-bottom:8px;">
+             <i class="fa fa-exclamation-triangle"></i> This bed is allocated to order <b>${d.orders.map(esc).join(', ')}</b>. Changing the tray out of Polyhouse / Ready to Sale lowers that bed's stock for the order.</div>` : '';
+      const back = d.back_to_bed
+        ? `<div style="text-align:left; font-size:0.82rem; color:#1e40af; margin-bottom:8px;"><i class="fa fa-undo"></i> The tray is on the open sale rack; it goes back to <b>${esc(d.back_to_bed)}</b>.</div>` : '';
+      const opts = d.targets.map(s => `<option value="${esc(s)}">${esc(s === 'Readytosale' ? 'Ready to Sale' : s)}</option>`).join('');
+      Swal.fire({
+        title: 'Change Tray Status',
+        html: info + warn + back + `
+          <div style="text-align:left;">
+            <label style="font-weight:700; font-size:0.85rem;">New status *</label>
+            <select id="tcsTo" class="form-control mb-2"><option value="">Select status</option>${opts}</select>
+            <label style="font-weight:700; font-size:0.85rem;">Reason *</label>
+            <input id="tcsReason" class="form-control" maxlength="200" placeholder="e.g. scanned by mistake">
+            <small class="text-muted d-block mt-1">For Removed, Move for Opensale or Bed / Polyhouse Shifting use the normal movement below.</small>
+          </div>`,
+        showCancelButton: true,
+        confirmButtonText: '<i class="fa fa-save"></i> Change Status',
+        confirmButtonColor: '#d97706',
+        focusConfirm: false,
+        preConfirm: () => {
+          const to = $('#tcsTo').val(), reason = $.trim($('#tcsReason').val());
+          if (!to) { Swal.showValidationMessage('Select the new status.'); return false; }
+          if (reason.length < 3) { Swal.showValidationMessage('Write the reason.'); return false; }
+          return $.post('modal/movement_modal.php?action=change_tray_status',
+            { barcode: d.barcode, from_status: d.status, to_status: to, reason: reason }, null, 'json')
+            .then(r => {
+              if (r.status !== 'success') { Swal.showValidationMessage(r.message || 'Could not change the status.'); return false; }
+              return r;
+            }, () => { Swal.showValidationMessage('Network error. Please try again.'); return false; });
+        }
+      }).then(result => {
+        if (!result.isConfirmed || !result.value) return;
+        Swal.fire({ icon: 'success', title: 'Status changed', text: result.value.message, timer: 2500, showConfirmButton: false });
+        if (typeof loadRecentMovements === 'function') loadRecentMovements();
+        lookupQrCode(code); // refresh the bed details
+      });
+    }, 'json').fail(function () {
+      Swal.fire('Network Error', 'Unable to connect to server.', 'error');
+    });
+  };
 
   // Initial Load
   initFilterSelect2();

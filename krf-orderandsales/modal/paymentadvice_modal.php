@@ -674,7 +674,7 @@ if($action=="GetClientCreditNotes"){
 	// 3. Duplicate payment checks
 	// 3a. Check duplicate UTR number across database (if UTR provided)
 	if (!$isCreditNote && !empty($utrnumber)) {
-		$utrStmt = $krfconn->prepare("SELECT sno, invoiceno, advanceamount, utrnumber, clientname, paymentdate FROM advance_payment_transactions WHERE utrnumber = ? AND utrnumber != '' AND (tedit IS NULL OR tedit = '') LIMIT 1");
+		$utrStmt = $krfconn->prepare("SELECT sno, invoiceno, advanceamount, utrnumber, clientname, paymentdate FROM advance_payment_transactions WHERE utrnumber = ? AND utrnumber != '' AND (tedit IS NULL OR tedit = '') AND LOWER(COALESCE(verification, '')) != 'rejected' LIMIT 1");
 		if ($utrStmt) {
 			$utrStmt->bind_param("s", $utrnumber);
 			$utrStmt->execute();
@@ -1558,7 +1558,7 @@ if($action=="CheckUTRExist"){
     $sql = "SELECT t.*, i.product_name, i.quantity 
             FROM advance_payment_transactions t 
             LEFT JOIN krf_provisional_sales_order_items i ON t.invoiceno = i.psono
-            WHERE t.utrnumber = ? AND t.projectid = ? AND (t.tedit IS NULL OR t.tedit = '')
+            WHERE t.utrnumber = ? AND t.projectid = ? AND (t.tedit IS NULL OR t.tedit = '') AND LOWER(COALESCE(t.verification, '')) != 'rejected'
             LIMIT 1";
     
     $stmt = $krfconn->prepare($sql);

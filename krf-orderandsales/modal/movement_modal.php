@@ -451,7 +451,7 @@ if ($action === 'scan_qr') {
             } elseif ($stLower === 'openstock' || $stLower === 'open stock') {
                 $availOpenTrays += $tc;
                 $activeTrays += $tc;
-            } elseif ($stLower === 'polyhouse') {
+            } elseif ($stLower === 'polyhouse' || $stLower === 'ready for grafting') {
                 $polyhouseGrowthTrays += $tc;
                 $activeTrays += $tc;
             }
@@ -464,7 +464,7 @@ if ($action === 'scan_qr') {
 
     // If active trays exist in this bed/order, but the scanned tray row has a non-active / completed status,
     // load an active tray row so all product details, cavity, and status represent active plants
-    if ($activeTrays > 0 && !in_array(strtolower($currStatus), ['polyhouse', 'readytosale', 'openstock'])) {
+    if ($activeTrays > 0 && !in_array(strtolower($currStatus), ['polyhouse', 'ready for grafting', 'readytosale', 'openstock'])) {
         $actStmt = $krfconn->prepare("
             SELECT p.*,
                    COALESCE(NULLIF(TRIM(p.lotno),''), NULLIF(TRIM(p.sowinglotno_internal),''), NULLIF(TRIM(p.batchno),''), '') AS seed_lot_no,
@@ -475,7 +475,7 @@ if ($action === 'scan_qr') {
               AND p.bed_no = ?
               AND (p.stockorder_no = ? OR ? = '')
               AND (p.productid = ? OR ? = '')
-              AND (LOWER(p.status) IN ('readytosale', 'openstock', 'polyhouse') OR p.status = '' OR p.status IS NULL)
+              AND (LOWER(p.status) IN ('readytosale', 'openstock', 'polyhouse', 'ready for grafting') OR p.status = '' OR p.status IS NULL)
             ORDER BY (LOWER(p.status) IN ('readytosale', 'openstock')) DESC, p.polyhouseplantid DESC
             LIMIT 1
         ");
@@ -1212,7 +1212,7 @@ if ($action === 'move_trays') {
     if (!empty($selected_plant_ids)) {
         $idList = implode(',', array_map('intval', $selected_plant_ids));
         $statusClause = ($movement_reason === 'Bed Shifting' || $movement_reason === 'Polyhouse Shifting')
-            ? "AND p.status IN ('Polyhouse', 'Readytosale')"
+            ? "AND p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale')"
             : "AND p.status NOT IN ('Final Dispatch', 'Removed', 'Empty After Shifting')";
         $fetchSql = "SELECT p.polyhouseplantid, p.barcode, p.status, p.productname, p.qtypertray, p.bed_no, p.polyhouseid, p.stockorder_no, p.psono
                      FROM krf_polyhouse_plant_details p 
@@ -1230,7 +1230,7 @@ if ($action === 'move_trays') {
         $escapedCodes = array_map(function($c) use ($krfconn) { return "'" . $krfconn->real_escape_string($c) . "'"; }, $selected_barcodes);
         $codeList = implode(',', $escapedCodes);
         $statusClause = ($movement_reason === 'Bed Shifting' || $movement_reason === 'Polyhouse Shifting')
-            ? "AND p.status IN ('Polyhouse', 'Readytosale')"
+            ? "AND p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale')"
             : "AND p.status NOT IN ('Final Dispatch', 'Removed', 'Empty After Shifting')";
         $fetchSql = "SELECT p.polyhouseplantid, p.barcode, p.status, p.productname, p.qtypertray, p.bed_no, p.polyhouseid, p.stockorder_no, p.psono
                      FROM krf_polyhouse_plant_details p 
@@ -1251,7 +1251,7 @@ if ($action === 'move_trays') {
         } elseif (!empty($target_status) && in_array($target_status, ['Readytosale', 'OpenStock', 'Polyhouse'])) {
             $statusFilter = "p.status = '{$target_status}'";
         } elseif ($movement_reason === 'Bed Shifting' || $movement_reason === 'Polyhouse Shifting') {
-            $statusFilter = "p.status IN ('Polyhouse', 'Readytosale', 'OpenStock')";
+            $statusFilter = "p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'OpenStock')";
         } else {
             // For all plant movements (Move for Grafting, Healing, Hardening, Clip Stick Removal, Internal Dispatch, Removed, Remove After Over Age, etc.):
             // All active trays currently in the polyhouse bed (including 'Polyhouse' status) are eligible to move

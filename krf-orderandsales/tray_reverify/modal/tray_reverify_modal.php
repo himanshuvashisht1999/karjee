@@ -158,7 +158,7 @@ if ($action === 'get_bed_trays') {
             ON cm.client_id = ord.clientid 
            AND cm.ProjectId = p.projectid
         {$whereBase}
-          AND p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock')
+          AND p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock')
           AND p.status NOT IN (
               'Final Dispatch', 'Internal Dispatch', 'Removed', 'Empty After Shifting',
               'Empty After Grafting', 'Destroy After grafted', 'Tray Free After Shifting', 'Tray Dead',
@@ -366,7 +366,7 @@ if ($action === 'scan_lookup') {
         WHERE (p.projectid = '{$projectid}' OR '{$projectid}' = '0' OR p.projectid = '17')
           AND (p.tedit IS NULL OR p.tedit = '')
           AND (p.stockorder_no = '{$qEsc}' OR p.psono = '{$qEsc}' OR p.stockorder_no LIKE '{$qEsc}%' OR p.psono LIKE '{$qEsc}%')
-          AND p.status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'reverify', 'Reverify', 'reverify')
+          AND p.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock', 'reverify', 'Reverify', 'reverify')
         GROUP BY p.polyhouseid, p.bed_no, p.locationid, ph.polyhousename, p.stockorder_no, p.psono, p.productname, p.variety
         ORDER BY tray_count DESC
     ";
@@ -443,7 +443,7 @@ if ($action === 'mark_reverify') {
               AND polyhouseid = '{$phEsc}' 
               AND bed_no = '{$bedEsc}' 
               AND (stockorder_no = '{$ordEsc}' OR psono = '{$ordEsc}')
-              AND status IN ('Polyhouse', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock')
+              AND status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale', 'Ready to sale', 'ReadyToSale', 'OpenStock')
               AND status NOT IN (
                   'Final Dispatch', 'Internal Dispatch', 'Removed', 'Empty After Shifting',
                   'Empty After Grafting', 'Destroy After grafted', 'Tray Free After Shifting', 'Tray Dead',

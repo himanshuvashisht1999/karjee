@@ -74,7 +74,7 @@ if (empty($projectid)) {
                SUM(CASE WHEN bed_verify IS NOT NULL AND bed_verify <> '' AND bed_verify <> '0000-00-00 00:00:00' THEN 1 ELSE 0 END) as verified_cnt
         FROM krf_polyhouse_plant_details 
         WHERE polyhouseid = ? AND bed_no = ? 
-          AND LOWER(REPLACE(status, ' ', '')) IN ('polyhouse', 'readytosale')
+          AND LOWER(REPLACE(status, ' ', '')) IN ('polyhouse', 'readyforgrafting', 'readytosale')
           AND (tedit IS NULL OR tedit = '')
           AND projectid = ?
         GROUP BY projectid, productid, stockorder_no, roottype, sowinglotno_internal
@@ -128,7 +128,7 @@ if (empty($projectid)) {
         FROM krf_polyhouse_plant_details p
         LEFT JOIN krf_polyhouse_master ph ON CONVERT(p.polyhouseid USING utf8mb4) = CONVERT(ph.polyhouseid, CHAR)
         WHERE CONVERT(p.barcode USING utf8mb4) = ? AND p.projectid = ?
-          AND LOWER(REPLACE(p.status, ' ', '')) IN ('polyhouse', 'readytosale')
+          AND LOWER(REPLACE(p.status, ' ', '')) IN ('polyhouse', 'readyforgrafting', 'readytosale')
           AND (p.tedit IS NULL OR p.tedit = '')
         LIMIT 1
     ");

@@ -2083,7 +2083,7 @@ if ($action == "saveupdatePolihouseDetails") {
 
     $sql = "SELECT stockorder_no, productname, COUNT(polyhouseplantid) as tray_count, MIN(planted_date) as planted_date
             FROM krf_polyhouse_plant_details 
-            WHERE projectid = ? AND polyhouseid = ? AND bed_no = ? AND status = 'Polyhouse'
+            WHERE projectid = ? AND polyhouseid = ? AND bed_no = ? AND status IN ('Polyhouse', 'Ready for Grafting')
             GROUP BY stockorder_no, productname";
 
     $stmt = $krfconn->prepare($sql);

@@ -140,7 +140,7 @@ if ($action === 'get_open_stock_summary') {
                 COUNT(ph.polyhouseplantid) AS active_trays_count
             FROM krf_polyhouse_plant_details ph
             WHERE {$projWherePh}
-              AND LOWER(TRIM(COALESCE(ph.status, ''))) IN ('polyhouse', 'readytosale')
+              AND LOWER(TRIM(COALESCE(ph.status, ''))) IN ('polyhouse', 'ready for grafting', 'readytosale')
             GROUP BY ph.productid
         ) ph_agg ON ph_agg.productid = p.ProductID
         
@@ -363,7 +363,7 @@ if ($action === 'get_product_stockorders') {
                 COUNT(ph.polyhouseplantid) AS tray_count
             FROM krf_polyhouse_plant_details ph
             WHERE {$projWherePh}
-              AND LOWER(TRIM(COALESCE(ph.status, ''))) IN ('polyhouse', 'readytosale')
+              AND LOWER(TRIM(COALESCE(ph.status, ''))) IN ('polyhouse', 'ready for grafting', 'readytosale')
             GROUP BY CONVERT(ph.stockorder_no USING utf8mb4)
         ) ph ON ph.stockorder_no = stk.stockorder_no
 
@@ -518,7 +518,7 @@ if ($action === 'get_stockorder_deep_details') {
         ORDER BY 
             CASE 
                 WHEN LOWER(TRIM(COALESCE(status, ''))) = 'readytosale' THEN 1
-                WHEN LOWER(TRIM(COALESCE(status, ''))) = 'polyhouse' THEN 2
+                WHEN LOWER(TRIM(COALESCE(status, ''))) IN ('polyhouse', 'ready for grafting') THEN 2
                 ELSE 3
             END,
             polyhouseid ASC, bed_no ASC, tray_code ASC
@@ -540,7 +540,7 @@ if ($action === 'get_stockorder_deep_details') {
             $net = (int)$t['net_plants'];
             $traySummary['total_trays']++;
 
-            if ($st === 'polyhouse' || $st === 'readytosale') {
+            if ($st === 'polyhouse' || $st === 'ready for grafting' || $st === 'readytosale') {
                 $traySummary['active_trays']++;
                 $traySummary['active_net_plants'] += $net;
                 if ($st === 'readytosale') {

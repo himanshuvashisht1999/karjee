@@ -608,7 +608,7 @@ if ($action === "chkstock") {
             FROM krf_polyhouse_plant_details
             WHERE projectid = {$projectid}
               AND stockorder_no IN ({$soList})
-              AND status IN ('Readytosale', 'Polyhouse')
+              AND status IN ('Readytosale', 'Polyhouse', 'Ready for Grafting')
         ";
 
         $locRes = $krfconn->query($locSql);
@@ -658,7 +658,7 @@ if ($action === "chkstock") {
                     OR TRIM(health_status) = ''
               )
 
-              AND status IN ('Readytosale', 'Polyhouse')  and (tedit is null or tedit='')
+              AND status IN ('Readytosale', 'Polyhouse', 'Ready for Grafting')  and (tedit is null or tedit='')
 
             GROUP BY
                 stockorder_no,
@@ -788,7 +788,7 @@ if ($action === "chkstock") {
             FROM krf_polyhouse_plant_details
             WHERE (projectid = {$projectid} OR '{$projectid}' = '0' OR projectid = '17')
               AND stockorder_no IN ({$rsoListStr})
-              AND LOWER(TRIM(status)) NOT IN ('polyhouse', 'readytosale')
+              AND LOWER(TRIM(status)) NOT IN ('polyhouse', 'ready for grafting', 'readytosale')
               AND (dispd_agst_psono IS NULL OR TRIM(dispd_agst_psono) = '')
               AND movementremark IS NOT NULL AND TRIM(movementremark) <> ''
             GROUP BY stockorder_no

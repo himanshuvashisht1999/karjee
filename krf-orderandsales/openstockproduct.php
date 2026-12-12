@@ -764,7 +764,7 @@ if (isset($_REQUEST['ajax_action'])) {
                 WHERE (projectid = {$projectid} OR '{$projectid}' = '0' OR projectid = '17')
                   AND stockorder_no IN ({$rsoListStr})
                   AND (tedit IS NULL OR tedit = '')
-                  AND LOWER(TRIM(status)) NOT IN ('polyhouse', 'readytosale')
+                  AND LOWER(TRIM(status)) NOT IN ('polyhouse', 'ready for grafting', 'readytosale')
                   AND LOWER(TRIM(COALESCE(status, ''))) NOT IN (
                       'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting',
                       'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale', 'opensale'
@@ -1256,7 +1256,7 @@ if (isset($_REQUEST['ajax_action'])) {
             FROM krf_polyhouse_plant_details p
             WHERE (p.projectid = {$projectid} OR '{$projectid}' = '0' OR projectid = '17')
               AND p.stockorder_no IN ({$soListSql})
-              AND LOWER(TRIM(p.status)) NOT IN ('polyhouse', 'readytosale')
+              AND LOWER(TRIM(p.status)) NOT IN ('polyhouse', 'ready for grafting', 'readytosale')
               AND LOWER(TRIM(COALESCE(p.status, ''))) NOT IN (
                   'internal dispatch', 'clip stick removal', 'removed', 'useforcorrection', 'move for grafting', 
                   'empty after grafting', 'empty after shifting', 'remove after over age', 'tray dead', 'move for opensale', 'opensale'
@@ -1734,7 +1734,7 @@ if (isset($_REQUEST['ajax_action'])) {
                 SUM(CASE WHEN {$ospStSql} = 'final dispatch' THEN {$ospPlantSql} ELSE 0 END) AS fd_plants,
                 SUM(CASE WHEN {$ospStSql} = 'final dispatch' THEN 1 ELSE 0 END) AS fd_trays,
                 SUM(CASE WHEN {$ospStSql} IN ({$ospRejList}) THEN {$ospPlantSql} ELSE 0 END) AS rej_plants,
-                SUM(CASE WHEN {$ospStSql} NOT IN ('polyhouse', 'readytosale', 'final dispatch', 'allocated', 'loaded', {$ospRejList})
+                SUM(CASE WHEN {$ospStSql} NOT IN ('polyhouse', 'ready for grafting', 'readytosale', 'final dispatch', 'allocated', 'loaded', {$ospRejList})
                           AND (dispd_agst_psono IS NULL OR TRIM(dispd_agst_psono) = '')
                           AND movementremark IS NOT NULL AND TRIM(movementremark) <> ''
                          THEN {$ospPlantSql} ELSE 0 END) AS rso_plants

@@ -119,6 +119,7 @@ try {
 
                       AND d.status IN (
                           'Polyhouse',
+                          'Ready for Grafting',
                           'Healing',
                           'Hardening',
                           'Clip Stick Removal',
@@ -229,6 +230,7 @@ try {
                   AND d.sowinglotno_internal = ?
                   AND d.status IN (
                       'Polyhouse',
+                      'Ready for Grafting',
                       'Healing',
                       'Hardening',
                       'Clip Stick Removal',
@@ -349,6 +351,7 @@ case 'savebedverification':
               AND qrcode_request IS NULL
               AND status IN (
                   'Polyhouse',
+                  'Ready for Grafting',
                   'Healing',
                   'Hardening',
                   'Clip Stick Removal',

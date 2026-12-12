@@ -410,21 +410,87 @@ if (!function_exists('syncInvoiceItemsOnReallocation')) {
         }
 
         // Every invoice line of this order + product that is NOT dispatched / cancelled gets the new batch(es)
-        // and the batch's product. (Quantity and amounts are not changed here — they are the billed figures.)
+        // and the batch's product.
+        $openLineCond = "(psono = '{$escPso}' OR (NULLIF(TRIM(IFNULL(sono, '')), '') IS NOT NULL AND sono = '{$escPso}'))
+              AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('dispatched', 'cancelled', 'cancel', 'final dispatch', 'finaldispatch')
+              AND (tedit IS NULL OR tedit = '')
+              {$prodCond}";
         $sql = "
             UPDATE sales_invoice_items
             SET
                 stockorder_no = '{$escBatch}'{$prodSet},
                 updated_at = NOW()
-            WHERE (psono = '{$escPso}' OR (NULLIF(TRIM(IFNULL(sono, '')), '') IS NOT NULL AND sono = '{$escPso}'))
-              AND LOWER(TRIM(IFNULL(status, ''))) NOT IN ('dispatched', 'cancelled', 'cancel', 'final dispatch', 'finaldispatch')
-              AND (tedit IS NULL OR tedit = '')
-              {$prodCond}
+            WHERE {$openLineCond}
         ";
         try {
             if (!$krfconn->query($sql)) error_log("syncInvoiceItemsOnReallocation failed for {$psono}: " . $krfconn->error);
         } catch (Throwable $e) {
             error_log("syncInvoiceItemsOnReallocation failed for {$psono}: " . $e->getMessage());
+        }
+
+        // The open bill line must bill what is allocated now (KF-PS-02149, 12-Dec-2026: a batch of 7,375 was taken off
+        // after the bill was made, the line kept 20,375 and the client was billed for plants that were never loaded).
+        // New qty = open (not dispatched) allocation rows of this order on the new batch(es). Only when exactly one open
+        // line matches, so two lines of one product are never mixed. Amounts follow the line's own rate / discount % / GST %.
+        try {
+            if (empty($batchList)) return;
+            $qOpen = $krfconn->query("SELECT id, invoice_id, quantity, rate, discount_percent, discount_amount,
+                    cgst_percent, sgst_percent, igst_percent, taxableamount, cgst_amount, sgst_amount, igst_amount, tax_amount, amount
+                FROM sales_invoice_items WHERE {$openLineCond}");
+            if (!$qOpen || $qOpen->num_rows !== 1) return;
+            $ln = $qOpen->fetch_assoc();
+
+            $qNew = $krfconn->query("SELECT IFNULL(SUM(allocate_ordqty), 0) AS q FROM krf_readystock_allocation
+                WHERE psono = '{$escPso}' AND COALESCE(NULLIF(TRIM(allocate_stockorder_no), ''), TRIM(stockorder_no)) IN ({$inB})
+                  AND (tedit IS NULL OR tedit = '') AND LOWER(IFNULL(status, '')) NOT IN ('cancel', 'cancelled', 'dispatched')");
+            $newQty = $qNew ? (int)($qNew->fetch_assoc()['q'] ?? 0) : 0;
+            $oldQty = (int)$ln['quantity'];
+            if ($newQty <= 0 || $newQty === $oldQty) return;
+
+            $rate = (float)$ln['rate'];
+            $gross = round($rate * $newQty, 2);
+            $discPct = (float)$ln['discount_percent'];
+            $disc = $discPct > 0 ? round($gross * $discPct / 100, 2)
+                : ($oldQty > 0 ? round((float)$ln['discount_amount'] * $newQty / $oldQty, 2) : 0.0);
+            $taxable = round($gross - $disc, 2);
+            $cg = round($taxable * (float)$ln['cgst_percent'] / 100, 2);
+            $sg = round($taxable * (float)$ln['sgst_percent'] / 100, 2);
+            $ig = round($taxable * (float)$ln['igst_percent'] / 100, 2);
+            $tax = round($cg + $sg + $ig, 2);
+            $amt = round($taxable + $tax, 2);
+
+            $lnId = (int)$ln['id'];
+            $updLn = $krfconn->prepare("UPDATE sales_invoice_items SET quantity = ?, healthyqty = ?, total_dispatch_plants = ?,
+                    discount_amount = ?, taxableamount = ?, cgst_amount = ?, sgst_amount = ?, igst_amount = ?, tax_amount = ?, amount = ?,
+                    updated_at = NOW() WHERE id = ?");
+            if (!$updLn) return;
+            $updLn->bind_param("iiidddddddi", $newQty, $newQty, $newQty, $disc, $taxable, $cg, $sg, $ig, $tax, $amt, $lnId);
+            $updLn->execute();
+            $updLn->close();
+
+            // Bill header: add the change of this line (freight, other discount, round-off stay as they are)
+            $dTx = round($taxable - (float)$ln['taxableamount'], 2);
+            $dC = round($cg - (float)$ln['cgst_amount'], 2); $dS = round($sg - (float)$ln['sgst_amount'], 2);
+            $dI = round($ig - (float)$ln['igst_amount'], 2); $dT = round($tax - (float)$ln['tax_amount'], 2);
+            $dA = round($amt - (float)$ln['amount'], 2);
+            $invId = (int)$ln['invoice_id'];
+            if ($invId > 0 && ($dTx != 0 || $dT != 0 || $dA != 0)) {
+                $hdr = $krfconn->prepare("UPDATE sales_invoice SET
+                        taxableamount = GREATEST(0, IFNULL(taxableamount, 0) + ?), cgst_amount = GREATEST(0, IFNULL(cgst_amount, 0) + ?),
+                        sgst_amount = GREATEST(0, IFNULL(sgst_amount, 0) + ?), igst_amount = GREATEST(0, IFNULL(igst_amount, 0) + ?),
+                        tax_amount = GREATEST(0, IFNULL(tax_amount, 0) + ?),
+                        invoiceamount = GREATEST(0, IFNULL(invoiceamount, 0) + ?), payableamount = GREATEST(0, IFNULL(payableamount, 0) + ?),
+                        balanceamount = GREATEST(0, IFNULL(payableamount, 0) - IFNULL(paidamount, 0)),   -- payableamount is already the new value here
+                        updated_by = ?, updated_at = NOW()
+                    WHERE id = ?");
+                if ($hdr) {
+                    $hdr->bind_param("dddddddsi", $dTx, $dC, $dS, $dI, $dT, $dA, $dA, $loginUser, $invId);
+                    $hdr->execute();
+                    $hdr->close();
+                }
+            }
+        } catch (Throwable $e) {
+            error_log("syncInvoiceItemsOnReallocation qty resize failed for {$psono}: " . $e->getMessage());
         }
     }
 }

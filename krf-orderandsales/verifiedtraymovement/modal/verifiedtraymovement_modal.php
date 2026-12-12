@@ -713,7 +713,7 @@ if ($action === 'scan_qr') {
         FROM krf_polyhouse_plant_details p
         WHERE (p.projectid = ? OR ? = 0 OR p.projectid = 17)
           AND p.barcode = ?
-        ORDER BY (p.status IN ('Readytosale', 'OpenStock','Polyhouse')) DESC, p.polyhouseplantid DESC
+        ORDER BY (p.status IN ('Readytosale', 'OpenStock','Polyhouse','Ready for Grafting')) DESC, p.polyhouseplantid DESC
         LIMIT 1
     ";
     $bstmt = $krfconn->prepare($barcodeSql);
@@ -734,7 +734,7 @@ if ($action === 'scan_qr') {
     $currStatus = trim($found['status'] ?? '');
     $currStatusClean = strtolower(str_replace(' ', '', $currStatus));
     // Status eligible for movement: ONLY 'Polyhouse' or 'Readytosale' (or empty/Polyhouse)
-    $isAllowedStatus = in_array($currStatusClean, ['polyhouse', 'readytosale', '']);
+    $isAllowedStatus = in_array($currStatusClean, ['polyhouse', 'readyforgrafting', 'readytosale', '']);
 
     $targetBedNo    = trim($found['bed_no'] ?? '');
     $targetLocId    = trim($found['locationid'] ?? '');
@@ -758,7 +758,7 @@ if ($action === 'scan_qr') {
               AND (polyhouseid = ? OR ? = '')
               AND (stockorder_no = ? OR ? = '')
               AND (productid = ? OR ? = '')
-              AND (LOWER(REPLACE(TRIM(status), ' ', '')) IN ('polyhouse', 'readytosale') OR status = '' OR status IS NULL)
+              AND (LOWER(REPLACE(TRIM(status), ' ', '')) IN ('polyhouse', 'readyforgrafting', 'readytosale') OR status = '' OR status IS NULL)
         ";
         $chkStmt = $krfconn->prepare($chkActiveSql);
         $activeInBedCnt = 0;
@@ -820,7 +820,7 @@ if ($action === 'scan_qr') {
           AND (polyhouseid = ? OR ? = '')
           AND (stockorder_no = ? OR ? = '')
           AND (productid = ? OR ? = '')
-          AND (LOWER(REPLACE(TRIM(status), ' ', '')) IN ('polyhouse', 'readytosale') OR status = '' OR status IS NULL)
+          AND (LOWER(REPLACE(TRIM(status), ' ', '')) IN ('polyhouse', 'readyforgrafting', 'readytosale') OR status = '' OR status IS NULL)
         GROUP BY status, growth_stage
     ";
     $cstmt = $krfconn->prepare($cntSql);
@@ -844,7 +844,7 @@ if ($action === 'scan_qr') {
                 $availReadyTrays += $tc;
                 $availCount += $tc;
                 $occupiedTrays += $tc;
-            } elseif ($stClean === 'polyhouse' || empty($st)) {
+            } elseif ($stClean === 'polyhouse' || $stClean === 'readyforgrafting' || empty($st)) {
                 $polyhouseGrowthTrays += $tc;
                 $availCount += $tc;
                 $occupiedTrays += $tc;
@@ -939,7 +939,7 @@ if ($action === 'scan_qr') {
           AND (p.polyhouseid = ? OR ? = '')
           AND (p.stockorder_no = ? OR ? = '')
           AND (p.productid = ? OR ? = '')
-          AND (LOWER(REPLACE(TRIM(p.status), ' ', '')) IN ('polyhouse', 'readytosale') OR p.status = '' OR p.status IS NULL)
+          AND (LOWER(REPLACE(TRIM(p.status), ' ', '')) IN ('polyhouse', 'readyforgrafting', 'readytosale') OR p.status = '' OR p.status IS NULL)
         ORDER BY (p.barcode = ?) DESC, p.polyhouseplantid ASC
     ";
     $astmt = $krfconn->prepare($activeSql);
@@ -1823,7 +1823,7 @@ if ($action === 'move_trays') {
 
     if (!empty($selected_plant_ids)) {
         $idList = implode(',', array_map('intval', $selected_plant_ids));
-        $statusClause = "AND (LOWER(REPLACE(TRIM(p.status), ' ', '')) IN ('polyhouse', 'readytosale') OR p.status = '' OR p.status IS NULL)";
+        $statusClause = "AND (LOWER(REPLACE(TRIM(p.status), ' ', '')) IN ('polyhouse', 'readyforgrafting', 'readytosale') OR p.status = '' OR p.status IS NULL)";
         $fetchSql = "SELECT p.polyhouseplantid, p.barcode, p.status, p.productname, p.qtypertray, p.bed_no, p.polyhouseid, p.locationid, p.stockorder_no, p.psono
                      FROM krf_polyhouse_plant_details p 
                      WHERE p.polyhouseplantid IN ({$idList})
@@ -1839,7 +1839,7 @@ if ($action === 'move_trays') {
     } elseif (!empty($selected_barcodes)) {
         $escapedCodes = array_map(function($c) use ($krfconn) { return "'" . $krfconn->real_escape_string($c) . "'"; }, $selected_barcodes);
         $codeList = implode(',', $escapedCodes);
-        $statusClause = "AND (LOWER(REPLACE(TRIM(p.status), ' ', '')) IN ('polyhouse', 'readytosale') OR p.status = '' OR p.status IS NULL)";
+        $statusClause = "AND (LOWER(REPLACE(TRIM(p.status), ' ', '')) IN ('polyhouse', 'readyforgrafting', 'readytosale') OR p.status = '' OR p.status IS NULL)";
         $fetchSql = "SELECT p.polyhouseplantid, p.barcode, p.status, p.productname, p.qtypertray, p.bed_no, p.polyhouseid, p.locationid, p.stockorder_no, p.psono
                      FROM krf_polyhouse_plant_details p 
                      WHERE p.barcode IN ({$codeList})
@@ -1854,7 +1854,7 @@ if ($action === 'move_trays') {
         $trays_to_move = count($availableRows);
     } else {
         // Only trays with status 'Polyhouse' or 'Ready to Sale' are eligible for movement
-        $statusFilter = "(LOWER(REPLACE(TRIM(p.status), ' ', '')) IN ('polyhouse', 'readytosale') OR p.status = '' OR p.status IS NULL)";
+        $statusFilter = "(LOWER(REPLACE(TRIM(p.status), ' ', '')) IN ('polyhouse', 'readyforgrafting', 'readytosale') OR p.status = '' OR p.status IS NULL)";
 
         $whereArr = [
             "p.projectid = '{$projectid}'",

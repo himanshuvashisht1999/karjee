@@ -208,7 +208,7 @@ if ($action === 'get_live_stock_summary') {
             -- Union of active products from Polyhouse details and Sales Order Items
             SELECT DISTINCT productid AS product_id, MAX(productname) AS product_name
             FROM krf_polyhouse_plant_details ph
-            WHERE ph.status IN ('Polyhouse', 'Readytosale')
+            WHERE ph.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale')
               AND {$polyLocWhere}
               {$polyDateClause}
               AND (ph.projectid = '{$projectid}' OR '{$projectid}' = '0' OR ph.projectid = '17')
@@ -234,7 +234,7 @@ if ($action === 'get_live_stock_summary') {
                 ph.productid,
                 SUM(CASE WHEN ph.status = 'Readytosale' 
                          THEN GREATEST(0, COALESCE(ph.qtypertray, 0) - COALESCE(ph.failurecount, 0) - COALESCE(ph.dispatchqty, 0)) ELSE 0 END) AS ready_stock_qty,
-                SUM(CASE WHEN ph.status = 'Polyhouse' 
+                SUM(CASE WHEN ph.status IN ('Polyhouse', 'Ready for Grafting') 
                          THEN GREATEST(0, COALESCE(ph.qtypertray, 0) - COALESCE(ph.failurecount, 0) - COALESCE(ph.dispatchqty, 0)) ELSE 0 END) AS growing_stock_qty,
                 COUNT(ph.polyhouseplantid) AS trays_count,
 
@@ -245,7 +245,7 @@ if ($action === 'get_live_stock_summary') {
                          THEN GREATEST(0, COALESCE(ph.qtypertray, 0) - COALESCE(ph.failurecount, 0) - COALESCE(ph.dispatchqty, 0)) ELSE 0 END) AS loc2_total
 
             FROM krf_polyhouse_plant_details ph
-            WHERE ph.status IN ('Polyhouse', 'Readytosale')
+            WHERE ph.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale')
               AND {$polyLocWhere}
               {$polyDateClause}
               AND (ph.projectid = '{$projectid}' OR '{$projectid}' = '0' OR ph.projectid = '17')
@@ -520,7 +520,7 @@ if ($action === 'get_plant_polyhouse_drilldown') {
 
     $prodSafe = $krfconn->real_escape_string($productId);
     $where = " ph.productid = '{$prodSafe}' 
-               AND ph.status IN ('Polyhouse', 'Readytosale')
+               AND ph.status IN ('Polyhouse', 'Ready for Grafting', 'Readytosale')
                AND ph.locationid IN ('" . LOC_1_ID . "', '" . LOC_2_ID . "')
                AND (ph.projectid = '{$projectid}' OR '{$projectid}' = '0' OR ph.projectid = '17') ";
 
@@ -532,7 +532,7 @@ if ($action === 'get_plant_polyhouse_drilldown') {
     if ($stockType === 'ready') {
         $where .= " AND ph.status = 'Readytosale' ";
     } else if ($stockType === 'growing') {
-        $where .= " AND ph.status = 'Polyhouse' ";
+        $where .= " AND ph.status IN ('Polyhouse', 'Ready for Grafting') ";
     }
 
     $sql = "

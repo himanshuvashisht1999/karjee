@@ -254,7 +254,7 @@ try {
         }
         unset($b);
         // vehicle trips of the saved allocation, one per location of the beds
-        $trips = gf_rows($krf, "SELECT from_locationid, from_location_name, vehicle_trip_id, trip_no, vehicle_id, vehicle_name, root_plants, scion_plants,
+        $trips = gf_rows($krf, "SELECT from_locationid, from_location_name, roottype, vehicle_trip_id, trip_no, vehicle_id, vehicle_name, root_plants, scion_plants,
                 trips, one_trip, freight_km, freight_amount
             FROM krf_graft_demand_trip WHERE demand_id = ? AND status = 'Active' ORDER BY id", [$id]);
         gf_ok(['demand' => $dem[0], 'beds' => $beds, 'trips' => $trips]);
@@ -276,7 +276,8 @@ try {
 
     if ($action === 'save_allocation') {
         $id = (int) gf_post('id', 0);
-        // vehicles: [{from: locationid, vehicle: id, one_trip: 0/1}], one per location of the beds picked; empty = no vehicle
+        // vehicles: [{from: locationid, side: ''|Root|Scion, vehicle: id, one_trip: 0/1}]: one per location of the beds picked,
+        // or two for a location whose root and scion go in separate vehicles (side Root + side Scion); empty = no vehicle
         $vehicles = json_decode((string) gf_post('vehicles', '[]'), true);
         $vehicles = is_array($vehicles) ? $vehicles : [];
         $items = json_decode((string) gf_post('items', '[]'), true);
@@ -370,26 +371,38 @@ try {
             $byLoc[$l] = $byLoc[$l] ?? ['Root' => 0, 'Scion' => 0];
             $byLoc[$l][$b['roottype']] += $qty;
         }
-        $picks = [];   // locationid => [vehicle id, all in one trip]
+        $picks = [];   // locationid|side => [vehicle id, all in one trip]; side '' = root + scion together, Root / Scion = separate vehicles
         foreach ($vehicles as $p) {
-            if ((int) ($p['vehicle'] ?? 0) > 0) {
-                $picks[(string) ($p['from'] ?? '')] = [(int) $p['vehicle'], !empty($p['one_trip'])];
+            $side = (string) ($p['side'] ?? '');
+            if ((int) ($p['vehicle'] ?? 0) > 0 && in_array($side, ['', 'Root', 'Scion'], true)) {
+                $picks[(string) ($p['from'] ?? '') . '|' . $side] = [(int) $p['vehicle'], !empty($p['one_trip'])];
+            }
+        }
+        // Trip groups: [locationid, side, plants]; a location with a Root or Scion pick (and both sides typed) is split in two (user, 2026-12-12)
+        $groups = [];
+        foreach ($byLoc as $l => $pl) {
+            $sep = $pl['Root'] > 0 && $pl['Scion'] > 0 && (isset($picks[$l . '|Root']) || isset($picks[$l . '|Scion']));
+            if ($sep) {
+                $groups[] = [$l, 'Root', ['Root' => $pl['Root'], 'Scion' => 0]];
+                $groups[] = [$l, 'Scion', ['Root' => 0, 'Scion' => $pl['Scion']]];
+            } else {
+                $groups[] = [$l, '', $pl];
             }
         }
         $trip = '';
         $made = [];
         if ($picks) {
-            foreach (array_keys($byLoc) as $l) {
-                if (!isset($picks[$l])) {
-                    throw new RuntimeException('Please pick a vehicle for every location of the beds picked.');
+            foreach ($groups as [$l, $side, $pl]) {
+                if (!isset($picks[$l . '|' . $side])) {
+                    throw new RuntimeException('Please pick a vehicle for every trip of the beds picked.');
                 }
             }
             $unit = gf_rows($krf, "SELECT locationid FROM krf_polyhouse_master WHERE polyhouseid = ?", [$dem['grafting_unit_id']]);
             if (!$unit || (string) $unit[0]['locationid'] === '') {
                 throw new RuntimeException('The grafting unit of this demand has no location in the polyhouse master.');
             }
-            foreach ($byLoc as $l => $pl) {
-                [$vehicleId, $oneTrip] = $picks[$l];
+            foreach ($groups as [$l, $side, $pl]) {
+                [$vehicleId, $oneTrip] = $picks[$l . '|' . $side];
                 $opt = gp_vehicle_options($krf, $hrmconn ?? null, $projectid, (string) $l, (string) $unit[0]['locationid'], $pl['Root'] + $pl['Scion'], $oneTrip);
                 $veh = null;
                 foreach ($opt['vehicles'] as $v) {
@@ -401,19 +414,19 @@ try {
                     throw new RuntimeException('The vehicle picked for ' . ($opt['from']['name'] ?? $l) . ' is not active in the vehicle master. Please pick another.');
                 }
                 [$tid, $tno] = gp_make_trip($krf, $projectid, $opt, $veh, $dem['demand_no'] . ' | ' . $dem['stockorder_no'] . ' | root ' . number_format($pl['Root'])
-                    . ' + scion ' . number_format($pl['Scion']) . ' plants' . (count($byLoc) > 1 ? ' | 1 of ' . count($byLoc) . ' locations' : '')
+                    . ' + scion ' . number_format($pl['Scion']) . ' plants' . ($side !== '' ? ' | ' . $side . ' only (separate vehicle)' : '') . (count($groups) > 1 ? ' | 1 of ' . count($groups) . ' trips' : '')
                     . ($veh['trips'] > 1 ? ' | ' . $veh['trips'] . ' trips' : '')
                     . ($veh['over'] > 0 ? ' | all in one trip, ' . number_format($veh['over']) . ' over capacity' : '') . ' | ' . $opt['km'] . ' km | by ' . gf_user(),
                     ['status' => 'Planned', 'purpose' => 'Root / scion plants for grafting', 'type' => 'Polyhouse to Grafting',
                      'note' => 'Planned in Grafting Demand Allocation ' . $dem['demand_no'] . ' by ' . gf_user()]);
                 $vname = trim($veh['name'] . ' ' . $veh['no']);
-                gf_exec($krf, "INSERT INTO krf_graft_demand_trip (demand_id, demand_no, projectid, from_locationid, from_location_name, vehicle_trip_id, trip_no,
+                gf_exec($krf, "INSERT INTO krf_graft_demand_trip (demand_id, demand_no, projectid, from_locationid, from_location_name, roottype, vehicle_trip_id, trip_no,
                         vehicle_id, vehicle_name, root_plants, scion_plants, trips, one_trip, freight_km, freight_amount, status, created_by)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Active',?)",
-                    [$id, $dem['demand_no'], $projectid, $l, $opt['from']['name'] ?? null, $tid, $tno, $veh['id'], $vname, $pl['Root'], $pl['Scion'],
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Active',?)",
+                    [$id, $dem['demand_no'], $projectid, $l, $opt['from']['name'] ?? null, $side !== '' ? $side : null, $tid, $tno, $veh['id'], $vname, $pl['Root'], $pl['Scion'],
                      max(1, (int) $veh['trips']), $oneTrip ? 1 : 0, $opt['km'], $veh['total'], gf_user()])->close();
                 $made[] = ['tid' => $tid, 'tno' => $tno, 'vid' => $veh['id'], 'vname' => $vname, 'km' => $opt['km'], 'amt' => (float) $veh['total']];
-                $trip .= ' ' . ($opt['from']['name'] ?? $l) . ': ' . $vname . ', trip ' . $tno . ($veh['trips'] > 1 ? ' (' . $veh['trips'] . ' trips)' : '')
+                $trip .= ' ' . ($opt['from']['name'] ?? $l) . ($side !== '' ? ' (' . strtolower($side) . ')' : '') . ': ' . $vname . ', trip ' . $tno . ($veh['trips'] > 1 ? ' (' . $veh['trips'] . ' trips)' : '')
                     . ($veh['over'] > 0 ? ' (all in one trip, ' . number_format($veh['over']) . ' plants over capacity)' : '')
                     . ', ' . $opt['km'] . ' km, freight Rs ' . number_format($veh['total'], 2) . '.';
             }
@@ -565,7 +578,7 @@ try {
         gf_exec($krf, "UPDATE krf_graft_demand_allocation SET loaded_trays = ?, loaded_plants = ?, scanned_barcode = ?, loaded_by = ?, loaded_at = NOW()
             WHERE id = ?", [count($ids), $plants, $t['barcode'], $user, $al['id']])->close();
         // trip of this tray's location (one trip per location); old allocations: the single trip on the demand
-        $trips = gf_demand_trips($krf, $id, (string) $t['locationid']);
+        $trips = gf_demand_trips($krf, $id, (string) $t['locationid'], (string) $t['roottype']);   // root and scion can have separate trips
         foreach ($trips ?: [$dem['vehicle_trip_id']] as $tid) {
             gp_trip_set($krf, $tid ? (int) $tid : null, 'Dispatched', 'Trays of ' . $dem['demand_no'] . ' loaded by ' . $user);
         }

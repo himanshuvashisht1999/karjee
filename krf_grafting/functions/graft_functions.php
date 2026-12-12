@@ -591,14 +591,22 @@ if (!function_exists('gf_json')) {
         return $r ? (string) $r[0]['barcode'] : '';
     }
 
-    /** krf_vehicletrip ids of a demand's active trips (one per location, krf_graft_demand_trip); only the given location when passed. */
-    function gf_demand_trips(mysqli $krf, int $demandId, ?string $locationId = null): array
+    /**
+     * krf_vehicletrip ids of a demand's active trips (krf_graft_demand_trip: one per location, or one per location + side when
+     * root and scion go in separate vehicles). Only the given location when passed; with $side (Root / Scion) only the trip that
+     * carries that side (the location's joint trip or its trip for that side).
+     */
+    function gf_demand_trips(mysqli $krf, int $demandId, ?string $locationId = null, ?string $side = null): array
     {
         $sql = "SELECT vehicle_trip_id FROM krf_graft_demand_trip WHERE demand_id = ? AND status = 'Active' AND vehicle_trip_id IS NOT NULL";
         $p = [$demandId];
         if ($locationId !== null) {
             $sql .= ' AND from_locationid = ?';
             $p[] = $locationId;
+        }
+        if ($side !== null && $side !== '') {
+            $sql .= ' AND (roottype IS NULL OR roottype = ?)';
+            $p[] = $side;
         }
         return array_map('intval', array_column(gf_rows($krf, $sql, $p), 'vehicle_trip_id'));
     }

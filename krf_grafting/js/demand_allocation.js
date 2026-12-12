@@ -7,7 +7,8 @@
 
     var rows = [], shown = [], cur = null, beds = [];
     // vehicle box per location of the beds picked: vehs[locationid] = {key, data, err, pick, manual, one}; vehLocs = locations shown
-    var vehs = {}, vehLocs = [], vehTimer = null, legacyPick = 0;
+    // split[locationid] = true: that location sends root and scion in separate vehicles; vehGroups = trip groups shown (byGroup)
+    var vehs = {}, vehLocs = [], vehTimer = null, legacyPick = 0, split = {}, vehGroups = {};
 
     function allocated(x) { return (+x.root_alloc || 0) + (+x.scion_alloc || 0) > 0; }
 
@@ -108,7 +109,7 @@
         $('#alNo').text(''); $('#alInfo').text(''); $('#alSum').empty(); $('#alMsg').text('');
         $('#alBeds').html('<div class="gf-empty"><i class="fa fa-spinner fa-spin"></i> Loading…</div>');
         $('#alSave').prop('disabled', true);
-        vehs = {}; vehLocs = []; legacyPick = 0; clearTimeout(vehTimer);
+        vehs = {}; vehLocs = []; legacyPick = 0; split = {}; vehGroups = {}; clearTimeout(vehTimer);
         $('#alVeh').prop('checked', false); $('#alVehBody').hide(); $('#alTrip').empty(); $('#alFtot').empty();
         $('#allocModal').modal('show');
         GF.post({ action: 'alloc_detail', id: id }).done(function (r) {
@@ -116,9 +117,13 @@
             var trips = r.data.trips || [];
             if (trips.length) {   // vehicles of the saved allocation stay picked, one per location
                 $('#alVeh').prop('checked', true);
-                trips.forEach(function (t) { vehs[t.from_locationid] = { key: '', data: null, err: '', pick: +t.vehicle_id || 0, manual: true, one: +t.one_trip === 1 }; });
+                trips.forEach(function (t) {
+                    var side = t.roottype || '';
+                    if (side) { split[t.from_locationid] = true; }
+                    vehs[side ? t.from_locationid + '|' + side : t.from_locationid] = { key: '', data: null, err: '', pick: +t.vehicle_id || 0, manual: true, one: +t.one_trip === 1 };
+                });
                 $('#alTrip').html('<i class="fa fa-truck"></i> Saved: ' + trips.map(function (t) {
-                    return GF.esc(t.from_location_name || t.from_locationid) + ' → ' + GF.esc(t.vehicle_name || '') + ' · trip ' + GF.esc(t.trip_no) + ' · ' + GF.n(t.freight_km) + ' km · Rs ' + money(t.freight_amount);
+                    return GF.esc(t.from_location_name || t.from_locationid) + (t.roottype ? ' (' + t.roottype.toLowerCase() + ')' : '') + ' → ' + GF.esc(t.vehicle_name || '') + ' · trip ' + GF.esc(t.trip_no) + ' · ' + GF.n(t.freight_km) + ' km · Rs ' + money(t.freight_amount);
                 }).join('; ') + '. Saving again makes new trips and cancels these.');
             } else if (cur.vehicle_trip_id) {   // allocation saved before trips per location: its one vehicle stays picked
                 $('#alVeh').prop('checked', true);
@@ -268,26 +273,40 @@
         sums();
     }
 
-    /* ---------- vehicle: one trip per location of the beds picked (root and scion can be in different locations) ---------- */
+    /* ---------- vehicle: one trip per location of the beds picked (root and scion can be in different locations) ----------
+     * A location with both root and scion can be split (user, 2026-12-12): "Separate vehicles for root and scion" ->
+     * two trips from that location, one for its root and one for its scion. Trip group key = locationid, or locationid|Root / locationid|Scion.
+     */
     function money(n) { return (+n || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 }); }
-    /** State of one location's vehicle box. */
-    function vs(loc) {
-        if (!vehs[loc]) { vehs[loc] = { key: '', data: null, err: '', pick: legacyPick, manual: !!legacyPick, one: false }; }
-        return vehs[loc];
+    /** State of one trip group's vehicle box. */
+    function vs(g) {
+        if (!vehs[g]) { vehs[g] = { key: '', data: null, err: '', pick: legacyPick, manual: !!legacyPick, one: false }; }
+        return vehs[g];
     }
-    function pickedVeh(loc) {
-        var s = vehs[loc];
+    function pickedVeh(g) {
+        var s = vehs[g];
         return s && s.data ? s.data.vehicles.filter(function (v) { return v.id === s.pick; })[0] : null;
     }
-    /** Plants typed per location of the beds: {locationid: {name, root, scion, plants}}, in bed list order. */
-    function byLoc() {
-        var f = {};
+    /**
+     * Plants typed per trip group, in bed list order:
+     * {group: {loc, side ('' = root + scion together, or Root / Scion), name, root, scion, plants, both (location has root and scion)}}.
+     */
+    function byGroup() {
+        var locs = {}, f = {};
         $('.alQty').each(function () {
             var q = +$(this).val() || 0, b = beds[+$(this).data('i')];
             if (q <= 0) { return; }
-            var l = f[b.locationid] = f[b.locationid] || { name: b.location, root: 0, scion: 0, plants: 0 };
+            var l = locs[b.locationid] = locs[b.locationid] || { root: 0, scion: 0 };
             l[b.roottype === 'Root' ? 'root' : 'scion'] += q;
-            l.plants += q;
+        });
+        $('.alQty').each(function () {
+            var q = +$(this).val() || 0, b = beds[+$(this).data('i')];
+            if (q <= 0) { return; }
+            var loc = b.locationid, both = locs[loc].root > 0 && locs[loc].scion > 0, side = both && split[loc] ? b.roottype : '';
+            var g = side ? loc + '|' + side : loc;
+            var x = f[g] = f[g] || { loc: loc, side: side, name: b.location, root: 0, scion: 0, plants: 0, both: both };
+            x[b.roottype === 'Root' ? 'root' : 'scion'] += q;
+            x.plants += q;
         });
         return f;
     }
@@ -296,26 +315,26 @@
         vehTimer = setTimeout(function () { vehLoad(ok); }, 250);
     }
     function vehLoad(ok) {
-        var on = $('#alVeh').is(':checked'), locs = byLoc();
+        var on = $('#alVeh').is(':checked'), groups = byGroup();
         $('#alVehBody').toggle(on);
         if (!on || !cur) { return; }
-        vehLocs = ok ? Object.keys(locs) : [];
+        vehGroups = groups;
+        vehLocs = ok ? Object.keys(groups) : [];
         if (!vehLocs.length) {
             $('#alVehInfo').html('<span class="bad">Enter the plants to take from the beds to see the vehicles and freight.</span>');
             $('#alVehList').html('');
             return;
         }
-        $('#alVehInfo').html(vehLocs.length > 1 ? '<b>' + vehLocs.length + ' locations</b>: the beds picked are in ' + vehLocs.length +
-            ' locations, so pick one vehicle for each location (one trip each).' : '');
-        vehLocs.forEach(function (loc) {
-            var s = vs(loc), p = locs[loc], key = cur.id + '|' + loc + '|' + p.plants + '|' + (s.one ? 1 : 0);
+        $('#alVehInfo').html(vehLocs.length > 1 ? '<b>' + vehLocs.length + ' trips</b>: pick one vehicle for each trip.' : '');
+        vehLocs.forEach(function (g) {
+            var s = vs(g), p = groups[g], key = cur.id + '|' + g + '|' + p.plants + '|' + (s.one ? 1 : 0);
             s.name = p.name; s.root = p.root; s.scion = p.scion;
             if (key === s.key && (s.data || s.err)) { return; }
             s.key = key; s.data = null; s.err = '';
-            GF.post({ action: 'alloc_vehicles', id: cur.id, from: loc, plants: p.plants, one_trip: s.one ? 1 : 0 }).done(function (r) {
+            GF.post({ action: 'alloc_vehicles', id: cur.id, from: p.loc, plants: p.plants, one_trip: s.one ? 1 : 0 }).done(function (r) {
                 if (s.key !== key) { return; }
                 s.data = r.data;
-                if (!s.manual || !pickedVeh(loc)) { s.pick = r.data.best || 0; s.manual = false; }   // smallest vehicle that takes all plants, until one is picked
+                if (!s.manual || !pickedVeh(g)) { s.pick = r.data.best || 0; s.manual = false; }   // smallest vehicle that takes all plants, until one is picked
                 vehRender();
                 sums();
             }).fail(function (m) { if (s.key === key) { s.data = null; s.err = m; vehRender(); } });
@@ -323,27 +342,40 @@
         vehRender();
     }
     /** "All in one trip": shown when some vehicle needs more than one trip; ticked = 1 trip, freight = one charge (user, 2026-12-06). */
-    function oneTripBox(loc, s) {
+    function oneTripBox(g, s) {
         var need = s.data.vehicles.some(function (v) { return v.trips > 1 || v.over > 0; });
         if (!need && !s.one) { return ''; }
-        return '<label class="sv-one"><input type="checkbox" class="alOne" data-loc="' + GF.esc(loc) + '"' + (s.one ? ' checked' : '') +
+        return '<label class="sv-one"><input type="checkbox" class="alOne" data-loc="' + GF.esc(g) + '"' + (s.one ? ' checked' : '') +
             '> All in one trip <span class="muted">(vehicle takes more than its capacity)</span></label>';
     }
+    /** "Separate vehicles for root and scion": on the location's trip (or its root trip when split), only when the location has both. */
+    function splitBox(p) {
+        if (!p.both || p.side === 'Scion') { return ''; }
+        return '<label class="sv-one al-split"><input type="checkbox" class="alSplit" data-loc="' + GF.esc(p.loc) + '"' + (split[p.loc] ? ' checked' : '') +
+            '> Separate vehicles for root and scion</label>';
+    }
+    function groupName(g) {
+        var p = vehGroups[g] || {}, s = vs(g);
+        return (s.name || p.loc || g) + (p.side ? ' (' + p.side.toLowerCase() + ')' : '');
+    }
     function vehRender() {
-        $('#alVehList').html(vehLocs.map(function (loc, n) {
-            var s = vs(loc), d = s.data, many = vehLocs.length > 1;
-            var head = '<div class="al-vloc-h">' + (many ? '<span class="al-vloc-n">Trip ' + (n + 1) + '</span> ' : '') + '<i class="fa fa-map-marker"></i> <b>' + GF.esc(s.name || loc) + '</b>' +
-                ' <span class="muted">· root ' + GF.n(s.root) + ' + scion ' + GF.n(s.scion) + ' plants</span></div>';
+        $('#alVehList').html(vehLocs.map(function (g, n) {
+            var s = vs(g), d = s.data, p = vehGroups[g] || {}, many = vehLocs.length > 1;
+            var what = p.side === 'Root' ? 'root ' + GF.n(s.root) + ' plants' : p.side === 'Scion' ? 'scion ' + GF.n(s.scion) + ' plants'
+                : 'root ' + GF.n(s.root) + ' + scion ' + GF.n(s.scion) + ' plants';
+            var head = '<div class="al-vloc-h">' + (many ? '<span class="al-vloc-n">Trip ' + (n + 1) + '</span> ' : '') + '<i class="fa fa-map-marker"></i> <b>' + GF.esc(s.name || p.loc || g) + '</b>' +
+                (p.side ? ' <span class="al-vside ' + p.side.toLowerCase() + '">' + p.side + '</span>' : '') +
+                ' <span class="muted">· ' + what + '</span>' + splitBox(p) + '</div>';
             if (!d) {
                 return '<div class="al-vloc">' + head + '<div class="gf-count sv-info">' +
                     (s.err ? '<span class="bad">' + GF.esc(s.err) + '</span>' : '<i class="fa fa-spinner fa-spin"></i> Loading vehicles…') + '</div></div>';
             }
             return '<div class="al-vloc">' + head +
                 '<div class="gf-count sv-info">' + GF.esc(d.from.name) + ' → ' + GF.esc(d.to.name) + ' (grafting unit) · <b>' + GF.n(d.km) + ' km</b>' +
-                    (d.slab ? ' · slab ' + GF.esc(d.slab) : '') + ' · ' + GF.n(d.plants) + ' plants' + oneTripBox(loc, s) + '</div>' +
+                    (d.slab ? ' · slab ' + GF.esc(d.slab) : '') + ' · ' + GF.n(d.plants) + ' plants' + oneTripBox(g, s) + '</div>' +
                 '<div class="sv-list">' + (d.vehicles.map(function (v) {
                     var on = v.id === s.pick;
-                    return '<label class="sv-opt' + (on ? ' on' : '') + '"><input type="radio" class="alVehPick" name="alVehPick' + n + '" data-loc="' + GF.esc(loc) + '" value="' + v.id + '"' + (on ? ' checked' : '') + '>' +
+                    return '<label class="sv-opt' + (on ? ' on' : '') + '"><input type="radio" class="alVehPick" name="alVehPick' + n + '" data-loc="' + GF.esc(g) + '" value="' + v.id + '"' + (on ? ' checked' : '') + '>' +
                         '<span class="sv-n"><b>' + GF.esc(v.name) + '</b>' + (v.no ? ' <span class="mono">' + GF.esc(v.no) + '</span>' : '') +
                         '<small>Takes ' + (v.capacity ? GF.n(v.capacity) + ' plants' : '— plants') + (v.trips > 1 ? ' · <span class="bad">' + v.trips + ' trips</span>' : '') +
                             (v.over > 0 ? ' · <span class="bad">' + GF.n(v.over) + ' over, 1 trip</span>' : '') + '</small></span>' +
@@ -356,13 +388,13 @@
     function freightFoot() {
         if (!$('#alVeh').is(':checked') || !vehLocs.length) { return ''; }
         var names = [], total = 0, all = true;
-        vehLocs.forEach(function (loc) {
-            var v = pickedVeh(loc);
+        vehLocs.forEach(function (g) {
+            var v = pickedVeh(g);
             if (!v) { all = false; return; }
             names.push(GF.esc(v.name)); total += +v.total || 0;
         });
         if (!names.length) { return ''; }
-        return '<i class="fa fa-truck"></i> ' + names.join(' + ') + (all ? '' : ' <span class="bad">(pick for every location)</span>') +
+        return '<i class="fa fa-truck"></i> ' + names.join(' + ') + (all ? '' : ' <span class="bad">(pick for every trip)</span>') +
             ' · <b>Freight Rs ' + money(total) + '</b>' + (vehLocs.length > 1 ? ' <span class="muted">(' + vehLocs.length + ' trips)</span>' : '');
     }
 
@@ -372,11 +404,11 @@
         var useVeh = $('#alVeh').is(':checked'), vehicles = [], zero = [];
         if (useVeh) {
             for (var k = 0; k < vehLocs.length; k++) {
-                var loc = vehLocs[k], s = vs(loc), v = pickedVeh(loc);
-                if (!s.data) { $('#alMsg').text((s.name || loc) + ': ' + (s.err || 'please wait, the vehicles are loading.')); return; }
-                if (!v) { $('#alMsg').text('Please pick the vehicle for ' + (s.name || loc) + '.'); return; }
-                if (!(v.total > 0)) { zero.push(v.name + ' (' + (s.name || loc) + ', ' + s.data.km + ' km)'); }
-                vehicles.push({ from: loc, vehicle: v.id, one_trip: s.one ? 1 : 0 });
+                var g = vehLocs[k], s = vs(g), v = pickedVeh(g), p = vehGroups[g] || {};
+                if (!s.data) { $('#alMsg').text(groupName(g) + ': ' + (s.err || 'please wait, the vehicles are loading.')); return; }
+                if (!v) { $('#alMsg').text('Please pick the vehicle for ' + groupName(g) + '.'); return; }
+                if (!(v.total > 0)) { zero.push(v.name + ' (' + groupName(g) + ', ' + s.data.km + ' km)'); }
+                vehicles.push({ from: p.loc, side: p.side || '', vehicle: v.id, one_trip: s.one ? 1 : 0 });
             }
             if (zero.length && !confirm('No freight in the freight master for: ' + zero.join(', ') + '. Save with freight Rs 0?')) { return; }
         }
@@ -431,6 +463,7 @@
         $('#alSave').on('click', save);
         $('#alVeh').on('change', function () { $('#alMsg').text(''); $.each(vehs, function (k, s) { s.key = ''; }); sums(); });
         $('#alVehList').on('change', '.alOne', function () { vs(String($(this).data('loc'))).one = $(this).is(':checked'); sums(); });
+        $('#alVehList').on('change', '.alSplit', function () { split[String($(this).data('loc'))] = $(this).is(':checked'); sums(); });
         $('#alVehList').on('change', '.alVehPick', function () {
             var s = vs(String($(this).data('loc')));
             s.pick = +$(this).val();

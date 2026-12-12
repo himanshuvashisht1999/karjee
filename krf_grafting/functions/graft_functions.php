@@ -280,7 +280,7 @@ if (!function_exists('gf_json')) {
 
         // 2. Order details + client
         $info = gf_rows($krf, "SELECT s.stockorder_no, s.psono, s.clientid, s.productid, s.product_name, s.quantity, s.status,
-                   s.expected_delivery_date, cm.client_name
+                   s.expected_delivery_date, IFNULL(s.confirmdeliverydate, s.expected_delivery_date) dispatch_date, cm.client_name
             FROM krf_production_stockorder s
             LEFT JOIN krf_client_master cm ON cm.client_id = s.clientid
             WHERE s.stockorder_no IN ($in)", $nos);
@@ -289,6 +289,7 @@ if (!function_exists('gf_json')) {
                 'psono' => $r['psono'], 'clientid' => $r['clientid'], 'client_name' => $r['client_name'] ?: $r['clientid'],
                 'productid' => $r['productid'], 'product_name' => $r['product_name'], 'order_qty' => (int) $r['quantity'],
                 'order_status' => $r['status'], 'delivery_date' => $r['expected_delivery_date'],
+                'dispatch_date' => (string) ($r['dispatch_date'] ?? ''),   // order's dispatch date: confirmed delivery date, else expected
             ];
         }
 

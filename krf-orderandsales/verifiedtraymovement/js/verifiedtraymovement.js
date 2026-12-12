@@ -1747,6 +1747,7 @@ $(function () {
       reasons.push(
         'Polyhouse Shifting',
         'Bed Shifting',
+        'Ready for Grafting',
         'Move for Grafting',
         'Healing',
         'Hardening',
@@ -1764,7 +1765,8 @@ $(function () {
       // Restricted Roles (loginroleid >= 3): Standard reasons + grafting-only if product is Grafted
       reasons.push(
         'Polyhouse Shifting',
-        'Bed Shifting'
+        'Bed Shifting',
+        'Ready for Grafting' // rootstock trays ready to be grafted (any product, user 2026-12-12)
       );
 
       // Grafting-specific reasons: visible ONLY when product is Grafted (otherwise hidden)
@@ -1973,6 +1975,12 @@ $(function () {
       $('#narrationNoticeIcon').attr('class', 'fa fa-truck text-danger mt-0.5');
       $('#narrationNoticeTitle').text('Final Dispatch Narration Required:').css('color', '#991b1b');
       $('#narrationNoticeText').text('Please write Client Full Details, Order No., and Payment Clearance details.').css('color', '#7f1d1d');
+    } else if (reason === 'Ready for Grafting') {
+      $status.text('(Optional)');
+      $noticeBox.show().css({ background: '#faf5ff', border: '1px solid #c084fc' });
+      $('#narrationNoticeIcon').attr('class', 'fa fa-cut mt-0.5').css('color', '#9333ea');
+      $('#narrationNoticeTitle').text('Ready for Grafting:').css('color', '#7e22ce');
+      $('#narrationNoticeText').text('Selected trays stay in this bed and are marked Ready for Grafting (shown as Ready in the Grafting Plan).').css('color', '#6b21a8');
     } else if (reason === 'Move for Grafting') {
       $status.text('(Optional)');
       $noticeBox.show().css({ background: '#faf5ff', border: '1px solid #c084fc' });

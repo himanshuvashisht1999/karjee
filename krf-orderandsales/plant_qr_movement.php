@@ -1372,6 +1372,7 @@ $loginroleid = isset($loginroleid) ? (int)$loginroleid : (int)($_SESSION['loginr
                 <option value="">-- Select Movement Reason --</option>
                 <option value="Bed Shifting">Bed Shifting</option>
                 <option value="Polyhouse Shifting">Polyhouse Shifting</option>
+                <option value="Ready for Grafting">Ready for Grafting</option>
                 <option value="Move for Grafting">Move for Grafting</option>
                 <option value="Healing">Healing</option>
                 <option value="Hardening">Hardening</option>
@@ -2750,6 +2751,7 @@ $(function() {
     const reasons = [
       'Bed Shifting',
       'Polyhouse Shifting',
+      'Ready for Grafting',
       'Move for Grafting',
       'Healing',
       'Hardening',
@@ -3020,6 +3022,17 @@ $(function() {
       };
       reasonHindi = '🌱 ग्राफ्टिंग के लिए स्थानांतरण (Move for Grafting)';
       reasonDescHindi = 'यह पौधे ग्राफ्टिंग यूनिट में कलम लगाने की प्रक्रिया के लिए भेजे जा रहे हैं।';
+    } else if (movementReason === 'Ready for Grafting') {
+      warnTheme = {
+        bg: '#faf5ff',
+        border: '#a855f7',
+        text: '#6b21a8',
+        icon: 'fa-cut',
+        badgeBg: '#f3e8ff',
+        badgeText: '#7e22ce'
+      };
+      reasonHindi = '✂️ ग्राफ्टिंग के लिए तैयार (Ready for Grafting)';
+      reasonDescHindi = 'यह ट्रे इसी बेड में रहेंगी और ग्राफ्टिंग के लिए तैयार (Ready for Grafting) मार्क होंगी।';
     } else if (movementReason === 'Healing') {
       warnTheme = {
         bg: '#fffbeb',

@@ -1441,6 +1441,7 @@ if ($action === 'move_trays') {
     $allowedReasons = [
         'Internal Dispatch',
         'Final Dispatch',
+        'Ready for Grafting',
         'Move for Grafting',
         'Grafting',
         'Healing',
@@ -2157,12 +2158,13 @@ if ($action === 'move_trays') {
             // Do not alter polyhouseid, locationid, or bed_no.
             $osPhUpd = "";
 
+            // Ready for Grafting: only the status changes (same as the Mark Ready for Grafting page); the tray stays a polyhouse tray
+            $stageUpd = ($movement_reason === 'Ready for Grafting') ? "" : "workingstatus = '{$reasonEsc}', growth_stage = '{$reasonEsc}',";
             $updPlantSql = "
                 UPDATE krf_polyhouse_plant_details
-                SET 
+                SET
                     status = '{$reasonEsc}',
-                    workingstatus = '{$reasonEsc}',
-                    growth_stage = '{$reasonEsc}',
+                    {$stageUpd}
                     move_at = '{$curDate}',
                     movementremark = CONCAT(COALESCE(movementremark, ''), IF(COALESCE(movementremark, '') = '', '', '\n'), '{$remarkEsc}'),
                     updated_at = NOW(),

@@ -332,6 +332,7 @@ if (!isset($loginroleid) || $loginroleid === "" || $loginroleid === null) {
                 <option value="">-- Select Movement Reason --</option>
                 <option value="Polyhouse Shifting">Polyhouse Shifting</option>
                 <option value="Bed Shifting">Bed Shifting</option>
+                <option value="Ready for Grafting">Ready for Grafting</option>
                 <?php if ($loginroleid < 3): ?>
                 <option value="Move for Grafting">Move for Grafting</option>
                 <option value="Healing">Healing</option>

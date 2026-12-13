@@ -58,12 +58,15 @@ try {
         if ($to < $from) {
             gf_fail('"To" date is before "From" date.');
         }
-        if ((strtotime($to) - strtotime($from)) / 86400 > 62) {
+        // "All months" (user, 2026-12-13): the page sends all=1 with a wide range, so no 2-month limit
+        $all = gf_post('all') === '1';
+        if (!$all && (strtotime($to) - strtotime($from)) / 86400 > 62) {
             gf_fail('Please pick at most 2 months.');
         }
         $plan = gf_plan($krf, $projectid, $from, $to, gf_match(gf_post('match')));
         $plan['from'] = $from;
         $plan['to'] = $to;
+        $plan['all'] = $all;
         gf_ok($plan);
     }
 

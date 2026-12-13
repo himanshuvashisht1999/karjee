@@ -835,7 +835,7 @@ $(function () {
             // If active tray wasn't previously in list, insert at top checked ONLY IF status is polyhouse or readytosale
             const newTray = d.scanned_tray || d;
             const newSt = (newTray.status || newTray.raw_status || '').toLowerCase().replace(/[\s_]/g, '');
-            if (newSt === 'polyhouse' || newSt === 'readytosale' || newSt === '') {
+            if (newSt === 'polyhouse' || newSt === 'readyforgrafting' || newSt === 'readytosale' || newSt === '') {
               newTray.is_checked = true;
               newTray.is_scanned = true;
               scannedTraysList.unshift(newTray);
@@ -846,7 +846,7 @@ $(function () {
               Swal.fire({
                 icon: 'warning',
                 title: 'Tray Not Eligible',
-                text: `Tray "${scannedBarcode}" has status "${newTray.status || newTray.raw_status}". Only trays with status 'Polyhouse' or 'Ready to Sale' can be moved.`,
+                text: `Tray "${scannedBarcode}" has status "${newTray.status || newTray.raw_status}". Only trays with status 'Polyhouse', 'Ready for Grafting' or 'Ready to Sale' can be moved.`,
                 confirmButtonColor: '#4f46e5'
               });
             }
@@ -906,7 +906,7 @@ $(function () {
     // Filter to ensure only polyhouse and readytosale trays are loaded
     const filteredList = (d.active_trays_list || []).filter(t => {
       const st = (t.status || '').toLowerCase().replace(/[\s_]/g, '');
-      return st === 'polyhouse' || st === 'readytosale' || st === '';
+      return st === 'polyhouse' || st === 'readyforgrafting' || st === 'readytosale' || st === '';
     });
 
     // 2. Load active trays from server and check the physically scanned tray
@@ -938,11 +938,11 @@ $(function () {
     const pid = d.polyhouseplantid ? String(d.polyhouseplantid) : null;
 
     const stClean = ((d.status || d.raw_status || (d.scanned_tray && d.scanned_tray.status) || '')).toLowerCase().replace(/[\s_]/g, '');
-    if (stClean !== 'polyhouse' && stClean !== 'readytosale' && stClean !== '') {
+    if (stClean !== 'polyhouse' && stClean !== 'readyforgrafting' && stClean !== 'readytosale' && stClean !== '') {
       Swal.fire({
         icon: 'warning',
         title: 'Tray Not Eligible',
-        text: `Tray "${bcode}" has status "${d.status || d.raw_status}". Only trays with status 'Polyhouse' or 'Ready to Sale' can be moved.`,
+        text: `Tray "${bcode}" has status "${d.status || d.raw_status}". Only trays with status 'Polyhouse', 'Ready for Grafting' or 'Ready to Sale' can be moved.`,
         confirmButtonColor: '#4f46e5'
       });
       return;
@@ -1100,6 +1100,8 @@ $(function () {
         stBadge = '<span class="tray-badge-pill pill-openstock"><i class="fa fa-store mr-1"></i>Open Stock</span>';
       } else if (st === 'polyhouse' || !st) {
         stBadge = '<span class="tray-badge-pill pill-polyhouse"><i class="fa fa-warehouse mr-1"></i>Polyhouse</span>';
+      } else if (st === 'ready for grafting') {
+        stBadge = '<span class="tray-badge-pill pill-default" style="background:#f3e8ff;color:#7e22ce;"><i class="fa fa-cut mr-1"></i>Ready for Grafting</span>';
       } else {
         stBadge = `<span class="tray-badge-pill pill-default">${esc(t.status)}</span>`;
       }

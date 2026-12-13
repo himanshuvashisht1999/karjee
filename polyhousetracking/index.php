@@ -2793,7 +2793,7 @@ $(function(){
             sc['Ready to Sale'] = rtsTrays;
           }
           if (occTrays === 0) {
-            ['Polyhouse', 'Open Stock', 'Ready to Sale'].forEach(k => {
+            ['Polyhouse', 'Ready for Grafting', 'Open Stock', 'Ready to Sale'].forEach(k => {
               if (sc[k] !== undefined) sc[k] = 0;
             });
           }
@@ -2920,6 +2920,7 @@ $(function(){
     // 4. Other lifecycle / tracking statuses from status_counts / sc
     const statusDefs = [
       { key: 'Polyhouse', label: 'Polyhouse', cls: 'ph-sc-polyhouse', icon: 'fa-seedling' },
+      { key: 'Ready for Grafting', label: 'Ready for Grafting', cls: 'ph-sc-grafting', icon: 'fa-cut' },
       { key: 'Open Stock', label: 'Open Stock', cls: 'ph-sc-open', icon: 'fa-box-open' },
       { key: 'Internal Dispatch', label: 'Internal Dispatch', cls: 'ph-sc-internal', icon: 'fa-exchange-alt' },
       { key: 'Loaded', label: 'Loaded', cls: 'ph-sc-loaded', icon: 'fa-dolly-flatbed' },

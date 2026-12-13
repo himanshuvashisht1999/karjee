@@ -294,7 +294,8 @@ if ($action === 'bedwisereport') {
                     THEN 1 ELSE 0 END
                 ) AS root_trays,
                 SUM(CASE WHEN p.status = 'Polyhouse' THEN 1 ELSE 0 END) AS count_polyhouse,
-                SUM(CASE 
+                SUM(CASE WHEN p.status = 'Ready for Grafting' THEN 1 ELSE 0 END) AS count_ready_for_grafting,
+                SUM(CASE
                     WHEN (p.status IN ('Readytosale', 'Ready to sale', 'ReadyToSale') OR (p.growth_stage = 'ReadyToSale' AND p.status IN ('Polyhouse', 'OpenStock', 'Open Stock')))
                      AND p.status NOT IN ('Internal Dispatch', 'Final Dispatch', 'Grafting', 'Move for Grafting', 'Healing', 'Hardening', 'Clip Stick Removal', 'Removed', 'Grafted', 'Empty After Shifting', 'Empty After Grafting')
                      AND (p.health_status = 'Healthy' OR p.health_status IS NULL OR p.health_status = '')
@@ -534,6 +535,7 @@ if ($action === 'bedwisereport') {
             'scion_trays'=>min((int)($r['scion_trays'] ?? 0), $occTrays),
             'status_counts'=>[
                 'Polyhouse' => min((int)$r['count_polyhouse'], $occTrays),
+                'Ready for Grafting' => min((int)$r['count_ready_for_grafting'], $occTrays),
                 'Ready to Sale' => $rtsTrays,
                 'Open Stock' => min((int)$r['count_openstock'], $occTrays),
                 'Internal Dispatch' => (int)$r['count_internal_dispatch'],

@@ -1362,6 +1362,16 @@ if ($action == "GetActiveFinalDispatchDates") {
             $key = [$r1, $r2, -intval($p['id'])];
             if ($bestKey === null || $key < $bestKey) { $bestKey = $key; $best = $p; }
         }
+        // Variety changed at allocation / dispatch (2026-12-13): the consumed row carries the new product but keeps
+        // the order line's soi_id, while the sales order line still has the old product. Fall back to that row.
+        if ($best === null && !empty($b['soi_id'])) {
+            foreach ($cands as $p) {
+                if (!fdsNumEq($p['soi_id'] ?? null, $b['soi_id'])) continue;
+                $st = fdsK($p['status']);
+                $key = [in_array($st, ['fulldispatch', 'dispatched'], true) ? 1 : ($st === 'allocated' ? 2 : 3), -intval($p['id'])];
+                if ($bestKey === null || $key < $bestKey) { $bestKey = $key; $best = $p; }
+            }
+        }
         $b['_poc'] = $best;
         // stock order used by the old joins: COALESCE(NULLIF(poc.allocated_stockorderno,''), poc.stockorderno, soi.stockorder_no)
         $b['_joinstk'] = $best
@@ -2049,10 +2059,13 @@ if ($action == "GetActiveFinalDispatchDates") {
         $hasPolyhousePlants = ($polyhousePlantQty > 0 || $readyPlantQty > 0);
 
         $effectiveDispatched = 0;
+        // 'FullDispatch' is what Mark Dispatch / Crop Loading write (2026-12-13: such lines were stuck in Ready to Loading)
         $isPhysicallyDispatched = (
-            $itemStatus === 'dispatched' || 
-            $consumedStatus === 'dispatched' || 
+            $itemStatus === 'dispatched' ||
+            $consumedStatus === 'dispatched' ||
             $itemStatus === 'final dispatch' ||
+            $itemStatus === 'fulldispatch' ||
+            $consumedStatus === 'fulldispatch' ||
             (!empty($item['dispatched_at']) && $item['dispatched_at'] !== '0000-00-00 00:00:00' && $item['dispatched_at'] !== '-')
         );
 
@@ -2527,7 +2540,8 @@ if ($action == "GetActiveFinalDispatchDates") {
         $isFullyDispatched = (
             strtolower(trim($orderItem['item_status'] ?? '')) === 'dispatched' || 
             strtolower(trim($orderItem['item_status'] ?? '')) === 'final dispatch' ||
-            strtolower(trim($allocationInfo['status'] ?? '')) === 'dispatched' ||
+            strtolower(trim($orderItem['item_status'] ?? '')) === 'fulldispatch' ||   // written by Mark Dispatch / Crop Loading (2026-12-13)
+            in_array(strtolower(trim($allocationInfo['status'] ?? '')), ['dispatched', 'fulldispatch'], true) ||
             !empty($allocationInfo['dispatchedat'])
         );
         $orderItem['is_fully_dispatched'] = $isFullyDispatched;

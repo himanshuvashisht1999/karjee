@@ -177,14 +177,18 @@
             function addMonth(m) {   // a month (yyyy-mm) in the list, in order
                 if ($ms.find('option[value="' + m + '"]').length) { return; }
                 var p = m.split('-'), $o = $('<option value="' + m + '">' + MONTHS[+p[1] - 1] + '-' + p[0] + '</option>'), done = false;
-                $ms.find('option').each(function () { if (!done && this.value > m) { $o.insertBefore(this); done = true; } });
+                $ms.find('option').each(function () { if (!done && this.value !== 'all' && this.value > m) { $o.insertBefore(this); done = true; } });
                 if (!done) { $ms.append($o); }
             }
+            // "All months" first when the page offers All dates (user, 2026-12-13: Grafting Plan)
+            var hasAll = extra.indexOf('all') >= 0;
+            if (hasAll) { $ms.append('<option value="all">All months</option>'); }
             var now = toDate(GF.today());
             for (var i = -3; i <= 6; i++) { addMonth(ymd(new Date(now.getFullYear(), now.getMonth() + i, 1)).substr(0, 7)); }
             $ms.val(GF.today().substr(0, 7));
 
             function fillWeeks() {
+                if ($ms.val() === 'all') { $ws.html('<option value="q:all">' + QUICK.all + '</option>'); return; }
                 var m = $ms.val(), first = m + '-01', p = m.split('-'), last = ymd(new Date(+p[0], +p[1], 0)), thisWeek = monday(GF.today());
                 var html = extra.map(function (k) { return '<option value="q:' + k + '">' + QUICK[k] + '</option>'; });
                 html.push('<option value="m:' + first + '|' + last + '">Whole month (' + GF.d(first) + ' to ' + GF.d(last) + ')</option>');
@@ -205,7 +209,14 @@
             // month + week lists from the dates in From / To
             function sync() {
                 var f = $f.val(), t = $t.val();
-                var m = f && t ? monthFor(f, t, false) : GF.today().substr(0, 7);   // all dates / today onwards: this month
+                if (hasAll && !f && !t) {   // All dates -> All months
+                    $ms.val('all');
+                    fillWeeks();
+                    $ws.val('q:all');
+                    $ff.add($tf).hide();
+                    return;
+                }
+                var m = f && t ? monthFor(f, t, false) : GF.today().substr(0, 7);   // today onwards: this month
                 addMonth(m);
                 $ms.val(m);
                 fillWeeks();
@@ -249,6 +260,7 @@
 
             $ms.on('change', function () {
                 var m = $ms.val(), wk = monday(GF.today());
+                if (m === 'all') { pick('q:all'); return; }
                 fillWeeks();
                 var first = $ws.find('option[value^="w:"]').first().val();
                 pick(m === GF.today().substr(0, 7) && $ws.find('option[value="w:' + wk + '|' + plus(wk, 6) + '"]').length ? 'w:' + wk + '|' + plus(wk, 6) : first);

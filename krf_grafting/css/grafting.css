@@ -778,7 +778,8 @@ table.gf-table td.gp-oc { white-space: nowrap; max-width: 260px; overflow: hidde
 .gf-page table.gf-table tr.gx-total td { background: #eef5ee; border-top: 2px solid #1b5e20; }
 .gp-ready { display: block; font-size: 11.5px; font-weight: 700; color: #1b5e20; white-space: nowrap; }
 .gp-ready.none { color: #b45309; }
-.al-notready { display: block; font-size: 12px; font-weight: 700; color: #b91c1c; white-space: normal; line-height: 1.3; margin-top: 2px; }
+.al-notready { display: block; font-size: 10.5px; font-weight: 600; color: #b91c1c; white-space: normal; line-height: 1.25; margin-top: 2px; cursor: help;
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
 /* Grafted Tray Stages (grafted_stages.php) */
 .gs-boxes { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 0; }

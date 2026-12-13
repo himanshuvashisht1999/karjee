@@ -160,8 +160,10 @@
             var freeTitle = 'Plants ' + GF.n(b.plants) + ' in ' + GF.n(b.trays) + ' trays of ' + b.tray_size + ': Ready for Grafting ' + GF.n(b.ready_plants) + ' (' + GF.n(b.ready_trays) + ' trays), not ready ' +
                 GF.n(b.poly_plants) + ' (' + GF.n(b.poly_trays) + ' trays)' + (b.other ? '; ' + GF.n(b.other) + ' ready plants given to other demands' : '');
             // sql 36: only Ready for Grafting plants can be allocated; trays not marked are shown in red
-            var notReady = b.poly_trays ? '<span class="al-notready"><i class="fa fa-exclamation-triangle"></i> ' + GF.n(b.poly_trays) + ' tray' + (b.poly_trays > 1 ? 's' : '') +
-                ' not Ready for Grafting. ' + (b.free > 0 ? 'Mark them to allocate them too.' : 'You cannot allocate. First make their status Ready for Grafting.') + '</span>' : '';
+            // short text (user 2026-12-13): max 2 lines, full instruction in the tooltip
+            var notReady = b.poly_trays ? '<span class="al-notready" title="' + GF.esc(GF.n(b.poly_trays) + ' trays are not Ready for Grafting. ' +
+                (b.free > 0 ? 'Mark them Ready for Grafting to allocate them too.' : 'You cannot allocate. First make their status Ready for Grafting.')) + '">' +
+                '<i class="fa fa-exclamation-triangle"></i> ' + GF.n(b.poly_trays) + ' tray' + (b.poly_trays > 1 ? 's' : '') + ' not Ready for Grafting</span>' : '';
             body.push('<tr class="al-row" data-s="' + GF.esc([b.bed || 'No bed', b.polyhouse, b.location].join(' ').toLowerCase()) + '"><td class="al-bed">' + GF.esc(b.bed || 'No bed') + '</td>' +
                 '<td>' + GF.d(b.due_from).substr(0, 5) + (b.due_to !== b.due_from ? ' – ' + GF.d(b.due_to).substr(0, 5) : '') + '</td>' +
                 '<td class="num" title="' + GF.esc(freeTitle) + '"><b>' + GF.n(b.free) + '</b><div class="muted small">' + GF.n(b.other ? Math.floor(b.free / (b.tray_size || 1)) : b.ready_trays) + ' ready trays of ' + b.tray_size + '</div>' + notReady + '</td>' +

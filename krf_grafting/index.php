@@ -20,7 +20,7 @@ $gfTo = date('Y-m-d', strtotime('sunday this week'));
         <div class="gf-bar">
             <div class="gf-field">
                 <label for="fFrom">Grafting date from</label>
-                <input type="date" class="form-control" id="fFrom" data-wf="today" value="<?php echo $gfFrom; ?>">
+                <input type="date" class="form-control" id="fFrom" data-wf="all,today" value="<?php echo $gfFrom; ?>">
             </div>
             <div class="gf-field">
                 <label for="fTo">To</label>
@@ -37,6 +37,10 @@ $gfTo = date('Y-m-d', strtotime('sunday this week'));
             <div class="gf-field grow">
                 <label for="fSearch">Search</label>
                 <input type="search" class="form-control" id="fSearch" placeholder="Order number, product or client">
+            </div>
+            <div class="gf-field">
+                <label for="fCrop">Crop</label>
+                <select class="form-control" id="fCrop"><option value="">All crops</option></select>
             </div>
             <div class="gf-field">
                 <label for="fDemand">Demand</label>

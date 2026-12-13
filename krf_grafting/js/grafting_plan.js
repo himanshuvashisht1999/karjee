@@ -25,12 +25,30 @@
         return Object.keys(s).sort();
     }
 
+    // "All months" (user, 2026-12-13): no dates picked -> a wide range, so demands and details use every date
+    var ALL_FROM = '2000-01-01', ALL_TO = '2099-12-31';
+    function isAll() { return !!data.all || (data.from === ALL_FROM && data.to === ALL_TO); }
+    function daysText() { return isAll() ? 'all dates' : GF.d(data.from) + ' to ' + GF.d(data.to); }
+
+    /** Crop of an order for the Crop filter (crop name, else product name). */
+    function cropOf(o) { return String(o.crop || o.product_name || '').trim().toUpperCase(); }
+    function fillCrops() {
+        var $c = $('#fCrop'), keep = $c.val(), seen = {};
+        data.orders.forEach(function (o) { var c = cropOf(o); if (c) { seen[c] = (seen[c] || 0) + 1; } });
+        var list = Object.keys(seen).sort();
+        if (keep && !seen[keep]) { list.unshift(keep); seen[keep] = 0; }   // keep the choice even if this range has none
+        $c.html('<option value="">All crops</option>' + list.map(function (c) {
+            return '<option value="' + GF.esc(c) + '">' + GF.esc(c) + ' (' + seen[c] + ')</option>';
+        }).join('')).val(keep || '');
+    }
+
     function load() {
-        var from = $('#fFrom').val(), to = $('#fTo').val();
+        var from = $('#fFrom').val(), to = $('#fTo').val(), all = !from && !to;
         $('#gfBody').html('<div class="gf-empty"><i class="fa fa-spinner fa-spin"></i> Loading…</div>');
         $('#gfFoot').empty();
-        GF.post({ action: 'plan', from: from, to: to, match: $('#fMatch').val() }).done(function (r) {
+        GF.post({ action: 'plan', from: all ? ALL_FROM : from, to: all ? ALL_TO : to, all: all ? 1 : 0, match: $('#fMatch').val() }).done(function (r) {
             data = r.data;
+            fillCrops();
             render();
         }).fail(function (m) {
             $('#gfBody').html('<div class="gf-empty gf-warn">' + GF.esc(m) + '</div>');
@@ -39,9 +57,10 @@
     }
 
     function filtered() {
-        var q = $('#fSearch').val().trim().toLowerCase(), ds = $('#fDemand').val();
+        var q = $('#fSearch').val().trim().toLowerCase(), ds = $('#fDemand').val(), crop = $('#fCrop').val();
         return data.orders.filter(function (o) {
-            if (q && (o.stockorder_no + ' ' + (o.product_name || '') + ' ' + (o.display_name || '') + ' ' + (o.client_name || '') + ' ' + (o.psono || '')).toLowerCase().indexOf(q) < 0) { return false; }
+            if (crop && cropOf(o) !== crop) { return false; }
+            if (q &&(o.stockorder_no + ' ' + (o.product_name || '') + ' ' + (o.display_name || '') + ' ' + (o.client_name || '') + ' ' + (o.psono || '')).toLowerCase().indexOf(q) < 0) { return false; }
             if (ds && demandState(o) !== ds) { return false; }
             return true;
         });
@@ -109,7 +128,7 @@
         });
         if (!shown.length) {
             rows.push('<tr><td colspan="14" class="gf-empty">' + (data.orders.length ? 'No order matches the filters.' :
-                'No grafted order has root or scion trays due for grafting between ' + GF.d(data.from) + ' and ' + GF.d(data.to) + '.') + '</td></tr>');
+                'No grafted order has root or scion trays due for grafting (' + daysText() + ').') + '</td></tr>');
         }
         var any = function (s) { return anyDate(s) ? ' <small>(any date)</small>' : ''; };
         $('#gfFoot').empty();
@@ -130,7 +149,7 @@
         shown = filtered();
         if (view === 'table') {
             renderTable();
-            $('#gfCount').text('Showing ' + shown.length + ' of ' + data.orders.length + ' grafted orders · grafting dates ' + GF.d(data.from) + ' to ' + GF.d(data.to) +
+            $('#gfCount').text('Showing ' + shown.length + ' of ' + data.orders.length + ' grafted orders · grafting dates ' + daysText() +
                 ' · click an order to see its trays and demands');
             if (openNo) { loadDetail(openNo); }
             return;
@@ -171,7 +190,7 @@
         });
         if (!shown.length) {
             html.push('<div class="gf-empty">' + (data.orders.length ? 'No order matches the filters.' :
-                'No grafted order has root or scion trays due for grafting between ' + GF.d(data.from) + ' and ' + GF.d(data.to) + '.') + '</div>');
+                'No grafted order has root or scion trays due for grafting (' + daysText() + ').') + '</div>');
             $('#gfFoot').empty();
         } else {
             $('#gfFoot').html('<div class="gp-card gp-sum"><div class="gp-top"><div class="gp-what"><b>Total (' + shown.length + ' orders)</b></div></div>' +
@@ -181,7 +200,7 @@
                 '</div></div>');
         }
         $('#gfBody').html(html.join(''));
-        $('#gfCount').text('Showing ' + shown.length + ' of ' + data.orders.length + ' grafted orders · grafting dates ' + GF.d(data.from) + ' to ' + GF.d(data.to) +
+        $('#gfCount').text('Showing ' + shown.length + ' of ' + data.orders.length + ' grafted orders · grafting dates ' + daysText() +
             ' · click an order to see its trays and demands');
         if (openNo) { loadDetail(openNo); }
     }
@@ -212,7 +231,7 @@
                     '<td><span class="gf-badge ' + (x.status === 'Cancelled' ? 'cancel' : 'open') + '">' + GF.esc(x.status) + '</span></td>' +
                     '<td>' + GF.esc(x.created_by) + '</td></tr>';
             }).join('') : '<tr><td colspan="7" class="muted">No demand yet.</td></tr>';
-            $box.html('<div class="gf-detail"><div><h6>Trays of this order due ' + GF.d(data.from) + ' to ' + GF.d(data.to) +
+            $box.html('<div class="gf-detail"><div><h6>Trays of this order due ' + daysText() +
                 (matchMode() !== 'both' ? ' <span class="muted">(' + (matchMode() === 'root' ? 'scion' : 'root') + ': any date)</span>' : '') + '</h6>' +
                 '<div class="gp-scroll"><table class="gf-mini"><thead><tr><th>Grafting date</th><th>Side</th><th>Root / scion name</th><th class="num">Plants per tray</th><th class="num">Trays</th><th class="num">Plants</th><th class="num" title="Trays marked Ready for Grafting by the polyhouse">Ready trays</th></tr></thead><tbody>' + t1 + '</tbody></table></div></div>' +
                 '<div><h6>Demands for this order</h6><div class="gp-scroll"><table class="gf-mini"><thead><tr><th>Demand no.</th><th>Demand date</th><th>Grafting date</th><th class="num">Plants</th><th class="num">Root</th><th class="num">Scion</th><th>Status</th><th>Made by</th></tr></thead><tbody>' + t2 + '</tbody></table></div></div></div>');
@@ -330,21 +349,22 @@
             rows.push([i + 1, allDates(o).map(GF.d).join(' '), o.dispatch_date ? GF.d(o.dispatch_date) : '', o.stockorder_no, o.display_name || o.product_name, o.client_name, o.order_qty,
                 o.root.plants, o.root.ready || 0, o.scion.plants, o.scion.ready || 0, o.demanded_here.root, o.demanded_here.scion, o.root_free, o.scion_free]);
         });
-        GF.csv('grafting_plan_' + data.from + '_to_' + data.to + '.csv', rows);
+        GF.csv('grafting_plan_' + (isAll() ? 'all_dates' : data.from + '_to_' + data.to) + '.csv', rows);
     }
 
     $(function () {
         load();
         $('#btnReload').on('click', load);
         $('#fFrom, #fTo').on('change', function () {
-            if ($('#fFrom').val() && $('#fTo').val()) { openNo = ''; load(); }
+            var f = $('#fFrom').val(), t = $('#fTo').val();
+            if ((f && t) || (!f && !t)) { openNo = ''; load(); }   // both empty = All months
         });
         $('#fSearch').on('input', render);
-        $('#fDemand').on('change', render);
+        $('#fDemand, #fCrop').on('change', render);
         $('#fMatch').on('change', function () { openNo = ''; load(); });
         $('#btnClear').on('click', function () {
             var mChanged = $('#fMatch').val() !== 'root';
-            $('#fSearch').val(''); $('#fDemand').val(''); $('#fMatch').val('root');
+            $('#fSearch').val(''); $('#fDemand').val(''); $('#fCrop').val(''); $('#fMatch').val('root');
             var d = new Date(), w = d.getDay();   // back to this week (Monday to Sunday)
             d.setDate(d.getDate() - (w === 0 ? 6 : w - 1));
             var t = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);

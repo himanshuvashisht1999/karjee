@@ -1882,6 +1882,23 @@ function getOrderGroupColor($psono) {
         $psono = trim($row['psono'] ?? '');
         $orderLocations = $delivLocations[$psono] ?? [];
         
+        // Short address (user 2026-12-13): first 2 places, "+N more" opens the full list
+        if (!function_exists('krfShortAddrHtml')) {
+            function krfShortAddrHtml(array $list, int $show = 2) {
+                $full = htmlspecialchars(implode('; ', $list));
+                if (count($list) <= $show) {
+                    return '<span class="text-dark fw-medium" style="font-size:0.82rem;">' . $full . '</span>';
+                }
+                $short = htmlspecialchars(implode('; ', array_slice($list, 0, $show)));
+                $more  = count($list) - $show;
+                return '<span class="text-dark fw-medium" style="font-size:0.82rem;" title="' . $full . '">'
+                     . '<span class="addr-short">' . $short . '</span>'
+                     . '<span class="addr-full" style="display:none;">' . $full . '</span>'
+                     . ' <a href="javascript:void(0)" class="fw-bold text-primary text-decoration-none" style="font-size:0.76rem;white-space:nowrap;" '
+                     . 'data-more="+' . $more . ' more" onclick="var p=this.parentNode,s=p.querySelector(\'.addr-short\'),f=p.querySelector(\'.addr-full\'),o=f.style.display===\'none\';'
+                     . 'f.style.display=o?\'inline\':\'none\';s.style.display=o?\'none\':\'inline\';this.textContent=o?\'Show less\':this.dataset.more;">+' . $more . ' more</a></span>';
+            }
+        }
         $locDisplayList = [];
         foreach ($orderLocations as $loc) {
             $fullAddr = trim($loc['deliveryaddress'] ?? '');
@@ -2358,9 +2375,7 @@ function getOrderGroupColor($psono) {
                   </span>
                   <?php if (!empty($locDisplayList)): ?>
                     <span class="text-muted" style="font-size: 0.78rem;">Address:</span>
-                    <span class="text-dark fw-medium" style="font-size: 0.82rem;">
-                      <?php echo htmlspecialchars(implode('; ', $locDisplayList)); ?>
-                    </span>
+                    <?php echo krfShortAddrHtml($locDisplayList); ?>
                   <?php endif; ?>
 
                 <?php else: ?>
@@ -2369,9 +2384,7 @@ function getOrderGroupColor($psono) {
                       <i class="fa fa-truck me-1"></i> Delivery
                     </span>
                     <span class="text-muted" style="font-size: 0.78rem;">Address:</span>
-                    <span class="text-dark fw-medium" style="font-size: 0.82rem;">
-                      <?php echo htmlspecialchars(implode('; ', $locDisplayList)); ?>
-                    </span>
+                    <?php echo krfShortAddrHtml($locDisplayList); ?>
                   <?php else: ?>
                     <span class="badge bg-danger-subtle text-danger border border-danger-subtle px-2 py-1" style="font-size: 0.76rem;">
                       <i class="fa fa-exclamation-triangle me-1"></i> Missing Address

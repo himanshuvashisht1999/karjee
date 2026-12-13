@@ -1458,6 +1458,19 @@ if($action=="GetClientCreditNotes"){
 	    'message' => 'No update performed'
 	];
 
+	// Customer advance money and advance moves are not "unallocated payments": they are used from the Customer Ledger / bill screen
+	$caChk = $krfconn->prepare("SELECT purposeofpayment, advanceamount, invoiceno FROM advance_payment_transactions WHERE sno = ? LIMIT 1");
+	$caSno = (int)$unallocatedbsno;
+	$caChk->bind_param('i', $caSno);
+	$caChk->execute();
+	$caRow = $caChk->get_result()->fetch_assoc();
+	$caChk->close();
+	if ($caRow && (in_array((string)$caRow['purposeofpayment'], ['customeradvance', 'advanceapply', 'advancetransfer'], true)
+	        || (float)$caRow['advanceamount'] <= 0 || trim((string)$caRow['invoiceno']) !== '')) {
+	    echo json_encode(['status' => 'error', 'message' => 'This payment is customer advance money (or already on an order). Use it from the Customer Ledger or the bill screen (Use Customer Advance).']);
+	    exit;
+	}
+
 	// Get provisional sales orders
 	$provorder = getProvisionalSalesOrders($krfconn, $companyid, $subcompanyid, $projectid, "id", $toallocatedbsno);
 	if (count($provorder) > 0 && $unallocatedbsno) {
@@ -1586,11 +1599,15 @@ if($action=="CheckUTRExist"){
 }else if($action=="RemoveAllocation"){
     $sno = $_POST['sno'] ?? 0;
     
-    $sql = "UPDATE advance_payment_transactions SET invoiceno = '', allocated_datetime = NULL WHERE sno = ? AND (tedit IS NULL OR tedit = '')";
+    // Advance moves (customer advance / order to order) come in pairs: unlinking one side would break the pair
+    $sql = "UPDATE advance_payment_transactions SET invoiceno = '', allocated_datetime = NULL WHERE sno = ? AND (tedit IS NULL OR tedit = '')
+            AND IFNULL(purposeofpayment, '') NOT IN ('customeradvance', 'advanceapply', 'advancetransfer')";
     $stmt = $krfconn->prepare($sql);
     $stmt->bind_param("i", $sno);
-    
-    if($stmt->execute()){
+
+    if($stmt->execute() && $stmt->affected_rows === 0){
+        echo json_encode(["status" => "error", "message" => "Nothing changed. An advance move or customer advance entry cannot be unlinked here: cancel it on the bill screen or the Customer Ledger."]);
+    } else if($stmt->affected_rows >= 0 && !$stmt->errno){
         echo json_encode(["status" => "success", "message" => "Allocation removed successfully."]);
     } else {
         echo json_encode(["status" => "error", "message" => "Failed to remove allocation: " . $stmt->error]);

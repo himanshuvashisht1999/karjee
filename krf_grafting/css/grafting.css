@@ -774,7 +774,7 @@ table.gf-table td.gp-oc { white-space: nowrap; max-width: 260px; overflow: hidde
 .sv-item { cursor: pointer; display: block; margin: 0; }
 .sv-item .sv-chk { width: 16px; height: 16px; vertical-align: -3px; margin-right: 4px; }
 .sv-item:has(.sv-chk:checked) { border-color: #1b5e20; background: #eef7ee; }
-/* Mark Ready for Grafting (sql 36) + "ready" figures on the Grafting Plan / Allocation */
+/* "Ready for Grafting" (sql 36) figures on the Grafting Plan / Allocation */
 .gf-page table.gf-table tr.gx-total td { background: #eef5ee; border-top: 2px solid #1b5e20; }
 .gp-ready { display: block; font-size: 11.5px; font-weight: 700; color: #1b5e20; white-space: nowrap; }
 .gp-ready.none { color: #b45309; }

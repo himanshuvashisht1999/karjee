@@ -577,6 +577,12 @@ function sendPaymentVerifiedSalesInvoiceWhatsApp($krfconn, $psono = '', $sno = 0
     $sno = intval($sno);
 
     if (empty($psono) && $sno <= 0) return false;
+    if ($sno > 0) {
+        // Customer advance (not for one order): no order / bill details to send
+        $caQ = $db->query("SELECT purposeofpayment FROM advance_payment_transactions WHERE sno = " . (int)$sno . " LIMIT 1");
+        $caR = $caQ ? $caQ->fetch_assoc() : null;
+        if ($caR && in_array((string)$caR['purposeofpayment'], ['customeradvance', 'advanceapply'], true)) return false;
+    }
 
     try {
         $data = null;
@@ -1146,6 +1152,18 @@ if ($action == "update_receipt") {
     $advanceamount = isset($_POST['advanceamount']) ? floatval($_POST['advanceamount']) : null;
     if ($sno <= 0) {
         sendJsonResponse(['status' => 'error', 'message' => 'Invalid payment record ID.']);
+    }
+    // Customer advance money / advance moves: not attached to an order here, and amount fixed once verified
+    $caQ = $krfconn->query("SELECT purposeofpayment, verification, advanceamount FROM advance_payment_transactions WHERE sno = {$sno} LIMIT 1");
+    $caR = $caQ ? $caQ->fetch_assoc() : null;
+    if ($caR && in_array((string)$caR['purposeofpayment'], ['advanceapply', 'advancetransfer'], true)) {
+        sendJsonResponse(['status' => 'error', 'message' => 'This is an advance move between orders / customer advance. It cannot be edited; cancel it on the bill screen instead.']);
+    }
+    if ($caR && (string)$caR['purposeofpayment'] === 'customeradvance') {
+        $psono = '';   // stays customer advance (use it on orders from the Customer Ledger / bill screen)
+        if (strtolower((string)$caR['verification']) === 'verified' && $advanceamount !== null && abs($advanceamount - (float)$caR['advanceamount']) > 0.009) {
+            sendJsonResponse(['status' => 'error', 'message' => 'This customer advance is already verified, so its amount cannot be changed. Cancel it on the Customer Ledger and enter it again.']);
+        }
     }
 
     // Resolve transaction details from DB if missing

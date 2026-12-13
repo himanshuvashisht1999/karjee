@@ -348,8 +348,10 @@ function getUTRColor($utr) {
                   </td>
                   <td class="text-center">
                     <div class="btn-group gap-1">
-                      <?php if ($isAllocated): ?>
-                        <button class="btn btn-action-round text-danger" title="Remove Allocation" 
+                      <?php if (in_array((string)($row['purposeofpayment'] ?? ''), ['customeradvance', 'advanceapply', 'advancetransfer'], true)): ?>
+                        <span class="badge bg-light text-dark border" title="Customer advance / advance move: managed on the Customer Ledger and the bill screen"><?php echo ($row['purposeofpayment'] ?? '') === 'customeradvance' ? 'Customer advance' : 'Advance move'; ?></span>
+                      <?php elseif ($isAllocated): ?>
+                        <button class="btn btn-action-round text-danger" title="Remove Allocation"
                                 onclick="removePaymentAllocation(<?php echo $row['sno']; ?>)">
                           <i class="fa fa-unlink"></i>
                         </button>

@@ -2158,7 +2158,7 @@ if ($action === 'move_trays') {
             // Do not alter polyhouseid, locationid, or bed_no.
             $osPhUpd = "";
 
-            // Ready for Grafting: only the status changes (same as the Mark Ready for Grafting page); the tray stays a polyhouse tray
+            // Ready for Grafting: only the status changes (also used by the Ready for Grafting button); the tray stays a polyhouse tray
             $stageUpd = ($movement_reason === 'Ready for Grafting') ? "" : "workingstatus = '{$reasonEsc}', growth_stage = '{$reasonEsc}',";
             $updPlantSql = "
                 UPDATE krf_polyhouse_plant_details

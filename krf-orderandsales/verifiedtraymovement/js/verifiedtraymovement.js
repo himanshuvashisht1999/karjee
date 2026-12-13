@@ -2145,6 +2145,126 @@ $(function () {
     });
   };
 
+  // 7b. Ready for Grafting (user, 2026-12-12): button beside "Mark as Ready to Sell", no separate page.
+  // The checked trays still in 'Polyhouse' get status 'Ready for Grafting' (same server action as the movement reason).
+  window.triggerMarkReadyForGrafting = function () {
+    if (scannedTraysList.length === 0 || !currentActiveBatch) {
+      Swal.fire('No Trays', 'Please scan at least 1 tray first.', 'info');
+      return;
+    }
+
+    const b = currentActiveBatch;
+    const checkedTrays = scannedTraysList.filter(t => t.is_checked === true);
+    if (checkedTrays.length === 0) {
+      Swal.fire({
+        icon: 'warning',
+        title: 'Select Trays First',
+        html: 'Please check the trays that are <b>Ready for Grafting</b> in the grid, or select all active trays.',
+        confirmButtonColor: '#7e22ce',
+        confirmButtonText: '<i class="fa fa-check-double mr-1"></i> Select All Active Trays',
+        showCancelButton: true,
+        cancelButtonColor: '#64748b',
+        cancelButtonText: 'Cancel'
+      }).then((res) => {
+        if (res.isConfirmed) {
+          toggleSelectAllTrays(true);
+        }
+      });
+      return;
+    }
+
+    const trays = checkedTrays.filter(t => (t.status || '').trim().toLowerCase() === 'polyhouse');
+    const skipped = checkedTrays.length - trays.length;
+    if (trays.length === 0) {
+      Swal.fire({
+        icon: 'info',
+        title: 'Nothing to Mark',
+        html: 'None of the checked trays is in <b>Polyhouse</b> status. Only Polyhouse trays can be marked <b>Ready for Grafting</b>.',
+        confirmButtonColor: '#7e22ce'
+      });
+      return;
+    }
+
+    const plants = trays.reduce((s, t) => s + (calculateActualPlantInTray(t) || 0), 0);
+    let promptMsg = `Mark <b>${trays.length} tray(s)</b> from Bed <b>${esc(b.bed_no)}</b> as <b>Ready for Grafting</b>?`;
+    if (plants > 0) promptMsg += `<br><small class="text-muted">${plants.toLocaleString()} plants</small>`;
+    if (skipped > 0) promptMsg += `<br><br><small class="text-muted">${skipped} checked tray(s) are not in Polyhouse status and stay as they are.</small>`;
+
+    Swal.fire({
+      title: 'Mark Ready for Grafting?',
+      html: promptMsg,
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonColor: '#7e22ce',
+      cancelButtonColor: '#64748b',
+      confirmButtonText: '<i class="fa fa-check mr-1"></i> Yes, Ready for Grafting'
+    }).then((res) => {
+      if (!res.isConfirmed) return;
+
+      const $btn = $('#btnExecuteRfg');
+      const origText = $btn.html();
+      $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i> Marking...');
+
+      const postData = {
+        mode: 'scanned_only',
+        bed_no: b.bed_no,
+        locationid: b.locationid,
+        polyhouseid: b.polyhouseid,
+        stockorder_no: b.stockorder_no,
+        productid: b.productid,
+        stock_status: b.status,
+        trays_to_move: trays.length,
+        movement_reason: 'Ready for Grafting',
+        custom_narration: $.trim($('#inputCustomNarration').val() || ''),
+        selected_barcodes: trays.map(t => t.barcode),
+        selected_plant_ids: trays.map(t => t.polyhouseplantid)
+      };
+
+      $.post('modal/verifiedtraymovement_modal.php?action=move_trays', postData, function (response) {
+        $btn.prop('disabled', false).html(origText);
+
+        if (response.status === 'success') {
+          trays.forEach(t => {
+            t.status = 'Ready for Grafting';
+            t.is_checked = false;
+          });
+          recordMovedTrays(trays, {
+            movement_reason: 'Ready for Grafting',
+            from_bed: b.bed_no,
+            target_bed_no: b.bed_no,
+            moved_by: response.moved_by || 'Admin',
+            moved_at: response.moved_at || '',
+            narration: postData.custom_narration || response.narration || '',
+            stockorder_no: b.stockorder_no,
+            productname: b.productname,
+            variety: b.variety
+          });
+
+          renderScannedGrid();
+          updateMovementReasonDropdown();
+
+          Swal.fire({
+            icon: 'success',
+            title: 'Ready for Grafting!',
+            html: `<b>${esc(response.message || (trays.length + ' tray(s) marked Ready for Grafting.'))}</b>`,
+            confirmButtonColor: '#7e22ce',
+            confirmButtonText: '<i class="fa fa-check mr-1"></i> OK'
+          });
+        } else {
+          Swal.fire({
+            icon: 'warning',
+            title: 'Cannot Mark Ready for Grafting',
+            html: esc(response.message || 'Failed to mark trays.'),
+            confirmButtonColor: '#f59e0b'
+          });
+        }
+      }, 'json').fail(function () {
+        $btn.prop('disabled', false).html(origText);
+        Swal.fire('Server Error', 'Failed to communicate with server.', 'error');
+      });
+    });
+  };
+
   // 8. Execute Plant Movement Form
   window.submitMovement = function () {
     if (scannedTraysList.length === 0 || !currentActiveBatch) {

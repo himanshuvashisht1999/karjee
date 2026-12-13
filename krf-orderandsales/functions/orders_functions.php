@@ -9,7 +9,7 @@ function getAdvancePaymentTransactions($conn, $companyid, $subcompanyid, $projec
     // Existing shortby logic
     if ($shortby != "all") {
         if($shortby == "unallocatedpayments") {
-            $where .= " AND (t.invoiceno IS NULL OR t.invoiceno = '')";
+            $where .= " AND (t.invoiceno IS NULL OR t.invoiceno = '') AND IFNULL(t.purposeofpayment, '') NOT IN ('customeradvance', 'advanceapply', 'advancetransfer')";
         } else {
             $where .= " AND t.$shortby = ?";
             $params[] = $shortbyvalue;
@@ -34,7 +34,7 @@ function getAdvancePaymentTransactions($conn, $companyid, $subcompanyid, $projec
         if ($_GET['filter_status'] == 'allocated') {
             $where .= " AND (t.invoiceno IS NOT NULL AND t.invoiceno <> '')";
         } else if ($_GET['filter_status'] == 'unallocated') {
-            $where .= " AND (t.invoiceno IS NULL OR t.invoiceno = '')";
+            $where .= " AND (t.invoiceno IS NULL OR t.invoiceno = '') AND IFNULL(t.purposeofpayment, '') NOT IN ('customeradvance', 'advanceapply', 'advancetransfer')";
         }
     }
 

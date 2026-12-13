@@ -8414,6 +8414,22 @@ if ($action == "GetActiveFinalDispatchDates") {
         echo json_encode($res);
         exit;
     }
+    // Customer advance used on / sent back from this order: both rows (order and customer advance) are cancelled together
+    if (($tx['purposeofpayment'] ?? '') === 'advanceapply') {
+        require_once(__DIR__ . "/../../krf_customer_ledger/functions/customer_advance_functions.php");
+        try {
+            $res = ca_cancel_move($krfconn, (int)$tx['sno'], $cancelRemark);
+            echo json_encode(["status" => "success", "message" => $res['message'], "sno" => (int)$tx['sno']]);
+        } catch (Throwable $e) {
+            echo json_encode(["status" => "error", "message" => $e->getMessage()]);
+        }
+        exit;
+    }
+    // A customer advance receipt is cancelled on the Customer Ledger page (it may already be used on orders)
+    if (($tx['purposeofpayment'] ?? '') === 'customeradvance') {
+        echo json_encode(["status" => "error", "message" => "This is customer advance money. Cancel it on the Customer Ledger page."]);
+        exit;
+    }
 
     // Update tedit='1', teditremark, and transaction_type='Cancel'
     $updStmt = $krfconn->prepare("

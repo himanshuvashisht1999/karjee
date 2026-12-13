@@ -286,9 +286,13 @@ if (!isset($loginroleid) || $loginroleid === "" || $loginroleid === null) {
           </p>
         </div>
       </div>
-      <div>
+      <div class="rts-btn-group">
         <button type="button" class="btn-action-rts" id="btnExecuteRts" onclick="triggerMarkReadyToSale()">
           <i class="fa fa-seedling"></i> Mark as Ready to Sell
+        </button>
+        <!-- Ready for Grafting (user, 2026-12-12): checked Polyhouse trays -> status 'Ready for Grafting' (no separate page) -->
+        <button type="button" class="btn-action-rts btn-action-rfg" id="btnExecuteRfg" onclick="triggerMarkReadyForGrafting()">
+          <i class="fa fa-scissors"></i> Ready for Grafting
         </button>
       </div>
     </div>

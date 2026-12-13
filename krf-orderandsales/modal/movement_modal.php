@@ -1633,7 +1633,7 @@ if ($action === 'move_trays') {
             }
 
             // 3. Update krf_polyhouse_plant_details
-            // Ready for Grafting: only the status changes (same as the Mark Ready for Grafting page); the tray stays a polyhouse tray
+            // Ready for Grafting: only the status changes (same as the Ready for Grafting button on Verified Tray Movement); the tray stays a polyhouse tray
             $stageUpd = ($movement_reason === 'Ready for Grafting') ? "" : "workingstatus = '{$reasonEsc}', growth_stage = '{$reasonEsc}',";
             $updPlantSql = "
                 UPDATE krf_polyhouse_plant_details

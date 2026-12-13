@@ -135,8 +135,9 @@ $esc_dateto = $krfconn->real_escape_string($dateto);
 
 $sql = "SELECT sno, paymentdate, advanceamount, utrnumber, sourceofpayment, purposeofpayment, receivedby, allocatedby, allocated_datetime, clientname, invoiceno, verification, verificationby 
         FROM advance_payment_transactions 
-        WHERE paymentdate BETWEEN '{$esc_datefrom}' AND '{$esc_dateto}' 
+        WHERE paymentdate BETWEEN '{$esc_datefrom}' AND '{$esc_dateto}'
           AND (tedit IS NULL OR tedit = '')
+          AND IFNULL(purposeofpayment, '') NOT IN ('advanceapply', 'advancetransfer')   -- moves between orders / customer advance: no new money
         ORDER BY paymentdate DESC, sno DESC";
 
 $res = $krfconn->query($sql);

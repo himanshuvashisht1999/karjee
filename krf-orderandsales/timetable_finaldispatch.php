@@ -2687,8 +2687,8 @@ if (file_exists($logoPath)) {
                                         <i class="fa fa-money-bill-wave me-1"></i> Auto-fill Cash (adminsystem)
                                     </button>
                                     <?php endif; ?>
-                                    <button type="button" class="btn btn-sm btn-outline-primary fw-bold px-2.5 py-1" id="dinv_btn_open_adv_transfer" title="Move advance from another order of the same farmer to this order">
-                                        <i class="fa fa-exchange-alt me-1"></i> Move Advance from Other Order
+                                    <button type="button" class="btn btn-sm btn-outline-primary fw-bold px-2.5 py-1" id="dinv_btn_open_cust_adv" title="Use the customer's advance (money received for the customer, not for one order) on this bill">
+                                        <i class="fa fa-wallet me-1"></i> Use Customer Advance
                                     </button>
                                     <button type="button" class="btn btn-sm btn-primary fw-bold px-3 py-1 shadow-xs" id="dinv_btn_open_receive_payment">
                                         <i class="fa fa-hand-holding-usd me-1"></i> Receive Balance Amount
@@ -2850,6 +2850,45 @@ if (file_exists($logoPath)) {
             <tbody></tbody>
           </table>
         </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Use customer advance on this order (krf_customer_ledger) -->
+<div class="modal fade" id="dinvCustAdvModal" tabindex="-1" role="dialog" aria-labelledby="dinvCustAdvModalLabel" aria-hidden="true" style="z-index: 1075;">
+  <div class="modal-dialog modal-lg modal-dialog-centered">
+    <div class="modal-content shadow-lg border-0" style="border-radius: 12px; overflow: hidden;">
+      <div class="modal-header py-2 px-3 text-white" style="background: #166534;">
+        <h5 class="modal-title fw-bold text-white mb-0 fs-6" id="dinvCustAdvModalLabel">
+          <i class="fa fa-wallet me-1"></i> Use Customer Advance
+          <span class="badge bg-white text-success ms-2" id="dinv_ca_badge" style="font-size: 11px;"></span>
+        </h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" data-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body p-3 text-dark" style="font-size: 13px;">
+        <div class="d-flex flex-wrap gap-3 mb-2">
+          <div>Customer: <b id="dinv_ca_farmer">-</b></div>
+          <div>This bill balance: <b id="dinv_ca_balance" class="text-danger">₹ 0.00</b></div>
+        </div>
+        <div class="p-2 rounded border mb-3" style="background:#f0fdf4;">
+          <div class="d-flex flex-wrap align-items-end gap-2">
+            <div>Customer advance free to use: <b id="dinv_ca_free" style="color:#166534;">₹ 0.00</b>
+              <div class="small text-muted" id="dinv_ca_unver"></div></div>
+            <div class="ms-auto" style="width:140px;"><label class="small mb-0" for="dinv_ca_amount">Amount to use</label>
+              <input type="number" class="form-control form-control-sm text-end" id="dinv_ca_amount" min="0" step="0.01"></div>
+            <button type="button" class="btn btn-sm btn-success fw-bold" id="dinv_ca_use_btn"><i class="fa fa-check me-1"></i>Use on this bill</button>
+          </div>
+        </div>
+        <div class="fw-bold mb-1">Other orders of this customer with unused advance</div>
+        <div class="small mb-2">Send it back to the customer advance, then use it on this bill. <span class="text-danger fw-bold">Red "Still to Bill"</span> = that order still needs its money.</div>
+        <div class="table-responsive border rounded">
+          <table class="table table-sm table-bordered align-middle mb-0 text-dark" id="dinvCustAdvOthers" style="font-size: 12.5px; white-space: nowrap;">
+            <thead class="table-light"><tr><th>Order No</th><th>Status</th><th class="text-end">Paid</th><th class="text-end">Billed</th><th class="text-end">Still to Bill</th><th class="text-end">Free</th><th style="width:110px;" class="text-end">Amount</th><th style="width:100px;"></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="small text-muted mt-2">To receive new advance money for this customer use Order &amp; Sales &gt; Customer Ledger &gt; Receive Advance.</div>
       </div>
     </div>
   </div>
@@ -15024,8 +15063,11 @@ $(document).ready(function() {
             let pAmt = parseFloat(p.advanceamount || 0);
             let pSource = p.sourceofpayment || 'Cash';
             let sourceBadge = '';
-            let isTransfer = (p.purposeofpayment || '') === 'advancetransfer';
-            if (isTransfer) {
+            let isCustAdv = (p.purposeofpayment || '') === 'advanceapply';
+            let isTransfer = (p.purposeofpayment || '') === 'advancetransfer' || isCustAdv;
+            if (isCustAdv) {
+                sourceBadge = `<span class="badge bg-light text-dark border px-2 py-1"><i class="fa fa-wallet me-1"></i>${pAmt < 0 ? 'Sent to Customer Advance' : 'Customer Advance Used'}</span>`;
+            } else if (isTransfer) {
                 sourceBadge = `<span class="badge bg-light text-dark border px-2 py-1"><i class="fa fa-exchange-alt me-1"></i>${pAmt < 0 ? 'Advance Moved Out' : 'Advance Moved In'}</span>`;
             } else if (pSource.toLowerCase().trim() === 'credit') {
                 sourceBadge = '<span class="badge bg-warning-subtle text-dark border border-warning-subtle px-2 py-1"><i class="fa fa-handshake me-1"></i>Credit (Pay Later)</span>';
@@ -15090,7 +15132,7 @@ $(document).ready(function() {
                         <button type="button" class="btn btn-xs btn-outline-danger py-0.5 px-2 dinv-remove-payment-btn"
                                 data-sno="${p.sno}"
                                 data-amt="${pAmt}"
-                                data-transfer="${isTransfer ? 1 : 0}"
+                                data-transfer="${isCustAdv ? 2 : (isTransfer ? 1 : 0)}"
                                 data-utr="${escapeHtml(p.utrnumber || p.paymentref_no || '')}" 
                                 data-date="${escapeHtml(pDate)}" 
                                 title="Cancel / Remove Wrong Payment">
@@ -16046,6 +16088,137 @@ $(document).ready(function() {
         });
     });
 
+    // ---------- Customer advance (krf_customer_ledger): use on this bill / send other orders' unused advance back ----------
+    const DINV_CA_AJAX = "../krf_customer_ledger/ajax/customer_ledger_ajax.php";
+
+    function dinvCaPsono() {
+        return currentInvoiceData?.order?.psono || $("#dinv_psono").val() || '';
+    }
+
+    function loadCustAdvance() {
+        let psono = dinvCaPsono();
+        const $tb = $("#dinvCustAdvOthers tbody");
+        let bal = dinvCurrentBillBalance();
+        $("#dinv_ca_badge").text('Order: ' + (psono || '-'));
+        $("#dinv_ca_balance").text(dinvTrfMoney(bal));
+        $("#dinv_ca_farmer").text('-');
+        $("#dinv_ca_free").text(dinvTrfMoney(0));
+        $("#dinv_ca_unver").text('');
+        $("#dinv_ca_amount").val('');
+        $("#dinv_ca_use_btn").prop("disabled", true);
+        $tb.html('<tr><td colspan="8" class="text-center py-3 text-muted"><i class="fa fa-spinner fa-spin me-1"></i> Loading...</td></tr>');
+        $.ajax({
+            url: DINV_CA_AJAX, type: "POST", dataType: "json", data: { action: "bill_info", psono: psono },
+            success: function(res) {
+                if (!res || !res.ok) {
+                    $tb.html(`<tr><td colspan="8" class="text-center py-3 text-danger">${escapeHtml(res?.message || 'Could not load the customer advance.')}</td></tr>`);
+                    return;
+                }
+                let free = parseFloat(res.free) || 0, unver = parseFloat(res.unverified) || 0;
+                $("#dinv_ca_farmer").text((res.clientname || '-') + ' (' + res.clientid + ')');
+                $("#dinv_ca_free").text(dinvTrfMoney(free)).data("free", free);
+                $("#dinv_ca_unver").text(unver > 0.009 ? dinvTrfMoney(unver) + ' more is waiting for verification (can be used after it is verified).' : '');
+                let def = bal > 0 ? Math.min(free, bal) : 0;
+                $("#dinv_ca_amount").val(def > 0 ? def.toFixed(2) : '').attr("max", free.toFixed(2));
+                $("#dinv_ca_use_btn").prop("disabled", free <= 0.009);
+                let others = Array.isArray(res.others) ? res.others : [];
+                if (!others.length) {
+                    $tb.html('<tr><td colspan="8" class="text-center py-3 text-muted">No other order of this customer has unused advance.</td></tr>');
+                    return;
+                }
+                $tb.empty();
+                others.forEach(o => {
+                    let f = parseFloat(o.free) || 0, unbilled = parseFloat(o.unbilled) || 0, short = unbilled > 0.009;
+                    $tb.append(`<tr>
+                        <td class="fw-bold">${escapeHtml(o.psono)}</td><td>${escapeHtml(o.status || '-')}</td>
+                        <td class="text-end">${dinvTrfMoney(o.paid)}</td><td class="text-end">${dinvTrfMoney(o.billed)}</td>
+                        <td class="text-end ${short ? 'text-danger fw-bold' : ''}">${dinvTrfMoney(unbilled)}</td>
+                        <td class="text-end fw-bold" style="color:#166534;">${dinvTrfMoney(f)}</td>
+                        <td><input type="number" class="form-control form-control-sm text-end py-0 dinv-ca-ret-amt" min="0" step="0.01" max="${f.toFixed(2)}" value="${f.toFixed(2)}"></td>
+                        <td><button type="button" class="btn btn-sm btn-outline-success fw-bold py-0 px-2 dinv-ca-ret-btn" data-psono="${escapeHtml(o.psono)}" data-free="${f.toFixed(2)}"><i class="fa fa-undo me-1"></i>Send back</button></td>
+                    </tr>`);
+                });
+            },
+            error: function() {
+                $tb.html('<tr><td colspan="8" class="text-center py-3 text-danger">Server error while loading the customer advance.</td></tr>');
+            }
+        });
+    }
+
+    $(document).on("click", "#dinv_btn_open_cust_adv", function(e) {
+        e.preventDefault();
+        if (!currentInvoiceData) {
+            Swal.fire("Notice", "Please open an invoice first.", "info");
+            return;
+        }
+        $("#dinvCustAdvModal").modal("show");
+        loadCustAdvance();
+    });
+
+    $(document).on("click", "#dinv_ca_use_btn", function(e) {
+        e.preventDefault();
+        let $btn = $(this);
+        let free = parseFloat($("#dinv_ca_free").data("free")) || 0;
+        let amount = Math.round((parseFloat($("#dinv_ca_amount").val()) || 0) * 100) / 100;
+        let psono = dinvCaPsono();
+        if (amount <= 0) { Swal.fire("Notice", "Enter the amount to use.", "info"); return; }
+        if (amount > free + 0.009) { Swal.fire("Notice", `Only ${dinvTrfMoney(free)} customer advance is free.`, "info"); return; }
+        Swal.fire({
+            title: "Use Customer Advance?",
+            html: `Use <b>${dinvTrfMoney(amount)}</b> of the customer advance on order <b>${escapeHtml(psono)}</b>?`,
+            icon: "question", showCancelButton: true, confirmButtonColor: "#166534", cancelButtonColor: "#6c757d",
+            confirmButtonText: "Yes, Use", cancelButtonText: "No"
+        }).then((r) => {
+            if (!r.isConfirmed) return;
+            $btn.prop("disabled", true);
+            $.ajax({
+                url: DINV_CA_AJAX, type: "POST", dataType: "json", data: { action: "apply", psono: psono, amount: amount.toFixed(2) },
+                success: function(res) {
+                    if (res && res.ok) {
+                        $("#dinvCustAdvModal").modal("hide");
+                        refreshDispatchPaymentHistory(null, null, null, function() {
+                            Swal.fire({ icon: "success", title: "Customer Advance Used", text: res.message, confirmButtonColor: "#166534" });
+                        });
+                    } else {
+                        $btn.prop("disabled", false);
+                        Swal.fire("Not Done", res?.message || "Could not use the customer advance.", "error");
+                    }
+                },
+                error: function() { $btn.prop("disabled", false); Swal.fire("Server Error", "Server error while using the customer advance.", "error"); }
+            });
+        });
+    });
+
+    $(document).on("click", ".dinv-ca-ret-btn", function(e) {
+        e.preventDefault();
+        let $btn = $(this);
+        let fromPsono = String($btn.data("psono") || '');
+        let free = parseFloat($btn.data("free")) || 0;
+        let amount = Math.round((parseFloat($btn.closest("tr").find(".dinv-ca-ret-amt").val()) || 0) * 100) / 100;
+        if (amount <= 0) { Swal.fire("Notice", "Enter the amount to send back.", "info"); return; }
+        if (amount > free + 0.009) { Swal.fire("Notice", `Only ${dinvTrfMoney(free)} is free on order ${fromPsono}.`, "info"); return; }
+        $btn.prop("disabled", true);
+        $.ajax({
+            url: DINV_CA_AJAX, type: "POST", dataType: "json", data: { action: "return", psono: fromPsono, amount: amount.toFixed(2) },
+            success: function(res) {
+                if (res && res.ok) {
+                    Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: res.message, showConfirmButton: false, timer: 2500 });
+                    loadCustAdvance();
+                } else {
+                    $btn.prop("disabled", false);
+                    Swal.fire("Not Done", res?.message || "Could not send the advance back.", "error");
+                }
+            },
+            error: function() { $btn.prop("disabled", false); Swal.fire("Server Error", "Server error while sending the advance back.", "error"); }
+        });
+    });
+
+    $(document).on("hidden.bs.modal", "#dinvCustAdvModal", function() {
+        if ($('#prepareDispatchInvoiceModal').hasClass('show') || $('#prepareDispatchInvoiceModal').is(':visible')) {
+            $('body').addClass('modal-open');
+        }
+    });
+
     // Keep the invoice modal scrollable when the advance move popup closes
     $(document).on("hidden.bs.modal", "#dinvAdvanceTransferModal", function() {
         if ($('#prepareDispatchInvoiceModal').hasClass('show') || $('#prepareDispatchInvoiceModal').is(':visible')) {
@@ -16066,13 +16239,16 @@ $(document).ready(function() {
             Swal.fire("Error", "Invalid payment transaction ID.", "error");
             return;
         }
-        let isTransferRow = String($btn.data("transfer")) === "1";
+        let isCustAdvRow = String($btn.data("transfer")) === "2";
+        let isTransferRow = String($btn.data("transfer")) === "1" || isCustAdvRow;
 
         Swal.fire({
             title: isTransferRow ? "Cancel Advance Move?" : "Cancel Payment Transaction?",
             html: `
                 <div class="text-start">
-                    ${isTransferRow
+                    ${isCustAdvRow
+                        ? `<p class="text-dark mb-2">This money was moved between this order and the customer advance. Cancelling it removes the entry from <b>both sides</b>, and the money goes back where it came from.</p>`
+                        : isTransferRow
                         ? `<p class="text-dark mb-2">This advance was moved between two orders of the same farmer. Cancelling it removes the move from <b>both orders</b>, and the advance goes back to the order it came from.</p>`
                         : `<p class="text-muted mb-2">Are you sure you want to cancel this payment transaction? This will mark the record as cancelled (<code>tedit=1</code>, <code>transaction_type=Cancel</code>) and remove it from invoice accounting calculations.</p>`}
                     <div class="p-2.5 bg-light rounded-3 border text-dark font-monospace small mb-3">

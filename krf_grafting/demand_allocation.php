@@ -77,7 +77,7 @@ $gfFrom = date('Y-m-d');
                 <div class="mb-2" id="alInfo"></div>
                 <div class="al-cards" id="alSum"></div>
                 <div id="alBeds"><div class="gf-empty"><i class="fa fa-spinner fa-spin"></i> Loading…</div></div>
-                <div class="muted mt-1">Type the plants to take from each bed. Only trays Ready for Grafting can be allocated (Polyhouse Type the plants to take from each bed. They must be full trays (or all free plants of the bed). The total can be more or less than the demand.gt; Mark Ready for Grafting). They must be full trays (or all ready plants of the bed). The total can be more or less than the demand.</div>
+                <div class="muted mt-1">Type the plants to take from each bed. Only trays Ready for Grafting can be allocated (Verified Tray Movement &gt; Ready for Grafting). They must be full trays (or all ready plants of the bed). The total can be more or less than the demand.</div>
                 <div class="al-veh mt-2" id="alVehBox">
                     <label class="sv-chk" for="alVeh"><input type="checkbox" id="alVeh"> Vehicle needed</label>
                     <div class="sv-body" id="alVehBody" style="display:none">

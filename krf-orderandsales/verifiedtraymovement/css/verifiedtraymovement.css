@@ -1150,6 +1150,20 @@
       transform: translateY(-1px);
       box-shadow: 0 6px 16px rgba(16, 185, 129, 0.4);
     }
+    /* Ready for Grafting button, beside Mark as Ready to Sell */
+    .rts-btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      justify-content: flex-end;
+    }
+    .btn-action-rts.btn-action-rfg {
+      background: linear-gradient(135deg, #7e22ce 0%, #a855f7 100%);
+      box-shadow: 0 4px 12px rgba(168, 85, 247, 0.3);
+    }
+    .btn-action-rts.btn-action-rfg:hover {
+      box-shadow: 0 6px 16px rgba(168, 85, 247, 0.4);
+    }
     .action-panel-quick.disabled-scope {
       background: #f8fafc;
       border-color: #cbd5e1;
@@ -1367,6 +1381,9 @@
         width: 100% !important;
         justify-content: center !important;
         padding: 12px !important;
+      }
+      .rts-btn-group {
+        flex-direction: column;
       }
       .btn-submit-movement {
         width: 100% !important;

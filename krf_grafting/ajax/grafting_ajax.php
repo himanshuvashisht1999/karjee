@@ -10,7 +10,6 @@
  *   alloc_vehicles   vehicles + freight from the beds' location to the grafting unit's location for the plants typed (sql 26)
  *   save_allocation  plants taken from each bed for a demand (Dispatch Management > Grafting Demand Allocation); optional vehicle -> krf_vehicletrip (Planned)
  *   loading_list  allocated demands with their beds, for Polyhouse > Grafting Demand Loading
- *   ready_scan / ready_mark / ready_undo / ready_list   Polyhouse > Mark Ready for Grafting (sql 36): a bed's Polyhouse trays -> Ready for Grafting
  *   stage_scan / stage_move / stage_undo / stage_list / stage_beds   Polyhouse > Grafted Tray Stages (sql 38): Hardening -> Clip Stick Removal -> Readytosale, Empty After Shifting
  *   scan_tray     a scanned tray: its location / polyhouse / bed (bed_no), the matching allocated bed and the trays that will move
  *   confirm_load  move those trays to 'Move for Grafting' (one row per tray in krf_graft_demand_loading, with sent_by / sent_at)
@@ -38,7 +37,6 @@ require_once dirname(__DIR__, 2) . '/connection.php';
 require_once dirname(__DIR__) . '/functions/graft_functions.php';
 require_once dirname(__DIR__) . '/functions/graft_reports.php';
 require_once dirname(__DIR__) . '/functions/graft_poly.php';
-require_once dirname(__DIR__) . '/functions/graft_ready.php';
 require_once dirname(__DIR__) . '/functions/graft_stage.php';
 
 gf_require_login();
@@ -331,7 +329,7 @@ try {
                 $where = $b['roottype'] . ' ' . $b['polyhouse'] . ' / ' . ($b['bed'] !== '' ? $b['bed'] : 'no bed') . ': ';
                 $errors[] = $b['poly_trays'] > 0 && $qty <= $b['free'] + $b['poly_plants']
                     ? $where . 'you cannot allocate ' . number_format($qty) . ' plants. Only ' . number_format($b['free']) . ' plants are Ready for Grafting; '
-                        . number_format($b['poly_trays']) . ' trays (' . number_format($b['poly_plants']) . ' plants) are not. First mark them Ready for Grafting (Polyhouse > Mark Ready for Grafting).'
+                        . number_format($b['poly_trays']) . ' trays (' . number_format($b['poly_plants']) . ' plants) are not. First mark them Ready for Grafting (Verified Tray Movement > Ready for Grafting).'
                     : $where . number_format($qty) . ' is more than the plants Ready for Grafting and free in this bed (' . number_format($b['free']) . ').'
                         . ($b['poly_trays'] > 0 ? ' ' . number_format($b['poly_trays']) . ' trays of this bed are not Ready for Grafting yet.' : '');
                 continue;
@@ -448,51 +446,6 @@ try {
         $krf->commit();
         gf_ok($tot, 'Allocation saved for ' . $dem['demand_no'] . ': root ' . number_format($tot['Root']) . ', scion ' . number_format($tot['Scion']) . '.' . $trip);
     }
-    /* ---------- Polyhouse > Mark Ready for Grafting (sql 36): scan one tray, its bed's Polyhouse trays become Ready for Grafting ---------- */
-    if ($action === 'ready_scan') {
-        $code = trim((string) gf_post('barcode'));
-        if ($code === '') {
-            gf_fail('Please scan a tray.');
-        }
-        $t = gr_find_tray($krf, $hrmconn ?? null, $projectid, $code);
-        $t += gf_graft_name((string) $t['product_name']);
-        gf_ok($t);
-    }
-
-    if ($action === 'ready_mark') {
-        $code = trim((string) gf_post('barcode'));
-        if ($code === '') {
-            gf_fail('Please scan a tray.');
-        }
-        [$mid, $n, $plants, $t] = gr_mark($krf, $hrmconn ?? null, $projectid, $code, mb_substr(gf_post('remark'), 0, 400));
-        gf_ok(['mark_id' => $mid, 'trays' => $n, 'plants' => $plants], number_format($n) . ' trays (' . number_format($plants) . ' plants) of '
-            . $t['polyhouse'] . ' / ' . ($t['bed'] !== '' ? $t['bed'] : 'no bed') . ' (' . $t['roottype'] . ', ' . $t['stockorder_no'] . ') are Ready for Grafting.');
-    }
-
-    if ($action === 'ready_undo') {
-        $reason = mb_substr(gf_post('reason'), 0, 300);
-        if ($reason === '') {
-            gf_fail('Please write why it is undone.');
-        }
-        [$n, $plants, $m] = gr_undo($krf, $projectid, (int) gf_post('id', 0), $reason);
-        gf_ok(['trays' => $n], $n ? number_format($n) . ' trays (' . number_format($plants) . ' plants) of ' . $m['polyhouse_name'] . ' / ' . ($m['bed_no'] !== '' ? $m['bed_no'] : 'no bed')
-            . ' are back in Polyhouse.' : 'Undone. Its trays had already moved on, so no tray changed.');
-    }
-
-    if ($action === 'ready_list') {
-        $from = gf_date(gf_post('from'), $today);
-        $to = gf_date(gf_post('to'), $today);
-        if ($to < $from) {
-            gf_fail('"To" date is before "From" date.');
-        }
-        $rows = gr_list($krf, $hrmconn ?? null, $projectid, $from, $to);
-        foreach ($rows as &$r) {
-            $r += gf_graft_name((string) $r['product_name']);
-        }
-        unset($r);
-        gf_ok(['marks' => $rows, 'from' => $from, 'to' => $to]);
-    }
-
     if ($action === 'stage_scan') {
         $code = trim((string) gf_post('barcode'));
         if ($code === '') {
@@ -645,7 +598,7 @@ try {
                 $stop = 'This bed is already loaded for ' . $dem['demand_no'] . ' (' . number_format($als[0]['loaded_trays']) . ' trays by ' . $als[0]['loaded_by'] . ').';
             } elseif ((int) $als[0]['ready_only'] === 1 && $t['status'] !== 'Ready for Grafting') {
                 // sql 36: allocations saved after the change load only Ready for Grafting trays
-                $stop = $where . ' is not Ready for Grafting yet. Mark its bed Ready for Grafting first (Polyhouse > Mark Ready for Grafting).';
+                $stop = $where . ' is not Ready for Grafting yet. Mark its trays Ready for Grafting first (Verified Tray Movement > Ready for Grafting).';
             } else {
                 $al = $als[0];
             }

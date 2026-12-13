@@ -104,7 +104,7 @@
         $('#gfCount').text('Showing ' + shown.length + ' of ' + rows.length + ' steps');
     }
 
-    /* ---------- camera (same as Mark Ready for Grafting) ---------- */
+    /* ---------- camera ---------- */
     var cam = null, camWait = false;
     function camOn() {
         if (typeof Html5Qrcode === 'undefined') { $('#gsMsg').text('Camera scanner could not load. Please check the internet and refresh.'); return; }

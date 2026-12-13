@@ -336,13 +336,26 @@ try {
             $stop($dem['demand_no'] . ' is ' . strtolower($dem['status']) . '. Nothing can be loaded.');
         }
         $pl = osd_plants_sql();
-        $tray = gf_rows($krf, "SELECT d.polyhouseplantid, d.barcode, d.stockorder_no, d.productid, d.productname, d.status, d.polyhouseid,
+        $traySql = "SELECT d.polyhouseplantid, d.barcode, d.stockorder_no, d.productid, d.productname, d.status, d.polyhouseid,
                    COALESCE(d.bedrackname, '') bed, CAST(d.qtypertray AS SIGNED) tray_size, $pl plants,
                    COALESCE(pm.polyhousename, d.polyhouseid) polyhouse, COALESCE(NULLIF(pm.locationid, ''), d.locationid) locationid
             FROM krf_polyhouse_plant_details d
             LEFT JOIN krf_polyhouse_master pm ON pm.polyhouseid = d.polyhouseid
-            WHERE d.projectid = ? AND d.barcode = ? AND (d.tedit IS NULL OR d.tedit = '')
-            ORDER BY d.polyhouseplantid DESC LIMIT 1", [$projectid, $code]);
+            WHERE d.projectid = ? AND (d.tedit IS NULL OR d.tedit = '') AND ";
+        $tray = gf_rows($krf, $traySql . "d.barcode = ? ORDER BY d.polyhouseplantid DESC LIMIT 1", [$projectid, $code]);
+        if (!$tray) {
+            // RSO QR (user, 2026-12-13): one QR for all trays of an RSO order (bedqrcode / stockorder_no = RSO-...).
+            // Take a tray of that order in this demand's polyhouse + product, in a bed still to load, Ready to sale first.
+            $open = array_column(gf_rows($krf, "SELECT bedrackname FROM krf_opensale_demand_bed WHERE demand_id = ? AND status = 'Active' AND loaded_at IS NULL", [$id]), 'bedrackname');
+            $inOpen = $open ? "COALESCE(d.bedrackname, '') IN (" . implode(',', array_fill(0, count($open), '?')) . ")" : '0';
+            $tray = gf_rows($krf, $traySql . "(d.bedqrcode = ? OR d.stockorder_no = ?) AND d.polyhouseid = ? AND d.productid = ?
+                ORDER BY ($inOpen) DESC, (d.status = 'Readytosale') DESC, d.polyhouseplantid DESC LIMIT 1",
+                array_merge([$projectid, $code, $code, (int) $dem['polyhouseid'], (string) $dem['productid']], $open));
+            if (!$tray && gf_rows($krf, "SELECT 1 FROM krf_polyhouse_plant_details d WHERE d.projectid = ? AND (d.tedit IS NULL OR d.tedit = '')
+                    AND (d.bedqrcode = ? OR d.stockorder_no = ?) LIMIT 1", [$projectid, $code, $code])) {
+                $stop($code . ' has no ' . $dem['product_name'] . ' tray in ' . $dem['polyhouse_name'] . '.');
+            }
+        }
         if (!$tray) {
             $stop('Tray ' . $code . ' was not found.');
         }
@@ -355,11 +368,13 @@ try {
         if ((int) $t['polyhouseid'] !== (int) $dem['polyhouseid']) {
             $stop($where . ' is not in ' . $dem['polyhouse_name'] . '.');
         }
-        if ($t['status'] !== 'Readytosale') {
-            $done = gf_rows($krf, "SELECT demand_no FROM krf_opensale_demand_loading WHERE polyhouseplantid = ? ORDER BY id DESC LIMIT 1", [$t['polyhouseplantid']]);
-            $stop($where . ($done ? ' is already loaded for ' . $done[0]['demand_no'] . '.' : ' is not Ready to sale now (status: ' . ($t['status'] ?: 'blank') . ').'));
+        // The scanned tray only shows which bed to load; the Ready to sale trays of that bed are loaded.
+        // A tray already marked 'Move for Opensale' / 'OpenSale' (e.g. by the old Move to Open Sale screen) can still
+        // show its bed (user, 2026-12-13); it is not moved again.
+        if ($t['status'] !== 'Readytosale' && !in_array($t['status'], ['Move for Opensale', 'OpenSale'], true)) {
+            $stop($where . ' is not Ready to sale now (status: ' . ($t['status'] ?: 'blank') . ').');
         }
-        if ((int) $t['plants'] <= 0) {
+        if ($t['status'] === 'Readytosale' && (int) $t['plants'] <= 0) {
             $stop($where . ' has no plants left.');
         }
         $bed = gf_rows($krf, "SELECT * FROM krf_opensale_demand_bed WHERE demand_id = ? AND status = 'Active' AND bedrackname = ? AND tray_size = ?"

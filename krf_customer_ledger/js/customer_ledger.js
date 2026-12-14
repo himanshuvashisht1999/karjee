@@ -67,7 +67,7 @@
 
     /* ---------------- All customers ---------------- */
     function loadList() {
-        $('#lBody').html('<tr><td colspan="11" class="proc-empty">Loading&hellip;</td></tr>');
+        $('#lBody').html('<tr><td colspan="9" class="proc-empty">Loading&hellip;</td></tr>');
         post({ action: 'list' }, function (r) { list = r.rows || []; drawList(); });
     }
     function listFiltered() {
@@ -92,8 +92,10 @@
         rows.forEach(function (r, i) {
             html += '<tr class="cl-click" data-id="' + esc(r.clientid) + '" data-name="' + esc(r.name) + '">' +
                 '<td class="cl-sr">' + (i + 1) + '</td>' +
-                '<td><span class="cl-name">' + esc(r.name || '-') + '</span> <span class="cl-muted">' + esc(r.clientid) + '</span></td>' +
-                '<td>' + esc(r.phone) + '</td><td>' + esc(r.district) + '</td>' +
+                '<td class="cl-cust"><span class="cl-name">' + esc(r.name || '-') + '</span> <span class="cl-muted">' + esc(r.clientid) + '</span>' +
+                ((r.phone || r.district) ? '<div class="cl-sub">' + (r.phone ? '<i class="fa fa-phone"></i> ' + esc(r.phone) : '') +
+                    (r.phone && r.district ? ' &middot; ' : '') + (r.district ? '<i class="fa fa-map-marker"></i> ' + esc(r.district) : '') + '</div>' : '') +
+                '</td>' +
                 '<td class="num">' + (r.opening ? drcr(r.opening) : '') + '</td>' +
                 '<td class="num">' + money(r.dr) + '</td><td class="num">' + money(r.cr) + '</td>' +
                 '<td class="num">' + drcr(r.balance) + '</td>' +
@@ -101,7 +103,7 @@
                 '<td class="num">' + (r.pending > 0.009 ? money(r.pending) : '') + '</td>' +
                 '<td>' + dmy(r.last) + '</td></tr>';
         });
-        $('#lBody').html(html || '<tr><td colspan="11" class="proc-empty">No customer found.</td></tr>');
+        $('#lBody').html(html || '<tr><td colspan="9" class="proc-empty">No customer found.</td></tr>');
         $('#lCount').html('<b>' + rows.length.toLocaleString('en-IN') + '</b> of ' + list.length.toLocaleString('en-IN') + ' customers');
     }
 
@@ -116,7 +118,7 @@
     function loadCustomer() {
         var id = curId();
         if (!id) return;
-        $('#cOrders, #cWallet, #cLedger').html('<tr><td colspan="9" class="proc-empty">Loading&hellip;</td></tr>');
+        $('#cLedger').html('<tr><td colspan="7" class="proc-empty">Loading&hellip;</td></tr>');
         $('#cLedgerFoot').empty();
         post({ action: 'customer', clientid: id, from: $('#cFrom').val(), to: $('#cTo').val() }, function (r) {
             cust = r;
@@ -125,63 +127,31 @@
             drawCustomer();
         });
     }
+    /* One simple ledger (user, 2026-12-14): Date | Particulars | Vch Type | Vch No. | Dr | Cr | Balance,
+       opening balance first, closing balance last. No tiles, no Orders / advance-entry tables. */
+    function ledgerParticulars(e) {
+        var p = e.detail || e.kind || '';
+        if (e.order) p += (p ? ' - ' : '') + 'Order ' + e.order;
+        return p;
+    }
     function drawCustomer() {
-        var r = cust, c = r.client;
+        var r = cust, c = r.client, L = r.ledger;
+        var extra = '';
+        if (r.advance && r.advance.free > 0.009) extra += ' &middot; Advance not used: <b>' + money(r.advance.free) + '</b>';
+        if (r.pending > 0.009) extra += ' &middot; Waiting verification: ' + money(r.pending);
         $('#cInfo').html('<b>' + esc(c.name) + '</b> (' + esc(c.clientid) + ')' + (c.phone ? ' &middot; ' + esc(c.phone) : '') +
-            (c.district ? ' &middot; ' + esc(c.district) : '') +
-            (r.opening ? ' &middot; Opening ' + drcr((r.opening.balance_type === 'Cr' ? -1 : 1) * r.opening.amount) + ' on ' + dmy(r.opening.asof_date) : ''));
+            (c.district ? ' &middot; ' + esc(c.district) : '') + ' &middot; Balance today: ' + drcr(L.closing) + extra);
         $('#cOpening').toggle(!!r.can_opening);
-        $('#cAdv').text(money(r.advance.free));
-        $('#cPend').text(money(r.pending));
-        $('#cOrd').text((r.orders || []).length);
 
-        // Orders
-        var html = '';
-        (r.orders || []).forEach(function (o) {
-            var acts = '';
-            if (r.advance.free > 0.009) acts += '<button type="button" class="btn btn-proc btn-xs cl-apply" data-psono="' + esc(o.psono) + '" data-need="' + o.need + '"><i class="fa fa-arrow-right"></i> Use advance</button> ';
-            if (o.free > 0.009) acts += '<button type="button" class="btn btn-light btn-xs cl-return" data-psono="' + esc(o.psono) + '" data-free="' + o.free + '"><i class="fa fa-undo"></i> Send back</button>';
-            html += '<tr><td><b>' + esc(o.psono) + '</b></td><td>' + esc(o.order_date) + '</td><td>' + esc(o.status) + '</td>' +
-                '<td class="num">' + money(o.paid) + '</td><td class="num">' + money(o.billed) + (o.invoice_count ? ' <span class="cl-muted">(' + o.invoice_count + ')</span>' : '') + '</td>' +
-                '<td class="num">' + money(o.unbilled) + '</td><td class="num">' + (o.free > 0.009 ? '<b class="cl-cr">' + money(o.free) + '</b>' : money(0)) + '</td>' +
-                '<td class="num">' + (o.need > 0.009 ? '<b class="cl-dr">' + money(o.need) + '</b>' : '') + '</td><td>' + acts + '</td></tr>';
-        });
-        $('#cOrders').html(html || '<tr><td colspan="9" class="proc-empty">No open order.</td></tr>');
-
-        // Customer advance entries
-        html = '';
-        (r.advance.rows || []).forEach(function (w) {
-            var isRec = w.purpose === 'customeradvance', amt = Number(w.amount) || 0, entry, status, act = '';
-            if (isRec) {
-                entry = 'Money received';
-                var v = String(w.verification || '').toLowerCase();
-                status = v === 'verified' ? '<span class="cl-badge ok">Verified</span>' : (v === 'rejected' ? '<span class="cl-badge no">Rejected</span>' : '<span class="cl-badge wait">Waiting verification</span>');
-                act = '<button type="button" class="btn btn-light btn-xs cl-cancel-rec" data-sno="' + w.sno + '" data-amt="' + amt + '"><i class="fa fa-times"></i> Cancel</button>';
-            } else {
-                entry = amt < 0 ? 'Used on order' : 'Sent back from order';
-                status = '<span class="cl-badge ok">Done</span>';
-                act = '<button type="button" class="btn btn-light btn-xs cl-cancel-move" data-sno="' + w.sno + '" data-amt="' + Math.abs(amt) + '"><i class="fa fa-times"></i> Cancel</button>';
-            }
-            var ref = isRec ? (esc(modeLabel(w.mode)) + (w.utr ? ' &middot; ' + esc(w.utr) : '')) : esc(w.ref);
-            if (isRec && w.receipt) ref += ' &middot; <a href="../' + esc(w.receipt) + '" target="_blank">receipt</a>';
-            html += '<tr><td>' + dmy(w.date) + '</td><td>' + entry + '</td><td>' + ref + '</td>' +
-                '<td class="num">' + (amt > 0 ? money(amt) : '') + '</td><td class="num">' + (amt < 0 ? money(-amt) : '') + '</td>' +
-                '<td>' + status + '</td><td class="cl-muted">' + esc(w.remarks) + '</td><td>' + act + '</td></tr>';
-        });
-        $('#cWallet').html(html || '<tr><td colspan="8" class="proc-empty">No customer advance yet. Use "Receive Advance" to add one.</td></tr>');
-
-        // Ledger
-        var L = r.ledger;
-        $('#cBal').html(drcr(L.closing).replace(/class="cl-(dr|cr|muted)"/, ''));
-        $('#cBalSub').text(L.closing > 0.009 ? 'customer owes us' : (L.closing < -0.009 ? 'we hold customer money' : 'nothing due'));
-        html = '<tr class="cl-bf"><td>' + dmy(r.from) + '</td><td colspan="6">Balance brought forward</td><td class="num">' + drcr(L.bf) + '</td></tr>';
+        var html = '<tr class="cl-bf"><td>' + dmy(r.from) + '</td><td colspan="5">Opening Balance</td><td class="num">' + drcr(L.bf) + '</td></tr>';
         (L.rows || []).forEach(function (e) {
-            html += '<tr><td>' + dmy(e.date) + '</td><td>' + esc(e.kind) + '</td><td>' + esc(e.ref) + '</td><td>' + esc(e.order) + '</td><td>' + esc(e.detail) + '</td>' +
+            html += '<tr><td>' + dmy(e.date) + '</td><td class="cl-part">' + esc(ledgerParticulars(e)) + '</td><td>' + esc(e.kind) + '</td><td>' + esc(e.ref) + '</td>' +
                 '<td class="num">' + (e.dr ? money(e.dr) : '') + '</td><td class="num">' + (e.cr ? money(e.cr) : '') + '</td><td class="num">' + drcr(e.balance) + '</td></tr>';
         });
+        if (!(L.rows || []).length) html += '<tr><td colspan="7" class="proc-empty">No entry in this period.</td></tr>';
         $('#cLedger').html(html);
-        $('#cLedgerFoot').html('<tr><td colspan="5">Total for ' + dmy(r.from) + ' to ' + dmy(r.to) + '</td><td class="num">' + money(L.dr) + '</td><td class="num">' + money(L.cr) +
-            '</td><td class="num">' + drcr(L.closing) + '</td></tr>');
+        $('#cLedgerFoot').html('<tr><td colspan="4">Total</td><td class="num">' + money(L.dr) + '</td><td class="num">' + money(L.cr) + '</td><td></td></tr>' +
+            '<tr class="cl-close"><td>' + dmy(r.to) + '</td><td colspan="5">Closing Balance</td><td class="num">' + drcr(L.closing) + '</td></tr>');
         $('#cPrintHead').html('<h3>Customer Ledger: ' + esc(c.name) + ' (' + esc(c.clientid) + ')</h3>' + esc(c.phone) + (c.district ? ', ' + esc(c.district) : '') +
             '<br>Period: ' + dmy(r.from) + ' to ' + dmy(r.to) + ' &middot; Closing balance: ' + drcrText(L.closing));
     }
@@ -453,10 +423,11 @@
         });
         $('#cExport').on('click', function () {
             if (!cust) return;
-            var L = cust.ledger, rows = [[dmy(cust.from), 'Brought forward', '', '', '', '', '', drcrText(L.bf)]];
-            L.rows.forEach(function (e) { rows.push([dmy(e.date), e.kind, e.ref, e.order, e.detail, e.dr ? e.dr.toFixed(2) : '', e.cr ? e.cr.toFixed(2) : '', drcrText(e.balance)]); });
-            rows.push(['', 'Total', '', '', '', L.dr.toFixed(2), L.cr.toFixed(2), drcrText(L.closing)]);
-            csv('ledger_' + cust.client.clientid + '_' + cust.from + '_' + cust.to + '.csv', ['Date', 'Entry', 'Bill / Ref no.', 'Order', 'Details', 'Debit (Dr)', 'Credit (Cr)', 'Balance'], rows);
+            var L = cust.ledger, rows = [[dmy(cust.from), 'Opening Balance', '', '', '', '', drcrText(L.bf)]];
+            L.rows.forEach(function (e) { rows.push([dmy(e.date), ledgerParticulars(e), e.kind, e.ref, e.dr ? e.dr.toFixed(2) : '', e.cr ? e.cr.toFixed(2) : '', drcrText(e.balance)]); });
+            rows.push(['', 'Total', '', '', L.dr.toFixed(2), L.cr.toFixed(2), '']);
+            rows.push([dmy(cust.to), 'Closing Balance', '', '', '', '', drcrText(L.closing)]);
+            csv('ledger_' + cust.client.clientid + '_' + cust.from + '_' + cust.to + '.csv', ['Date', 'Particulars', 'Vch Type', 'Vch No.', 'Debit (Dr)', 'Credit (Cr)', 'Balance'], rows);
         });
         // Opened with ?client=C01234 (e.g. from the bill screen)
         var m = /[?&]client=([^&]+)/.exec(location.search);

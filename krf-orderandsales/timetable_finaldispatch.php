@@ -250,6 +250,16 @@ if (file_exists($logoPath)) {
         color: #065f46 !important;
         box-shadow: 0 1px 2px rgba(16, 185, 129, 0.15) !important;
     }
+    /* Trays to take from a ticked bed (typed by the user) */
+    .bed-pill-wrap { display: inline-flex; align-items: center; gap: 3px; margin-right: 4px; }
+    .bed-pill-wrap .bed-select-pill { margin-right: 0 !important; }
+    .bed-tray-box { display: inline-flex; align-items: center; gap: 2px; font-size: 11px; color: #000; white-space: nowrap; }
+    .bed-tray-box.d-none { display: none !important; }
+    .bed-tray-input {
+        width: 56px; height: 22px; padding: 0 4px; font-size: 11px; font-weight: 600;
+        border: 1px solid #10b981; border-radius: 4px; text-align: right; font-family: monospace;
+    }
+    .bed-tray-plants { font-size: 10.5px; color: #065f46; font-family: monospace; }
     #modalStockOrderGridTable tbody tr {
         cursor: pointer;
         transition: background-color 0.15s ease-in-out;
@@ -7063,7 +7073,124 @@ $(document).ready(function() {
             $(this).data("plants", usable).attr("data-plants", usable);
             $(this).closest(".bed-select-pill").find(".bed-usable-plants").text(usable.toLocaleString());
         });
+        // Plants per tray changed: split the batch qty over the ticked beds again
+        allocActiveGrid().find(".batch-beds-wrapper").each(function() {
+            autoFillBedTrays(String($(this).attr("data-stockno")));
+        });
     }
+
+    // ---- Trays per bed (typed by the user in the Allocated Bed column) ----
+    // The grid is drawn in both the Allocate modal and the Growth modal: read from the one that is open.
+    function allocActiveGrid() {
+        let g = $("#orderGrowthStatusModal").hasClass("show") || ($("#orderGrowthStatusModal").length && $("#orderGrowthStatusModal").is(":visible"));
+        let $b = g ? $("#growth_modalStockOrderGridBody") : $("#modalStockOrderGridBody");
+        return $b.length ? $b : $(document);
+    }
+    // Plants a bed gives for a number of trays (all its trays = all its usable plants)
+    function bedPlantsForTrays($chk, trays, shifted) {
+        trays = parseInt(trays || 0);
+        if (trays <= 0) return 0;
+        let bedTrays = parseInt($chk.attr("data-trays") || 0);
+        let usable = bedUsablePlants($chk.attr("data-healthy"), bedTrays, shifted);
+        if (bedTrays > 0 && trays >= bedTrays) return usable;
+        let cav = parseInt($chk.attr("data-cavity") || 126) || 126;
+        let perTray = shifted ? Math.max(1, cav - 1) : ((bedTrays > 0 && usable > 0) ? usable / bedTrays : cav);
+        return Math.min(usable, Math.round(trays * perTray));
+    }
+    // Show trays/plants for one bed (same bed in both grids). trays = null: bed not ticked.
+    function setBedTrayValue(sNo, bIdx, trays, plants, skipEl) {
+        $(`.bed-pill-wrap[data-stockno="${sNo}"][data-bidx="${bIdx}"]`).each(function() {
+            let $box = $(this).find(".bed-tray-box");
+            let $inp = $box.find(".bed-tray-input");
+            if (trays === null) {
+                $box.addClass("d-none");
+                $inp.prop("disabled", true).val('').attr("data-plants", 0);
+                $box.find(".bed-tray-plants").text('');
+                return;
+            }
+            $box.removeClass("d-none");
+            $inp.prop("disabled", false).attr("data-plants", plants);
+            if ($inp[0] !== skipEl) $inp.val(trays);
+            $box.find(".bed-tray-plants").text(`= ${parseInt(plants || 0).toLocaleString()}P`);
+        });
+    }
+    function batchBedTarget(sNo) {
+        let shifted = allocIsShiftedOn();
+        return parseInt(currentBatchAllocations[sNo] || 0) + (shifted ? 0 : parseInt(currentBatchExtraAllocations[sNo] || 0));
+    }
+    function batchBedPlantsSum(sNo) {
+        let sum = 0;
+        allocActiveGrid().find(`.batch-bed-checkbox[data-stockno="${sNo}"]:checked`).each(function() {
+            sum += parseInt($(this).closest(".bed-pill-wrap").find(".bed-tray-input").attr("data-plants") || 0);
+        });
+        return sum;
+    }
+    // Split the batch qty over its ticked beds in order (first bed first), like before
+    function autoFillBedTrays(sNo) {
+        let shifted = allocIsShiftedOn();
+        let left = batchBedTarget(sNo);
+        allocActiveGrid().find(`.batch-bed-checkbox[data-stockno="${sNo}"]`).each(function() {
+            let bIdx = $(this).closest(".bed-pill-wrap").attr("data-bidx");
+            if (!$(this).is(":checked")) { setBedTrayValue(sNo, bIdx, null); return; }
+            let bedTrays = parseInt($(this).attr("data-trays") || 0);
+            let usable = bedUsablePlants($(this).attr("data-healthy"), bedTrays, shifted);
+            let take = Math.max(0, Math.min(usable, left));
+            let trays = take > 0 ? bedTraysFor(take, $(this).attr("data-healthy"), bedTrays, $(this).attr("data-cavity"), shifted) : 0;
+            setBedTrayValue(sNo, bIdx, trays, take);
+            left -= take;
+        });
+    }
+    // Keep tray boxes in step with the batch qty. A bed ticked after the qty is already covered gets 0 trays to type.
+    function syncAllBedTrays() {
+        allocActiveGrid().find(".batch-beds-wrapper").each(function() {
+            let sNo = String($(this).attr("data-stockno"));
+            let $chks = $(this).find(".batch-bed-checkbox");
+            if (batchBedPlantsSum(sNo) !== batchBedTarget(sNo)) { autoFillBedTrays(sNo); return; }
+            $chks.each(function() {
+                let $wrap = $(this).closest(".bed-pill-wrap");
+                let bIdx = $wrap.attr("data-bidx");
+                let $inp = $wrap.find(".bed-tray-input");
+                if (!$(this).is(":checked")) { if (!$inp.prop("disabled")) setBedTrayValue(sNo, bIdx, null); }
+                else if ($inp.prop("disabled")) setBedTrayValue(sNo, bIdx, 0, 0);
+            });
+        });
+    }
+    // Typed trays changed: batch Allocating Qty = plants of all its beds (minus Extra Plant when shifted NO)
+    function applyBedTraysToBatch(sNo) {
+        let shifted = allocIsShiftedOn();
+        let total = batchBedPlantsSum(sNo);
+        let extra = shifted ? 0 : parseInt(currentBatchExtraAllocations[sNo] || 0);
+        if (extra > total) {
+            extra = total;
+            if (extra > 0) currentBatchExtraAllocations[sNo] = extra; else delete currentBatchExtraAllocations[sNo];
+            $(`.stockorder-extra-qty-input[data-stockno="${sNo}"]`).val(extra > 0 ? extra : '');
+            if (typeof syncExtraPlantsFromBatches === "function") syncExtraPlantsFromBatches();
+        }
+        let base = total - extra;
+        if (base > 0) currentBatchAllocations[sNo] = base; else delete currentBatchAllocations[sNo];
+        $(`.stockorder-alloc-qty-input[data-stockno="${sNo}"]`).val(base > 0 ? base : '');
+        updateMultiBatchAllocationState();
+
+        let target = getActiveModalTargetOrderQty();
+        let totalAll = 0;
+        Object.values(currentBatchAllocations).forEach(q => totalAll += parseInt(q || 0));
+        if (target > 0 && totalAll > target && !canUserMarkDispatch()) {
+            Swal.fire({ toast: true, position: 'top-end', icon: 'warning', showConfirmButton: false, timer: 4000,
+                title: `More than order qty (${target.toLocaleString()}). Only admin can save this.` });
+        }
+    }
+    $(document).on("input change", ".bed-tray-input", function() {
+        let sNo = String($(this).attr("data-stockno"));
+        let bIdx = $(this).attr("data-bidx");
+        let max = parseInt($(this).attr("max") || 0);
+        let t = parseInt($(this).val());
+        if (isNaN(t) || t < 0) t = 0;
+        if (max > 0 && t > max) { t = max; $(this).val(t); }
+        let $chk = $(this).closest(".bed-pill-wrap").find(".batch-bed-checkbox");
+        let plants = bedPlantsForTrays($chk, t, allocIsShiftedOn());
+        setBedTrayValue(sNo, bIdx, t, plants, this);
+        applyBedTraysToBatch(sNo);
+    });
 
     // ---- "Not in PH" batches: hidden by default, toggle to show ----
     let showNotInPhBatches = false;
@@ -7331,6 +7458,7 @@ $(document).ready(function() {
                     }
                     let dispBedNo = (bed.bed_no || bed.bed_name || '').trim();
                     allocatedBedsColHtml += `
+                        <span class="bed-pill-wrap" data-stockno="${sNo}" data-bidx="${bIdx}">
                         <label class="bed-select-pill ${isBedChecked ? 'bed-checked border-success-subtle bg-success-subtle text-success-emphasis' : ''}" for="${bedCheckId}">
                             <input type="checkbox" class="batch-bed-checkbox" 
                                 id="${bedCheckId}"
@@ -7348,6 +7476,13 @@ $(document).ready(function() {
                             <span class="fw-bold">${bed.polyhouse_name ? bed.polyhouse_name + ' - ' : ''}${dispBedNo}</span>
                             ${(bed.tray_count > 0 || bed.healthy_plants > 0) ? `<span class="text-success fw-bold font-monospace">(${bed.tray_count}T / <span class="bed-usable-plants">${bedUsablePlants(bed.healthy_plants, bed.tray_count, isShiftedYes).toLocaleString()}</span>P)</span>` : ''}
                         </label>
+                        <span class="bed-tray-box d-none" title="Trays to take from this bed">
+                            <input type="number" class="bed-tray-input" min="0" step="1"
+                                max="${parseInt(bed.tray_count || 0) || ''}"
+                                data-stockno="${sNo}" data-bidx="${bIdx}" data-plants="0" disabled>T
+                            <span class="bed-tray-plants"></span>
+                        </span>
+                        </span>
                     `;
                 });
                 allocatedBedsColHtml += `</div>`;
@@ -7463,9 +7598,12 @@ $(document).ready(function() {
             `;
             $tbody.append(rowHtml);
         });
+        // Fill tray boxes of beds that are already ticked (Re-Allocate)
+        syncAllBedTrays();
     }
 
     function updateMultiBatchAllocationState() {
+        syncAllBedTrays();
         let targetQty = getActiveModalTargetOrderQty();
         let totalAllocated = 0;
         
@@ -8741,8 +8879,12 @@ $(document).ready(function() {
 
             // Collect selected beds for this batch from the ALLOCATED BED column
             let rawCheckedBeds = [];
-            $(`.batch-bed-checkbox[data-stockno="${sNo}"]:checked`).each(function() {
+            allocActiveGrid().find(`.batch-bed-checkbox[data-stockno="${sNo}"]:checked`).each(function() {
+                let $trayInp = $(this).closest(".bed-pill-wrap").find(".bed-tray-input");
                 rawCheckedBeds.push({
+                    // Trays typed for this bed (Allocated Bed column)
+                    typed_trays: ($trayInp.length && !$trayInp.prop("disabled")) ? (parseInt($trayInp.val()) || 0) : null,
+                    typed_plants: ($trayInp.length && !$trayInp.prop("disabled")) ? (parseInt($trayInp.attr("data-plants")) || 0) : null,
                     polyhouse_id: $(this).data("polyhouseid") || '',
                     polyhouse_name: $(this).data("polyhouse") || '',
                     bed_name: $(this).data("bed") || '',
@@ -8810,10 +8952,14 @@ $(document).ready(function() {
                             let remainingToDistribute = totalBatchPlantsToFulfill;
                             let distributedBeds = [];
 
+                            // Trays typed per bed: use them when they add up to the batch qty
+                            let useTyped = rawCheckedBeds.every(b => b.typed_trays !== null)
+                                && rawCheckedBeds.reduce((s, b) => s + (b.typed_plants || 0), 0) === totalBatchPlantsToFulfill;
+
                             for (let b of rawCheckedBeds) {
                                 if (remainingToDistribute <= 0) break;
 
-                                let takePlants = Math.min(b.avail_plants, remainingToDistribute);
+                                let takePlants = useTyped ? Math.min(b.typed_plants || 0, remainingToDistribute) : Math.min(b.avail_plants, remainingToDistribute);
                                 if (takePlants <= 0) continue;
 
                                 // Master cavity count from krf_tray_master via tray_id in krf_polyhouse_plant_details
@@ -8822,7 +8968,9 @@ $(document).ready(function() {
 
                                 // Trays from the bed's real plants per tray (full 126 tray: 125 when shifted, 126 when not),
                                 // never more than the bed has; whole bed taken = all its trays.
-                                let takeTrays = bedTraysFor(takePlants, b.healthy_plants, b.avail_trays, masterCavity, isshifted === 1);
+                                let takeTrays = (useTyped && b.typed_trays > 0)
+                                    ? Math.min(b.typed_trays, b.avail_trays > 0 ? b.avail_trays : b.typed_trays)
+                                    : bedTraysFor(takePlants, b.healthy_plants, b.avail_trays, masterCavity, isshifted === 1);
 
                                 // Portion of base order plants allocated to this bed
                                 let bedBasePlants = (totalBatchPlantsToFulfill > 0) 
@@ -8930,6 +9078,16 @@ $(document).ready(function() {
 
         if (order_qty > 0 && totalAllocatedQty > order_qty) {
             let over = totalAllocatedQty - order_qty;
+            // Only admin can allocate more plants than the order qty
+            if (!canUserMarkDispatch()) {
+                Swal.fire({
+                    icon: "warning",
+                    title: "More Than Order Qty",
+                    html: `Total allocated (<b>${totalAllocatedQty.toLocaleString()}</b> plants) is more than the order qty (<b>${order_qty.toLocaleString()}</b> plants) by <b>+${over.toLocaleString()}</b>.<br><br>Only admin can allocate more than the order qty. Please reduce the trays / qty.`,
+                    confirmButtonColor: "#f59e0b"
+                });
+                return;
+            }
             allocWarnings.push(`Total allocated quantity (<b>${totalAllocatedQty.toLocaleString()}</b> plants) exceeds target order quantity (<b>${order_qty.toLocaleString()}</b> plants) by <b>+${over.toLocaleString()}</b> plants.`);
         } else if (order_qty > 0 && totalAllocatedQty < order_qty) {
             let short = order_qty - totalAllocatedQty;
@@ -9162,29 +9320,10 @@ $(document).ready(function() {
                 if (batchTotalReq <= 0 && targetOrderQty > 0) batchTotalReq = targetOrderQty;
             }
 
-            // Calculate healthy plants capacity of beds already checked in this batch (excluding this one)
-            let alreadyCheckedCapacity = 0;
-            $(`.batch-bed-checkbox[data-stockno="${sNo}"]:checked`).not(this).each(function() {
-                alreadyCheckedCapacity += parseInt($(this).data("plants") || 0);
-            });
+            // More beds can be ticked even when the qty is already covered: the user types
+            // the trays for each bed (e.g. some plants in the first bed are small).
 
-            // Prompt and block if required quantity is ALREADY fulfilled by selected beds
-            if (alreadyCheckedCapacity >= batchTotalReq && batchTotalReq > 0) {
-                e.preventDefault();
-                $(this).prop("checked", false);
-                $(this).closest(".bed-select-pill").removeClass("bed-checked border-success-subtle bg-success-subtle text-success-emphasis");
-                
-                Swal.fire({
-                    icon: "info",
-                    title: "Required Quantity Already Fulfilled",
-                    html: `Required order quantity (<b>${batchTotalReq.toLocaleString()} Plants</b>) is already fulfilled by selected bed(s) in this batch.<br><br>You can check the checkbox for required order quantity; otherwise, uncheck an existing bed first if you wish to allocate from this bed instead.`,
-                    confirmButtonText: "OK",
-                    confirmButtonColor: "#10b981"
-                });
-                return false;
-            }
-
-            // Allowed! Style as checked
+            // Style as checked
             $(this).closest(".bed-select-pill").addClass("bed-checked border-success-subtle bg-success-subtle text-success-emphasis");
 
             // Auto-check batch row if not checked
@@ -9222,6 +9361,8 @@ $(document).ready(function() {
                 syncExtraPlantsFromBatches();
             }
         }
+        // Show / hide the tray box of this bed and split the qty again
+        syncAllBedTrays();
     });
 
     // Handler to Go Back to Previously Opened Modal

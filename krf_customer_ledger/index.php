@@ -59,13 +59,15 @@ $qs = htmlspecialchars($_SERVER['QUERY_STRING'] ?? '');
             </div>
             <div class="pf-summary"><span id="lCount">Loading&hellip;</span></div>
             <div class="proc-table-wrap">
-                <table class="table proc-table cl-table">
+                <!-- one Customer column (name, id, phone, district) so the list fits without side scrolling (user, 2026-12-14) -->
+                <table class="table proc-table cl-table cl-list-table">
                     <thead><tr>
-                        <th class="cl-sr">#</th><th>Customer</th><th>Phone</th><th>District</th>
+                        <th class="cl-sr">#</th><th class="cl-cust">Customer</th>
                         <th class="num">Opening</th><th class="num">Bills (Dr)</th><th class="num">Received (Cr)</th>
-                        <th class="num">Balance</th><th class="num">Advance not used</th><th class="num">Waiting verification</th><th>Last entry</th>
+                        <th class="num">Balance</th><th class="num" title="Advance not used on any order yet">Advance not used</th>
+                        <th class="num" title="Money entered but not verified yet">Waiting verify</th><th>Last entry</th>
                     </tr></thead>
-                    <tbody id="lBody"><tr><td colspan="11" class="proc-empty">Loading&hellip;</td></tr></tbody>
+                    <tbody id="lBody"><tr><td colspan="9" class="proc-empty">Loading&hellip;</td></tr></tbody>
                 </table>
             </div>
             <div class="cl-note">
@@ -95,40 +97,9 @@ $qs = htmlspecialchars($_SERVER['QUERY_STRING'] ?? '');
             <div class="cl-cinfo" id="cInfo"></div>
         </div>
 
-        <div class="proc-tiles cl-tiles">
-            <div class="proc-tile cl-t2"><span class="tile-ic"><i class="fa fa-balance-scale"></i></span><div class="lbl">Balance today<div class="cl-tsub" id="cBalSub">&nbsp;</div></div><div class="val" id="cBal">0</div></div>
-            <div class="proc-tile cl-t4"><span class="tile-ic"><i class="fa fa-inr"></i></span><div class="lbl">Customer advance not used<div class="cl-tsub">can be used on any order</div></div><div class="val" id="cAdv">0</div></div>
-            <div class="proc-tile cl-t5"><span class="tile-ic"><i class="fa fa-clock-o"></i></span><div class="lbl">Waiting verification<div class="cl-tsub">not counted yet</div></div><div class="val" id="cPend">0</div></div>
-            <div class="proc-tile cl-t1"><span class="tile-ic"><i class="fa fa-file-text-o"></i></span><div class="lbl">Open orders</div><div class="val" id="cOrd">0</div></div>
-        </div>
-
-        <div class="proc-card">
-            <div class="proc-card-title cl-sec">Orders <span class="cl-sec-sub">Use the customer advance on an order, or send an order's unused advance back to the customer advance.</span></div>
-            <div class="proc-table-wrap">
-                <table class="table proc-table cl-table">
-                    <thead><tr>
-                        <th>Order</th><th>Date</th><th>Status</th><th class="num">Paid on order</th><th class="num">Billed</th>
-                        <th class="num">Still to bill</th><th class="num">Free on order</th><th class="num">Still needed</th><th></th>
-                    </tr></thead>
-                    <tbody id="cOrders"></tbody>
-                </table>
-            </div>
-            <div class="cl-note"><b>Free on order</b> = verified money on the order not used by its bills. <b>Still needed</b> = saved bills + still to bill - all money on the order.</div>
-        </div>
-
-        <div class="proc-card">
-            <div class="proc-card-title cl-sec">Customer advance entries <span class="cl-sec-sub">Money received for the customer and its use on orders.</span></div>
-            <div class="proc-table-wrap">
-                <table class="table proc-table cl-table">
-                    <thead><tr><th>Date</th><th>Entry</th><th>Mode / Ref</th><th class="num">In</th><th class="num">Out</th><th>Status</th><th>Remarks</th><th></th></tr></thead>
-                    <tbody id="cWallet"></tbody>
-                </table>
-            </div>
-        </div>
-
+        <!-- One simple ledger per customer (user, 2026-12-14): no tiles, no Orders / advance-entry tables -->
         <div class="proc-card">
             <div class="pf-bar">
-                <div class="proc-card-title cl-sec" style="flex:1 1 auto;">Ledger</div>
                 <div class="pf-field pf-date"><label for="cFrom">From</label><input type="date" class="form-control" id="cFrom"></div>
                 <div class="pf-field pf-date"><label for="cTo">To</label><input type="date" class="form-control" id="cTo"></div>
                 <div class="pf-actions">
@@ -141,13 +112,13 @@ $qs = htmlspecialchars($_SERVER['QUERY_STRING'] ?? '');
                 <div class="cl-print-head" id="cPrintHead"></div>
                 <div class="proc-table-wrap">
                     <table class="table proc-table cl-table cl-ledger">
-                        <thead><tr><th>Date</th><th>Entry</th><th>Bill / Ref no.</th><th>Order</th><th>Details</th><th class="num">Debit (Dr)</th><th class="num">Credit (Cr)</th><th class="num">Balance</th></tr></thead>
+                        <thead><tr><th class="cl-ldate">Date</th><th>Particulars</th><th>Vch Type</th><th>Vch No.</th><th class="num">Debit (Dr)</th><th class="num">Credit (Cr)</th><th class="num">Balance</th></tr></thead>
                         <tbody id="cLedger"></tbody>
                         <tfoot id="cLedgerFoot"></tfoot>
                     </table>
                 </div>
             </div>
-            <div class="cl-note">Debit = bills and money paid back. Credit = verified money received and discounts. Money moved between orders or to/from the customer advance is not shown here: it stays the customer's money.</div>
+            <div class="cl-note">Debit = bills and money paid back. Credit = verified money received and discounts.</div>
         </div>
     </div>
 </div>

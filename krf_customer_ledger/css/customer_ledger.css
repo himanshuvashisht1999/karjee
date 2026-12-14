@@ -25,6 +25,14 @@
 .cl-table .cl-sr { width: 44px; }
 .cl-table tbody tr.cl-click { cursor: pointer; }
 .cl-table tbody tr.cl-click:hover td { background: #f1f8f1; }
+/* Customer list: fits the page, no side scrolling (user, 2026-12-14). Customer column wraps; name + id, then phone · district. */
+.proc-page .proc-table-wrap > .cl-list-table { min-width: 0; width: 100%; }
+.proc-page .proc-table-wrap .cl-list-table td.cl-cust, .cl-list-table th.cl-cust { white-space: normal; width: 34%; min-width: 0; }
+.cl-list-table td.cl-cust .cl-name { font-weight: 700; }
+.cl-list-table .cl-sub { font-size: 12px; color: #4b5563; margin-top: 1px; }
+.cl-list-table .cl-sub .fa { color: #9ca3af; margin-right: 2px; }
+.proc-page .cl-list-table thead th { white-space: normal; line-height: 1.2; vertical-align: middle; }
+.proc-page .cl-list-table td, .proc-page .cl-list-table thead th { padding-left: 6px !important; padding-right: 6px !important; }
 .cl-dr { color: #b71c1c; font-weight: 700; }
 .cl-cr { color: #1b5e20; font-weight: 700; }
 .cl-muted { color: #6b7280; }
@@ -96,3 +104,8 @@
 #mReceive .select2-container .select2-selection--single .select2-selection__rendered { line-height: 32px; font-size: 13px; }
 #mReceive .select2-container .select2-selection--single .select2-selection__arrow { height: 32px; }
 #mReceive .clr-scanhint { font-size: 11.5px; color: #64748b; margin-top: 4px; }
+
+/* One simple ledger per customer (user, 2026-12-14) */
+.cl-ledger td.cl-part { white-space: normal; min-width: 220px; }
+.cl-ledger th.cl-ldate { width: 95px; }
+.cl-ledger tfoot tr.cl-close td { background: #e3f0e3; border-top: 2px solid #1b5e20; }

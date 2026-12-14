@@ -793,3 +793,23 @@ table.gf-table td.gp-oc { white-space: nowrap; max-width: 260px; overflow: hidde
 .gs-step .gs-what { flex: 1 1 320px; }
 .gs-step .gs-n { width: 90px; }
 .gs-step .gs-from { width: 200px; }
+
+/* Grafting Plan + Grafting Demands lists (both use .gp-table): fit the screen width, no side scrolling (client request 2026-12-14) */
+.gf-page table.gp-table { width: 100%; table-layout: auto; }
+.gf-page table.gp-table > thead > tr > th { padding: 6px 4px !important; font-size: 12px !important; white-space: normal; line-height: 1.2; vertical-align: middle; }
+.gf-page table.gp-table > tbody > tr > td,
+.gf-page table.gp-table > tfoot > tr > td { padding: 5px 4px !important; font-size: 12.5px !important; white-space: normal; line-height: 1.3; }
+.gf-page table.gp-table td.num,
+.gf-page table.gp-table td .gf-date,
+.gf-page table.gp-table td.mono { white-space: nowrap; }
+/* order no. on top, client under it */
+.gf-page table.gp-table td.gp-oc { white-space: normal; max-width: 170px; overflow: visible; text-overflow: clip; }
+.gf-page table.gp-table td.gp-oc .gp-ocl { display: block; }
+/* crop on top, root / scion under it */
+.gf-page table.gp-table td.prod.gp-pname { white-space: normal; max-width: 230px; overflow: visible; text-overflow: clip; }
+.gf-page table.gp-table td.prod .gp-rs { display: block; font-weight: 400; font-size: 11.5px; }
+.gf-page table.gp-table .gf-badge { white-space: normal; line-height: 1.25; }
+.gf-page table.gp-table > tbody > tr > td > span.muted { display: block; }
+.gf-page table.gp-table .btnRcv { white-space: nowrap; }
+.gf-page table.gp-table td .gf-date { font-size: 13px; }
+.gf-page table.gp-table .btnDemand { padding: 2px 7px !important; font-size: 12px !important; white-space: nowrap; }

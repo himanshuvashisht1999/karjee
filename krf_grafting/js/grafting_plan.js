@@ -113,7 +113,7 @@
                 '<td title="' + GF.esc(dates.map(GF.d).join(', ')) + '"><span class="gf-date' + (first && first < today ? ' late' : '') + '">' + GF.d(first) + '</span>' +
                     (dates.length > 1 ? ' <span class="muted">+' + (dates.length - 1) + '</span>' : '') + '</td>' +
                 '<td' + (o.dispatch_date ? ' title="Dispatch date of the order (confirmed delivery date, else expected)"' : '') + '>' + (o.dispatch_date ? GF.d(o.dispatch_date) : '<span class="muted">—</span>') + '</td>' +
-                '<td class="gp-oc" title="' + GF.esc(o.stockorder_no + ' · ' + (o.client_name || '')) + '"><b class="mono">' + GF.esc(o.stockorder_no) + '</b> <span class="gp-ocl">· ' + GF.esc(o.client_name || '') + '</span></td>' +
+                '<td class="gp-oc" title="' + GF.esc(o.stockorder_no + ' · ' + (o.client_name || '')) + '"><b class="mono">' + GF.esc(o.stockorder_no) + '</b> <span class="gp-ocl">' + GF.esc(o.client_name || '') + '</span></td>' +
                 '<td class="prod gp-pname" title="' + GF.esc(o.display_name || o.product_name) + '">' + pname(o) + '</td>' +
                 '<td class="num">' + GF.n(o.order_qty) + '</td>' +
                 '<td class="num bl gp-tr" title="' + GF.esc(sideTitle(o.root)) + '">' + totReady(o.root) + '</td><td class="num gp-tr">' + GF.n(o.demanded_here.root) + '</td><td class="num gp-tr"><b>' + GF.n(o.root_free) + '</b></td>' +

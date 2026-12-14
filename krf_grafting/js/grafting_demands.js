@@ -53,7 +53,7 @@
                 '<td class="mono" title="' + GF.esc(tip) + '"><b>' + GF.esc(x.demand_no) + '</b></td>' +
                 '<td>' + GF.d(x.demand_date) + '</td>' +
                 '<td><span class="gf-date">' + GF.d(x.grafting_date) + '</span></td>' +
-                '<td class="gp-oc" title="' + GF.esc(x.stockorder_no + ' · ' + cli) + '"><b class="mono">' + GF.esc(x.stockorder_no) + '</b> <span class="gp-ocl">· ' + GF.esc(cli) + '</span></td>' +
+                '<td class="gp-oc" title="' + GF.esc(x.stockorder_no + ' · ' + cli) + '"><b class="mono">' + GF.esc(x.stockorder_no) + '</b> <span class="gp-ocl">' + GF.esc(cli) + '</span></td>' +
                 '<td class="prod gp-pname" title="' + GF.esc(x.display_name || x.product_name) + '">' + pname(x) + '</td>' +
                 '<td>' + GF.esc(x.grafting_unit_name || '') + '</td>' +
                 '<td class="num bl gp-tr">' + GF.n(x.root_qty) + '</td>' +

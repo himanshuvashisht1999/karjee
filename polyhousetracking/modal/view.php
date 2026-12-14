@@ -67,6 +67,73 @@ function phBedSql(string $col, string $bedNo): string {
     return "({$col} = '{$bedEsc}' OR {$col} = '{$cleanEsc}' OR {$col} = '{$prefEsc}')";
 }
 
+/* =====================================================================
+ * Bulk tray status change from the "Status Tray Details" popup (user, 2026-12-14).
+ * Only trays still standing in their bed can change, and only between:
+ *   Polyhouse  <->  Ready for Grafting  <->  Ready to Sale (Readytosale)
+ * Everything that has moved on (sent to grafting / open sale, loaded, dispatched,
+ * grafted, removed ...) is locked. Ready to Sale trays whose stock row is already
+ * reserved / loaded / dispatched are locked too.
+ * ===================================================================== */
+const PH_CHANGEABLE = ['Polyhouse', 'Ready for Grafting', 'Readytosale'];
+
+/** Status the tray really is in, for this tool. Polyhouse + growth_stage ReadyToSale is counted as Ready to Sale by the report. */
+function phTrayCurStatus(array $r): string {
+    $st = strtolower(str_replace(' ', '', trim((string)($r['status'] ?? ''))));
+    $gs = strtolower(trim((string)($r['growth_stage'] ?? '')));
+    if ($st === 'readytosale') return 'Readytosale';
+    if ($st === 'readyforgrafting') return 'Ready for Grafting';
+    if ($st === 'polyhouse') return ($gs === 'readytosale') ? 'Readytosale' : 'Polyhouse';
+    return trim((string)($r['status'] ?? ''));
+}
+
+/** Why a tray cannot be changed ('' = it can). */
+function phTrayLockReason(array $r, bool $rtsBusy): string {
+    if (trim((string)($r['tedit'] ?? '')) !== '') return 'Old / edited record';
+    $cur = phTrayCurStatus($r);
+    if (!in_array($cur, PH_CHANGEABLE, true)) {
+        $s = $cur;
+        if (preg_match('/^Move for Grafting$/i', $s)) return 'Sent to grafting unit';
+        if (preg_match('/Opensale|OpenSale/i', $s)) return 'Sent to open sale';
+        if (preg_match('/Dispatch|Load/i', $s)) return 'Loaded / dispatched';
+        if (preg_match('/Graft|Healing|Hardening|Clip/i', $s)) return 'Already in grafting process';
+        if (preg_match('/Removed|Dead|Empty|Over Age/i', $s)) return 'Removed / empty tray';
+        return "Status '{$s}' cannot be changed here";
+    }
+    if ($cur === 'Readytosale' && $rtsBusy) return 'Ready to Sale stock already reserved / loaded for dispatch';
+    return '';
+}
+
+/** Tray ids whose open Ready to Sale stock row is already used by dispatch (reserved, planned, loaded, issued, dispatched). */
+function phRtsBusyIds(mysqli $db, array $plantIds): array {
+    $plantIds = array_values(array_filter(array_map('intval', $plantIds)));
+    if (!$plantIds) return [];
+    $busy = [];
+    $byCode = [];
+    $res = $db->query("SELECT polyhouseplantid, barcode FROM krf_polyhouse_plant_details WHERE polyhouseplantid IN (" . implode(',', $plantIds) . ")");
+    while ($res && ($r = $res->fetch_assoc())) {
+        if (trim((string)$r['barcode']) !== '') $byCode[strtoupper(trim($r['barcode']))][] = (int)$r['polyhouseplantid'];
+    }
+    if (!$byCode) return [];
+    $in = "'" . implode("','", array_map([$db, 'real_escape_string'], array_keys($byCode))) . "'";
+    $sql = "SELECT barcode, polyhouseplantid FROM krf_readytosale_stocks
+            WHERE barcode IN ({$in}) AND (tedit IS NULL OR tedit = '')
+              AND ( status IN ('Loaded','Loading','ReadyToDispatch','Dispatched','Final Dispatch','Internal Dispatch')
+                 OR issueqty > 0 OR COALESCE(loaded_qty, 0) > 0
+                 OR COALESCE(NULLIF(dispatchqty, ''), '0') <> '0'
+                 OR dispatch_plan_detail_id IS NOT NULL OR COALESCE(dispatch_trip_id, '') <> ''
+                 OR COALESCE(saleorderno, '') <> '' OR COALESCE(assigntoclientid, '') <> '' )";
+    $res = $db->query($sql);
+    while ($res && ($r = $res->fetch_assoc())) {
+        $ids = $byCode[strtoupper(trim($r['barcode']))] ?? [];
+        $rtsPid = (int)$r['polyhouseplantid'];
+        foreach ($ids as $id) {
+            if ($rtsPid === 0 || $rtsPid === $id) $busy[$id] = true;
+        }
+    }
+    return $busy;
+}
+
 if ($action === 'getlocation') {
     $projectid = (int)($_POST['projectid'] ?? $_GET['projectid'] ?? 0);
     if ($projectid <= 0) $projectid = 17;
@@ -3368,7 +3435,9 @@ if ($action === 'getstatusbreakdowndetails') {
                 bed_verifyby,
                 bed_verifyat,
                 updated_at,
-                updated_by
+                updated_by,
+                growth_stage,
+                tedit
             FROM krf_polyhouse_plant_details
             WHERE {$whereClause}
             ORDER BY polyhouseplantid ASC";
@@ -3380,7 +3449,11 @@ if ($action === 'getstatusbreakdowndetails') {
 
     $trays = [];
     $totalPlants = 0;
-    while ($row = $res->fetch_assoc()) {
+    $allRows = [];
+    while ($r0 = $res->fetch_assoc()) $allRows[] = $r0;
+    // Bulk status change (user, 2026-12-14): which trays can be ticked, and why the others cannot
+    $rtsBusy = phRtsBusyIds($krfconn, array_map(function ($r) { return (int)$r['polyhouseplantid']; }, $allRows));
+    foreach ($allRows as $row) {
         $qty = (int)($row['qtypertray'] ?? 209);
         $totalPlants += $qty;
 
@@ -3459,7 +3532,9 @@ if ($action === 'getstatusbreakdowndetails') {
             'failerpercent' => (float)($row['failerpercent'] ?? 0),
             'bed_verify' => $row['bed_verify'] ?: '',
             'bed_verifyat' => $row['bed_verifyat'] ?: '',
-            'updated_at' => $row['updated_at'] ?: ''
+            'updated_at' => $row['updated_at'] ?: '',
+            'cur_status' => phTrayCurStatus($row),
+            'lock_reason' => phTrayLockReason($row, isset($rtsBusy[(int)$row['polyhouseplantid']]))
         ];
     }
 
@@ -3470,6 +3545,248 @@ if ($action === 'getstatusbreakdowndetails') {
         'total_plants' => $totalPlants,
         'trays' => $trays
     ]);
+}
+
+/* -------------------------------------------------------------------------
+ * Bulk change of tray status from the Status Tray Details popup (user, 2026-12-14).
+ * POST: projectid, ids (JSON array of polyhouseplantid), target_status, reason.
+ * Admin only (role <= 3, like Add Ready Stock). Each tray is checked again here:
+ *  - only Polyhouse / Ready for Grafting / Ready to Sale trays, not edited (tedit);
+ *  - Ready to Sale stock row not reserved / loaded / dispatched;
+ *  - Ready to Sale needs a healthy tray;
+ *  - a bed's plants already allocated to a grafting demand (not loaded yet) or to an
+ *    open sale demand (not loaded yet) are kept: only the trays above that can change.
+ * Trays that fail a check are skipped and listed with the reason; the rest change in one transaction.
+ * ------------------------------------------------------------------------- */
+if ($action === 'changetraystatus') {
+    if (session_status() === PHP_SESSION_NONE) {
+        session_start();
+    }
+    $roleId = isset($_SESSION['loginroleid']) ? (int)$_SESSION['loginroleid'] : 99;
+    if ($roleId >= 4) {   // only login role id below 4 (user, 2026-12-14)
+        outJson(['status' => 'error', 'message' => 'Permission denied. Only admin can change tray status.']);
+    }
+    $projectid = (int)($_POST['projectid'] ?? 0);
+    if ($projectid <= 0) $projectid = 17;
+    $target = trim($_POST['target_status'] ?? '');
+    if (!in_array($target, PH_CHANGEABLE, true)) {
+        outJson(['status' => 'error', 'message' => 'Please choose the new status.']);
+    }
+    $reason = trim($_POST['reason'] ?? '');
+    if ($reason === '') {
+        outJson(['status' => 'error', 'message' => 'Please write the reason for the change.']);
+    }
+    $ids = json_decode($_POST['ids'] ?? '[]', true);
+    $ids = array_values(array_unique(array_filter(array_map('intval', is_array($ids) ? $ids : []))));
+    if (!$ids) outJson(['status' => 'error', 'message' => 'Please tick at least one tray.']);
+    if (count($ids) > 3000) outJson(['status' => 'error', 'message' => 'Too many trays in one go (max 3000).']);
+
+    $user = trim($_SESSION['loginname'] ?? $_POST['loginname'] ?? $_POST['loginid'] ?? 'System');
+    $label = ['Polyhouse' => 'Polyhouse', 'Ready for Grafting' => 'Ready for Grafting', 'Readytosale' => 'Ready to Sale'];
+    $idList = implode(',', $ids);
+    $esc = function ($v) use ($krfconn) { return $krfconn->real_escape_string((string)$v); };
+
+    $krfconn->begin_transaction();
+    try {
+        $rows = [];
+        $res = $krfconn->query("SELECT polyhouseplantid, barcode, bedqrcode, bed_no, bedrackname, polyhouseid, locationid, projectid,
+                    stockorder_no, psono, productid, productname, tray_id, qtypertray, failurecount, dispatchqty, dispatchdate_internal,
+                    status, workingstatus, growth_stage, health_status, roottype, source_type, tedit
+                FROM krf_polyhouse_plant_details WHERE polyhouseplantid IN ({$idList}) ORDER BY polyhouseplantid FOR UPDATE");
+        if (!$res) throw new Exception('Load error: ' . $krfconn->error);
+        while ($r = $res->fetch_assoc()) $rows[(int)$r['polyhouseplantid']] = $r;
+
+        $busy = phRtsBusyIds($krfconn, array_keys($rows));
+        $skipped = [];   // barcode => reason
+        $todo = [];      // id => row (+cur, plants)
+        foreach ($ids as $id) {
+            if (!isset($rows[$id])) { $skipped['#' . $id] = 'Tray not found'; continue; }
+            $r = $rows[$id];
+            $code = $r['barcode'] ?: ('#' . $id);
+            $lock = phTrayLockReason($r, isset($busy[$id]));
+            if ($lock !== '') { $skipped[$code] = $lock; continue; }
+            $cur = phTrayCurStatus($r);
+            if ($cur === $target) { $skipped[$code] = 'Already ' . $label[$target]; continue; }
+            if ($target === 'Readytosale' && preg_match('/Germination Failure|Unhealthy|Weak|Diseased|Dead|Infested/i', (string)$r['health_status'])) {
+                $skipped[$code] = 'Unhealthy tray cannot be Ready to Sale'; continue;
+            }
+            $r['cur'] = $cur;
+            $r['gplants'] = max(0, (int)$r['qtypertray'] - (int)$r['failurecount']);                              // grafting count
+            $r['oplants'] = max(0, (int)$r['qtypertray'] - (int)$r['failurecount'] - (int)($r['dispatchqty'] ?: 0)); // open sale count
+            $todo[$id] = $r;
+        }
+
+        // ---- Grafting demand allocations (count per order + side + polyhouse + bed + tray size, not loaded yet) ----
+        $gKey = function ($r) { return $r['stockorder_no'] . '|' . $r['roottype'] . '|' . trim((string)$r['polyhouseid']) . '|' . (string)$r['bed_no'] . '|' . (int)$r['qtypertray']; };
+        $gTouched = [];
+        foreach ($todo as $r) {
+            $isGraftTray = in_array($r['roottype'], ['Root', 'Scion'], true) && strcasecmp((string)($r['source_type'] ?? ''), 'Graft') !== 0;
+            $leavesReady = ($r['cur'] === 'Ready for Grafting');
+            $leavesPool  = in_array($r['cur'], ['Polyhouse', 'Ready for Grafting'], true) && $target === 'Readytosale';
+            if ($isGraftTray && ($leavesReady || $leavesPool)) $gTouched[$r['stockorder_no']] = true;
+        }
+        $gNeed = []; $gHave = [];
+        if ($gTouched) {
+            $soIn = "'" . implode("','", array_map($esc, array_keys($gTouched))) . "'";
+            $q = $krfconn->query("SELECT stockorder_no, roottype, TRIM(polyhouseid) ph, bed_no, CAST(tray_size AS SIGNED) ts,
+                        SUM(IF(ready_only = 1, alloc_qty, 0)) need_ready, SUM(alloc_qty) need_all, GROUP_CONCAT(DISTINCT demand_no) dnos
+                    FROM krf_graft_demand_allocation
+                    WHERE stockorder_no IN ({$soIn}) AND status = 'Active' AND loaded_at IS NULL AND (tedit IS NULL OR tedit = '')
+                    GROUP BY stockorder_no, roottype, ph, bed_no, ts");
+            while ($q && ($a = $q->fetch_assoc())) {
+                $gNeed[$a['stockorder_no'] . '|' . $a['roottype'] . '|' . $a['ph'] . '|' . $a['bed_no'] . '|' . (int)$a['ts']] = $a;
+            }
+            if ($gNeed) {
+                $q = $krfconn->query("SELECT stockorder_no, roottype, TRIM(polyhouseid) ph, COALESCE(bed_no, '') bed_no, CAST(qtypertray AS SIGNED) ts,
+                            SUM(IF(status = 'Ready for Grafting', GREATEST(COALESCE(CAST(qtypertray AS SIGNED),0) - COALESCE(failurecount,0), 0), 0)) ready_pl,
+                            SUM(GREATEST(COALESCE(CAST(qtypertray AS SIGNED),0) - COALESCE(failurecount,0), 0)) all_pl
+                        FROM krf_polyhouse_plant_details
+                        WHERE stockorder_no IN ({$soIn}) AND status IN ('Polyhouse', 'Ready for Grafting') AND (tedit IS NULL OR tedit = '')
+                          AND roottype IN ('Root','Scion') AND COALESCE(source_type,'Seed') <> 'Graft'
+                        GROUP BY stockorder_no, roottype, ph, bed_no, ts");
+                while ($q && ($h = $q->fetch_assoc())) {
+                    $gHave[$h['stockorder_no'] . '|' . $h['roottype'] . '|' . $h['ph'] . '|' . $h['bed_no'] . '|' . (int)$h['ts']] = ['ready' => (int)$h['ready_pl'], 'all' => (int)$h['all_pl']];
+                }
+            }
+        }
+
+        // ---- Open sale demand beds (Ready to Sale plants per polyhouse + product + bed + tray size, not loaded yet) ----
+        $oKey = function ($r) { return trim((string)$r['polyhouseid']) . '|' . $r['productid'] . '|' . (string)$r['bedrackname'] . '|' . (int)$r['qtypertray']; };
+        $oNeed = []; $oHave = [];
+        $oPh = [];
+        foreach ($todo as $r) {
+            if ($r['cur'] === 'Readytosale' && strcasecmp(str_replace(' ', '', (string)$r['status']), 'readytosale') === 0) $oPh[(int)$r['polyhouseid']] = true;
+        }
+        if ($oPh) {
+            $phIn = implode(',', array_keys($oPh));
+            $q = $krfconn->query("SELECT b.polyhouseid ph, b.productid, b.bedrackname, b.tray_size ts, SUM(b.alloc_qty) need, GROUP_CONCAT(DISTINCT b.demand_no) dnos
+                    FROM krf_opensale_demand_bed b JOIN krf_opensale_demand d ON d.id = b.demand_id
+                    WHERE b.polyhouseid IN ({$phIn}) AND b.status = 'Active' AND b.loaded_at IS NULL AND d.status NOT IN ('Cancelled', 'Closed')
+                    GROUP BY b.polyhouseid, b.productid, b.bedrackname, b.tray_size");
+            while ($q && ($a = $q->fetch_assoc())) {
+                $oNeed[$a['ph'] . '|' . $a['productid'] . '|' . $a['bedrackname'] . '|' . (int)$a['ts']] = $a;
+            }
+            if ($oNeed) {
+                $q = $krfconn->query("SELECT polyhouseid ph, productid, COALESCE(bedrackname, '') bedrackname, CAST(qtypertray AS SIGNED) ts,
+                            SUM(GREATEST(COALESCE(CAST(qtypertray AS SIGNED),0) - COALESCE(failurecount,0) - COALESCE(CAST(NULLIF(dispatchqty,'') AS SIGNED),0), 0)) pl
+                        FROM krf_polyhouse_plant_details
+                        WHERE polyhouseid IN ({$phIn}) AND status = 'Readytosale' AND (tedit IS NULL OR tedit = '')
+                        GROUP BY ph, productid, bedrackname, ts");
+                while ($q && ($h = $q->fetch_assoc())) {
+                    $oHave[$h['ph'] . '|' . $h['productid'] . '|' . $h['bedrackname'] . '|' . (int)$h['ts']] = (int)$h['pl'];
+                }
+            }
+        }
+
+        // ---- Take trays one by one while the allocated plants stay covered ----
+        $final = [];
+        foreach ($todo as $id => $r) {
+            $code = $r['barcode'] ?: ('#' . $id);
+            $gk = $gKey($r);
+            if (isset($gNeed[$gk], $gHave[$gk])) {
+                $have = $gHave[$gk];
+                if ($r['cur'] === 'Ready for Grafting') $have['ready'] -= $r['gplants'];
+                if ($target === 'Readytosale') $have['all'] -= $r['gplants'];
+                if ($have['ready'] < (int)$gNeed[$gk]['need_ready'] || $have['all'] < (int)$gNeed[$gk]['need_all']) {
+                    $skipped[$code] = 'Allocated to grafting demand ' . $gNeed[$gk]['dnos'] . ' (not loaded yet)';
+                    continue;
+                }
+                $gHave[$gk] = $have;
+            }
+            $ok = $oKey($r);
+            if ($r['cur'] === 'Readytosale' && isset($oNeed[$ok], $oHave[$ok]) && strcasecmp(str_replace(' ', '', (string)$r['status']), 'readytosale') === 0) {
+                if ($oHave[$ok] - $r['oplants'] < (int)$oNeed[$ok]['need']) {
+                    $skipped[$code] = 'Allocated to open sale demand ' . $oNeed[$ok]['dnos'] . ' (not loaded yet)';
+                    continue;
+                }
+                $oHave[$ok] -= $r['oplants'];
+            }
+            $final[$id] = $r;
+        }
+
+        if (!$final) {
+            $krfconn->rollback();
+            outJson(['status' => 'error', 'message' => 'No tray could be changed.', 'changed' => 0, 'skipped' => $skipped]);
+        }
+
+        // ---- Save ----
+        $now = date('d-M-Y h:i A');
+        $byFrom = [];
+        foreach ($final as $id => $r) $byFrom[$r['cur']][] = $id;
+        $locNames = [];
+        foreach ($byFrom as $from => $fids) {
+            $n = count($fids);
+            $line = "[Status Change] {$label[$from]} -> {$label[$target]} by {$user} on {$now} | {$n} tray(s) [Note: {$reason}]";
+            $lineEsc = $esc($line);
+            $in = implode(',', $fids);
+            if ($target === 'Readytosale') {
+                $set = "status = 'Readytosale', growth_stage = 'ReadyToSale'";
+            } else {
+                $tEsc = $esc($target);
+                $set = "status = '{$tEsc}',
+                        growth_stage = IF(growth_stage = 'ReadyToSale', NULL, growth_stage),
+                        workingstatus = IF(workingstatus IN ('Readytosale', 'ReadyToSale'), 'Polyhouse', workingstatus)";
+            }
+            $sql = "UPDATE krf_polyhouse_plant_details SET {$set},
+                        move_at = CURDATE(),
+                        movementremark = CONCAT(COALESCE(movementremark, ''), IF(COALESCE(movementremark, '') = '', '', '\n'), '{$lineEsc}'),
+                        updated_at = NOW(), updated_by = '" . $esc($user) . "'
+                    WHERE polyhouseplantid IN ({$in})";
+            if (!$krfconn->query($sql)) throw new Exception('Update error: ' . $krfconn->error);
+
+            $codes = [];
+            foreach ($fids as $fid) if (trim((string)$final[$fid]['barcode']) !== '') $codes[] = $esc($final[$fid]['barcode']);
+            $codeIn = $codes ? ("'" . implode("','", $codes) . "'") : "''";
+
+            if ($from === 'Readytosale') {
+                // stock row was free (checked above): close it, keep it for history
+                $sql = "UPDATE krf_readytosale_stocks
+                        SET status = 'Reverted', tedit = 'Reverted', teditremark = '{$lineEsc}', updated_at = NOW()
+                        WHERE (barcode IN ({$codeIn}) OR polyhouseplantid IN ('" . implode("','", $fids) . "'))
+                          AND (tedit IS NULL OR tedit = '') AND LOWER(REPLACE(status, ' ', '')) = 'readytosale'";
+                if (!$krfconn->query($sql)) throw new Exception('Ready stock update error: ' . $krfconn->error);
+            }
+            if ($target === 'Readytosale') {
+                // same row as "Mark as Ready to Sell"; skipped if the tray already has an open one
+                $open = [];
+                $q = $krfconn->query("SELECT barcode FROM krf_readytosale_stocks WHERE barcode IN ({$codeIn}) AND (tedit IS NULL OR tedit = '')
+                        AND LOWER(REPLACE(status, ' ', '')) = 'readytosale'");
+                while ($q && ($o = $q->fetch_row())) $open[strtoupper($o[0])] = true;
+                $ins = $krfconn->prepare("INSERT INTO krf_readytosale_stocks (stockorder_no, psono, projectid, productid, productname,
+                        trayid, qtypertray, locationid, locationname, polyhouseplantid, barcode, bedqrcode, deliverydate, remarks, status,
+                        created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Readytosale',?,NOW(),NOW())");
+                if (!$ins) throw new Exception('Prepare error: ' . $krfconn->error);
+                foreach ($fids as $fid) {
+                    $r = $final[$fid];
+                    if (isset($open[strtoupper((string)$r['barcode'])])) continue;
+                    $loc = (string)$r['locationid'];
+                    if (!isset($locNames[$loc])) {
+                        $locNames[$loc] = $loc;
+                        if ($loc !== '' && isset($hrmconn) && $hrmconn) {
+                            $ls = $hrmconn->prepare("SELECT locationname FROM hrm_AttendanceLocationMaster WHERE locationid = ? LIMIT 1");
+                            if ($ls) { $ls->bind_param('s', $loc); $ls->execute(); $lr = $ls->get_result()->fetch_assoc(); $ls->close(); if ($lr && $lr['locationname'] !== '') $locNames[$loc] = $lr['locationname']; }
+                        }
+                    }
+                    $so = (string)$r['stockorder_no']; $pso = (string)$r['psono']; $pid = (string)$r['productid']; $pname = (string)$r['productname'];
+                    $tid = (int)($r['tray_id'] ?: 1); $qpt = (int)($r['qtypertray'] ?: 0); $locName = $locNames[$loc];
+                    $ppid = (string)$fid; $bc = (string)$r['barcode']; $bq = (string)($r['bedqrcode'] ?: $r['bed_no']);
+                    $dd = (!empty($r['dispatchdate_internal']) && $r['dispatchdate_internal'] !== '0000-00-00') ? $r['dispatchdate_internal'] : null;
+                    $rem = "Marked Ready to Sale from Polyhouse Bed-wise Tracking in " . $r['bed_no'] . " (" . $reason . ")";
+                    $ins->bind_param('ssissiissssssss', $so, $pso, $projectid, $pid, $pname, $tid, $qpt, $loc, $locName, $ppid, $bc, $bq, $dd, $rem, $user);
+                    if (!$ins->execute()) throw new Exception('Ready stock insert error: ' . $ins->error);
+                }
+                $ins->close();
+            }
+        }
+        $krfconn->commit();
+
+        $msg = count($final) . ' tray(s) changed to ' . $label[$target] . '.';
+        if ($skipped) $msg .= ' ' . count($skipped) . ' tray(s) not changed.';
+        outJson(['status' => 'success', 'message' => $msg, 'changed' => count($final), 'skipped' => $skipped]);
+    } catch (Throwable $e) {
+        $krfconn->rollback();
+        outJson(['status' => 'error', 'message' => $e->getMessage()]);
+    }
 }
 
 outJson(['status'=>'error','message'=>'Invalid action.']);

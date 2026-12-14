@@ -374,6 +374,10 @@ if (isset($krfconn) && $krfconn) {
             <span>Grand Total:</span>
             <span id="billGrandTotal" style="color:var(--primary);">₹0.00</span>
           </div>
+          <div class="bill-summary-row" id="billAdvanceUsedRow" style="display:none; margin-top:6px;">
+            <span>Customer Advance Used:</span>
+            <span id="billAdvanceUsed" style="color:#15803d; font-weight:700;">-₹0.00</span>
+          </div>
           <div class="bill-summary-row" id="billPendingOrdersRow" style="display:none; margin-top:6px;">
             <span>Previous Pending Orders:</span>
             <span id="billPendingOrdersTotal" style="color:#dc2626; font-weight:700;">+₹0.00</span>
@@ -429,6 +433,37 @@ if (isset($krfconn) && $krfconn) {
               </tfoot>
             </table>
           </div>
+        </div>
+
+        <!-- Customer advance / extra money of other orders, usable on this sale (2026-12-13) -->
+        <div id="advanceSection" class="pending-orders-section adv-section" style="display:none;">
+          <div class="pending-orders-header">
+            <div class="pending-orders-title">
+              <i class="fa fa-piggy-bank" style="color:#15803d;"></i>
+              <span>Customer Advance / Extra Payment</span>
+              <span id="advanceTotalBadge" class="badge-pending-count adv-badge">₹0.00</span>
+            </div>
+            <div class="pending-orders-hint">
+              <i class="fa fa-info-circle"></i> Money the customer already paid. Type how much to use on this sale.
+              <button type="button" class="adv-useall" onclick="OpenSalePOS.useAllAdvance()">Use all</button>
+              <button type="button" class="adv-useall adv-clear" onclick="OpenSalePOS.clearAdvance()">Clear</button>
+            </div>
+          </div>
+          <div class="pending-orders-table-wrap">
+            <table class="pending-orders-table">
+              <thead>
+                <tr>
+                  <th>From</th>
+                  <th style="text-align:right;">Paid (₹)</th>
+                  <th style="text-align:right;">Billed / Still to bill (₹)</th>
+                  <th style="text-align:right;">Can use (₹)</th>
+                  <th style="text-align:right; width:130px;">Use now (₹)</th>
+                </tr>
+              </thead>
+              <tbody id="advanceTableBody"></tbody>
+            </table>
+          </div>
+          <div id="advanceNote" class="adv-note"></div>
         </div>
 
         <!-- Payment Collection Panel -->

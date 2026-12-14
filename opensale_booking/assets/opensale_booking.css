@@ -2087,3 +2087,13 @@ body {
 
 
 
+
+/* Customer advance / extra payment box (2026-12-13) */
+.adv-section { border-color: #bbf7d0; }
+.adv-section .adv-badge { background: #dcfce7; color: #15803d; border-color: #86efac; }
+.adv-useall { margin-left: 8px; border: 1px solid #15803d; background: #f0fdf4; color: #15803d; border-radius: 6px; padding: 1px 8px; font-size: 0.74rem; font-weight: 700; cursor: pointer; }
+.adv-useall.adv-clear { border-color: #94a3b8; background: #fff; color: #475569; }
+.adv-input { width: 110px; text-align: right; padding: 3px 6px; border: 1px solid #cbd5e1; border-radius: 6px; font-weight: 700; }
+.adv-input.is-bad { border-color: #dc2626; background: #fef2f2; }
+.adv-note { font-size: 0.76rem; color: #64748b; padding: 4px 10px 8px; }
+.adv-note b { color: #15803d; }

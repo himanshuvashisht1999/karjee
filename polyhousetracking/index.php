@@ -2263,6 +2263,24 @@ include('../header.php');
           </div>
         </div>
 
+        <!-- Change status of ticked trays (admin, user 2026-12-14) -->
+        <div id="statusChangeBar" class="bg-white border rounded-3 p-2 mb-3" style="display:none; border-color:#c7d2fe !important; background:#eef2ff !important;">
+          <div class="d-flex align-items-center flex-wrap" style="gap:8px;">
+            <span class="small font-weight-bold" style="color:#3730a3;" id="statusChangeTitle"><i class="fa fa-exchange-alt mr-1"></i>Change status of ticked trays:</span>
+            <input type="number" id="statusChangeQty" class="form-control form-control-sm" min="0" step="1" placeholder="No. of trays" title="Type how many trays: that many are ticked from the top" style="width:115px;font-size:0.8rem;">
+            <span class="badge" id="statusChangeSelCount" style="background:#4f46e5;color:#fff;font-size:0.8rem;">0 ticked</span>
+            <select id="statusChangeTarget" class="form-control form-control-sm" style="width:190px;font-size:0.8rem;">
+              <option value="">New status...</option>
+            </select>
+            <input type="text" id="statusChangeReason" class="form-control form-control-sm" maxlength="200" placeholder="Reason (required)" style="width:240px;font-size:0.8rem;">
+            <button type="button" class="btn btn-sm text-white" id="btnStatusChangeSave" style="background:#4f46e5;font-weight:600;" disabled>
+              <i class="fa fa-check mr-1"></i>Change Status
+            </button>
+          </div>
+          <div class="small text-muted mt-1" id="statusChangeHint">Only trays still in the bed (Polyhouse, Ready for Grafting, Ready to Sale) can be changed. Greyed trays are already used and are locked.</div>
+          <div class="small mt-1" id="statusChangeResult" style="display:none;"></div>
+        </div>
+
         <!-- Trays Table -->
         <div class="table-responsive bg-white border rounded-3 shadow-2xs" style="max-height: 440px; overflow-y: auto;">
           <table class="table table-sm table-hover mb-0 align-middle" id="statusModalTable" style="font-size: 0.82rem;">
@@ -4793,8 +4811,46 @@ $(function(){
   // =========================================================
   let currentStatusBreakdownTrays = [];
   let currentIsMovementStatus = false;
+  // Bulk status change (user, 2026-12-14): admin ticks trays and moves them between these three statuses
+  const canChangeTrayStatus = (loginroleid < 4);   // Change Status only for login role id below 4 (user, 2026-12-14)
+  const changeStatusLabels = { 'Polyhouse': 'Polyhouse', 'Ready for Grafting': 'Ready for Grafting', 'Readytosale': 'Ready to Sale' };
+  let currentStatusChangeable = false;
+  let statusSelIds = new Set();
+  let lastStatusModalArgs = null;
+
+  function statusKeyToCode(k) {
+    k = String(k || '').trim();
+    if (/^(Ready to Sale|ReadytoSale)$/i.test(k)) return 'Readytosale';
+    if (/^Polyhouse$/i.test(k)) return 'Polyhouse';
+    if (/^Ready for Grafting$/i.test(k)) return 'Ready for Grafting';
+    return '';
+  }
+  function statusColCount() { return (currentIsMovementStatus ? 9 : 6) + (currentStatusChangeable ? 1 : 0); }
+  function updateStatusSelCount() {
+    const n = statusSelIds.size;
+    $('#statusChangeSelCount').text(n + ' ticked');
+    $('#btnStatusChangeSave').prop('disabled', n === 0);
+    const $vis = $('#statusModalTableBody .st-chk:not(:disabled)');
+    $('#statusChkAll').prop('checked', $vis.length > 0 && $vis.filter(':checked').length === $vis.length);
+  }
 
   window.openStatusBreakdownModal = function(bedNo, stockOrderNo, psoNo, productId, productName, statusKey, count, specificPhId, specificPhName, clientName) {
+    lastStatusModalArgs = Array.prototype.slice.call(arguments);
+    const curCode = statusKeyToCode(statusKey);
+    currentStatusChangeable = canChangeTrayStatus && curCode !== '';
+    statusSelIds = new Set();
+    $('#statusChangeResult').hide().html('');
+    $('#statusChangeReason').val('');
+    $('#statusChangeQty').val('').css('border-color', '');
+    if (currentStatusChangeable) {
+      let opts = '<option value="">New status...</option>';
+      Object.keys(changeStatusLabels).forEach(c => { if (c !== curCode) opts += `<option value="${esc(c)}">${esc(changeStatusLabels[c])}</option>`; });
+      $('#statusChangeTarget').html(opts);
+      $('#statusChangeBar').show();
+    } else {
+      $('#statusChangeBar').hide();
+    }
+    updateStatusSelCount();
     const locId = $('#phLocation').val();
     const phId = specificPhId || $('#phPolyhouse').val();
     const phName = specificPhName || reportData?.polyhouse?.polyhousename || '';
@@ -4827,12 +4883,13 @@ $(function(){
     }
 
     currentIsMovementStatus = !/^(Ready to Sale|ReadytoSale|Polyhouse|Open Stock|OpenStock)$/i.test(String(statusKey || '').trim());
-    const colCount = currentIsMovementStatus ? 9 : 6;
+    const colCount = statusColCount();
 
     // Dynamically generate table header:
     // Option 1: Clean structured columns for movement statuses
     const theadHtml = `
       <tr>
+        ${currentStatusChangeable ? '<th style="width: 34px; text-align: center;"><input type="checkbox" id="statusChkAll" title="Tick all trays that can change"></th>' : ''}
         <th style="width: 45px; text-align: center;">#</th>
         <th>Tray Barcode</th>
         <th>Health</th>
@@ -4906,7 +4963,7 @@ $(function(){
   };
 
   function renderStatusBreakdownTable(trays) {
-    const colCount = currentIsMovementStatus ? 9 : 6;
+    const colCount = statusColCount();
     if (!trays || trays.length === 0) {
       $('#statusModalTableBody').html(`
         <tr>
@@ -4945,8 +5002,16 @@ $(function(){
         dateTimeHtml = `<span class="text-muted">${fmtDate(t.move_at || t.dispatchat || t.shiftingat || t.updated_at)}</span>`;
       }
 
+      let chkCell = '';
+      if (currentStatusChangeable) {
+        const lock = t.lock_reason || '';
+        chkCell = lock
+          ? `<td style="text-align:center;" title="${esc(lock)}"><input type="checkbox" class="st-chk" disabled><div style="font-size:0.65rem;color:#b91c1c;line-height:1.1;max-width:90px;">${esc(lock)}</div></td>`
+          : `<td style="text-align:center;"><input type="checkbox" class="st-chk" value="${t.id}" ${statusSelIds.has(t.id) ? 'checked' : ''}></td>`;
+      }
       rowsHtml += `
-        <tr>
+        <tr${currentStatusChangeable && t.lock_reason ? ' style="background:#f8fafc;color:#94a3b8;"' : ''}>
+          ${chkCell}
           <td style="text-align: center; color: #94a3b8; font-weight: 600;">${i + 1}</td>
           <td>
             <span class="font-monospace fw-bold text-primary" style="letter-spacing: 0.5px;">${esc(t.barcode)}</span>
@@ -4976,7 +5041,94 @@ $(function(){
       `;
     });
     $('#statusModalTableBody').html(rowsHtml);
+    updateStatusSelCount();
   }
+
+  // Tick boxes (one tray / all trays shown that can change)
+  $(document).on('change', '#statusModalTableBody .st-chk', function() {
+    const id = parseInt($(this).val(), 10);
+    if (!id) return;
+    if (this.checked) statusSelIds.add(id); else statusSelIds.delete(id);
+    $('#statusChangeQty').val(statusSelIds.size || '').css('border-color', '');
+    updateStatusSelCount();
+  });
+  // No. of trays (user, 2026-12-14): typing 10 or 20 ticks that many trays from the top of the list (only trays that can change)
+  $('#statusChangeQty').on('input', function() {
+    const want = Math.max(0, parseInt($(this).val(), 10) || 0);
+    const $free = $('#statusModalTableBody .st-chk:not(:disabled)');
+    statusSelIds = new Set();
+    $free.each(function(i) {
+      this.checked = i < want;
+      if (this.checked) statusSelIds.add(parseInt($(this).val(), 10));
+    });
+    $(this).css('border-color', want > $free.length ? '#dc2626' : '')
+      .attr('title', want > $free.length ? `Only ${$free.length} tray(s) can be changed` : 'Type how many trays: that many are ticked from the top');
+    updateStatusSelCount();
+  });
+
+  $(document).on('change', '#statusChkAll', function() {
+    const on = this.checked;
+    $('#statusModalTableBody .st-chk:not(:disabled)').each(function() {
+      this.checked = on;
+      const id = parseInt($(this).val(), 10);
+      if (on) statusSelIds.add(id); else statusSelIds.delete(id);
+    });
+    $('#statusChangeQty').val(statusSelIds.size || '').css('border-color', '');
+    updateStatusSelCount();
+  });
+
+  $('#btnStatusChangeSave').on('click', function() {
+    const target = $('#statusChangeTarget').val();
+    const reason = $.trim($('#statusChangeReason').val());
+    const ids = Array.from(statusSelIds);
+    // SweetAlert dialogs like the rest of the page (user, 2026-12-14: no browser alert / confirm)
+    const warn = (title, text, $focus) => Swal.fire({ icon: 'warning', title, text, confirmButtonColor: '#4f46e5' })
+      .then(() => { if ($focus) $focus.focus(); });
+    if (!ids.length) { warn('No tray ticked', 'Please tick at least one tray.'); return; }
+    if (!target) { warn('Choose new status', 'Please choose the new status.', $('#statusChangeTarget')); return; }
+    if (!reason) { warn('Reason required', 'Please write the reason for the change.', $('#statusChangeReason')); return; }
+    const $btn = $(this);
+    const btnHtml = $btn.html();
+    Swal.fire({
+      icon: 'question',
+      title: 'Change Tray Status?',
+      html: `Change <b>${ids.length} tray(s)</b> to <b>${esc(changeStatusLabels[target])}</b>?`,
+      showCancelButton: true,
+      confirmButtonColor: '#4f46e5',
+      cancelButtonColor: '#64748b',
+      confirmButtonText: '<i class="fa fa-check mr-1"></i> Yes, Change',
+      cancelButtonText: 'Cancel'
+    }).then(choice => {
+      if (!choice.isConfirmed) return;
+      $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i>Saving...');
+      $.post(getModalUrl('changetraystatus'), { projectid, ids: JSON.stringify(ids), target_status: target, reason }, function(res) {
+        const ok = res && res.status === 'success';
+        const skipped = (res && res.skipped) ? res.skipped : {};
+        const skipKeys = Object.keys(skipped);
+        const skipHtml = skipKeys.length
+          ? '<div class="text-left mt-2" style="max-height:180px;overflow:auto;font-size:0.82rem;color:#b91c1c;"><b>Not changed:</b><br>' +
+            skipKeys.map(k => `${esc(k)}: ${esc(skipped[k])}`).join('<br>') + '</div>'
+          : '';
+        if (ok) {
+          // reload the popup list and the bed cards with the new counts
+          const args = lastStatusModalArgs;
+          if (args) window.openStatusBreakdownModal.apply(null, args);
+          if (typeof loadReport === 'function') loadReport();
+        }
+        Swal.fire({
+          icon: ok ? (skipKeys.length ? 'info' : 'success') : 'error',
+          title: ok ? 'Status Changed' : 'Cannot Change Status',
+          html: `<b>${esc(res?.message || 'Failed.')}</b>${skipHtml}`,
+          confirmButtonColor: '#4f46e5'
+        });
+      }, 'json').fail(function() {
+        Swal.fire({ icon: 'error', title: 'Server Error', text: 'Server error while changing status. Please try again.', confirmButtonColor: '#4f46e5' });
+      }).always(function() {
+        $btn.html(btnHtml);
+        updateStatusSelCount();
+      });
+    });
+  });
 
   // Live filter inside the modal
   $('#statusModalFilterInput').on('input', function() {

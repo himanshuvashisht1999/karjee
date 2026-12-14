@@ -46,6 +46,51 @@ function os_normalize_location_sql(mysqli $krfconn, string $locString, string $t
     return "({$prefix}open_sale_location = '{$esc}' OR {$prefix}opensale_locationid = '{$esc}' OR ({$prefix}open_sale_location != '' AND {$prefix}open_sale_location LIKE '%{$esc}%'))";
 }
 
+require_once dirname(__DIR__, 2) . '/krf_customer_ledger/functions/customer_advance_functions.php';
+
+/** Company / sub company / project of a sale to this client: same rule as book_opensale_order (client master wins). */
+function os_client_company(mysqli $db, string $clientId): array {
+    $c = isset($_SESSION['companyid']) && intval($_SESSION['companyid']) > 0 ? intval($_SESSION['companyid']) : ((isset($_POST['companyid']) && intval($_POST['companyid']) > 0 && intval($_POST['companyid']) != 1) ? intval($_POST['companyid']) : 19);
+    $s = isset($_SESSION['subcompanyid']) && intval($_SESSION['subcompanyid']) > 0 ? intval($_SESSION['subcompanyid']) : ((isset($_POST['subcompanyid']) && intval($_POST['subcompanyid']) > 0 && intval($_POST['subcompanyid']) != 1) ? intval($_POST['subcompanyid']) : 12);
+    $p = isset($_SESSION['projectid']) && intval($_SESSION['projectid']) > 0 ? intval($_SESSION['projectid']) : (isset($_POST['projectid']) && intval($_POST['projectid']) > 0 ? intval($_POST['projectid']) : 17);
+    $st = $db->prepare("SELECT companyid, subcompanyid FROM krf_client_master WHERE client_id = ? LIMIT 1");
+    $st->bind_param('s', $clientId);
+    $st->execute();
+    $cm = $st->get_result()->fetch_assoc();
+    $st->close();
+    if ($cm && intval($cm['companyid']) > 0) $c = intval($cm['companyid']);
+    if ($cm && intval($cm['subcompanyid']) > 0) $s = intval($cm['subcompanyid']);
+    return [$c, $s, $p];
+}
+
+/**
+ * Money of a customer that can be used on a new open sale (user, 2026-12-13):
+ *  - customer advance free to use (verified, Customer Ledger)
+ *  - per other order: verified money not used by its bills, less what the order still has to bill ('spare').
+ */
+function os_advance_options(mysqli $db, int $c, int $s, int $p, string $clientId, bool $forUpdate = false): array {
+    $w = ca_wallet($db, $c, $s, $p, $clientId, $forUpdate);
+    $orders = [];
+    foreach (ca_customer_orders($db, $c, $s, $p, $clientId) as $o) {
+        if ($forUpdate) {
+            $o = array_merge($o, ob_free_advance($db, (string)$o['psono'], true));
+        }
+        $spare = round(max(0.0, (float)$o['free'] - (float)$o['unbilled']), 2);
+        if ($spare < 0.01) continue;
+        $orders[] = [
+            'psono' => (string)$o['psono'],
+            'order_date' => $o['order_date'] ?? '',
+            'paid' => (float)$o['paid'],
+            'billed' => (float)$o['billed'],
+            'unbilled' => (float)$o['unbilled'],
+            'free' => (float)$o['free'],
+            'spare' => $spare,
+        ];
+    }
+    $total = round($w['free'] + array_sum(array_column($orders, 'spare')), 2);
+    return ['wallet' => $w['free'], 'wallet_unverified' => $w['unverified'], 'orders' => $orders, 'total' => $total];
+}
+
 register_shutdown_function(function () {
     $e = error_get_last();
     if ($e && in_array($e['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR], true)) {
@@ -437,6 +482,20 @@ try {
     }
 
     // -------------------------------------------------------------
+    // 5b. CUSTOMER ADVANCE / EXTRA MONEY USABLE ON THIS SALE (user, 2026-12-13)
+    // Customer advance (Customer Ledger) + verified money on the customer's other orders that those orders
+    // do not need any more (not used by their bills and more than what is still to bill).
+    // -------------------------------------------------------------
+    if ($action === 'get_client_advance') {
+        $clientId = trim((string)($_POST['clientid'] ?? $_GET['clientid'] ?? ''));
+        if ($clientId === '') {
+            os_out(false, 'Client ID is required.');
+        }
+        [$c, $s, $p] = os_client_company($krfconn, $clientId);
+        os_out(true, '', os_advance_options($krfconn, $c, $s, $p, $clientId));
+    }
+
+    // -------------------------------------------------------------
     // 6. GET PRODUCT STANDARD RATE
     // -------------------------------------------------------------
     if ($action === 'product_rate') {
@@ -578,6 +637,16 @@ try {
         if (!is_array($pendingPayments)) {
             $pendingPayments = [];
         }
+
+        // Customer advance / other orders' extra money used on this sale (user, 2026-12-13)
+        // [{source: 'wallet', amount} | {source: 'order', psono, amount}]
+        $advanceUse = json_decode((string)($_POST['advance_use'] ?? '[]'), true);
+        if (!is_array($advanceUse)) {
+            $advanceUse = [];
+        }
+        $advanceUse = array_values(array_filter($advanceUse, function ($a) {
+            return is_array($a) && round((float)($a['amount'] ?? 0), 2) > 0;
+        }));
 
         // Items JSON
         $itemsJson = (string)($_POST['items'] ?? '[]');
@@ -904,6 +973,65 @@ try {
                 }
             }
             $psoI->close();
+
+            // -------------------------------------------------------------
+            // STEP 1b: Use customer advance / extra money of other orders (user, 2026-12-13).
+            // Same rows as the Customer Ledger: other order -> customer advance (RET pair), then
+            // customer advance -> this order (APL pair). Checked again here with the rows locked.
+            // -------------------------------------------------------------
+            $advanceUsed = 0.0;
+            $advanceRefs = [];
+            if ($advanceUse) {
+                $avail = os_advance_options($krfconn, $company, $subcompany, $project, $client_id, true);
+                $spareBy = array_column($avail['orders'], 'spare', 'psono');
+                $fromWallet = 0.0;
+                $fromOrders = [];
+                foreach ($advanceUse as $a) {
+                    $amt = round((float)$a['amount'], 2);
+                    if (($a['source'] ?? '') === 'wallet') {
+                        $fromWallet = round($fromWallet + $amt, 2);
+                    } else {
+                        $op = trim((string)($a['psono'] ?? ''));
+                        if ($op === '' || !isset($spareBy[$op])) {
+                            throw new Exception("Order {$op} has no extra money of this customer to use. Please reload the customer.");
+                        }
+                        $fromOrders[$op] = round(($fromOrders[$op] ?? 0) + $amt, 2);
+                    }
+                }
+                if ($fromWallet > $avail['wallet'] + 0.009) {
+                    throw new Exception('Customer advance free to use is only Rs. ' . number_format($avail['wallet'], 2) . '. Please reload the customer.');
+                }
+                foreach ($fromOrders as $op => $amt) {
+                    if ($amt > $spareBy[$op] + 0.009) {
+                        throw new Exception("Order {$op} has only Rs. " . number_format($spareBy[$op], 2) . ' extra money to use. Please reload the customer.');
+                    }
+                }
+                $advanceUsed = round($fromWallet + array_sum($fromOrders), 2);
+                if ($advanceUsed > $netPayableAmount + 0.009) {
+                    throw new Exception('Advance used (Rs. ' . number_format($advanceUsed, 2) . ') is more than this sale (Rs. ' . number_format($netPayableAmount, 2) . ').');
+                }
+                $loginName = (string)($_SESSION['loginname'] ?? $login);
+                $newOrd = ca_order($krfconn, $psono);
+                if (!$newOrd) {
+                    throw new Exception('New order not found for the advance.');
+                }
+                foreach ($fromOrders as $op => $amt) {
+                    $oldOrd = ca_order($krfconn, $op);
+                    if (!$oldOrd || (string)$oldOrd['clientid'] !== (string)$client_id) {
+                        throw new Exception("Order {$op} is not of this customer.");
+                    }
+                    $ref = ca_new_ref('RET');
+                    ca_insert_move($krfconn, $oldOrd, $amt, false, $ref, "for open sale order {$psono}", $login, $loginName);
+                    $advanceRefs[] = $ref;
+                }
+                $ref = ca_new_ref('APL');
+                ca_insert_move($krfconn, $newOrd, $advanceUsed, true, $ref, 'open sale booking', $login, $loginName);
+                $advanceRefs[] = $ref;
+            }
+            // The rest of the sale is paid now (cash / UPI / cheque) or stays as balance
+            $finalPaid = min(max(0.0, round($netPayableAmount - $advanceUsed, 2)), $amountPaid);
+            $finalBalance = max(0.0, round($netPayableAmount - $advanceUsed - $finalPaid, 2));
+            $invoicePaid = round($finalPaid + $advanceUsed, 2);
 
             // -------------------------------------------------------------
             // STEP 2: Save payment details against PSO & Confirm Provisional Order
@@ -1255,7 +1383,7 @@ try {
                 $company, $subcompany, $project, $psono, $sono, $invoiceno, $invoiceSerialNo,
                 $curDate, $client_id, $client['client_name'], $client['phones'], $client['client_email'], $client['invoicing_address'],
                 $client['invoicing_address'], $client['districtname'], $client['statename'], $totalTaxable, $totalTax,
-                $totalCombinedDiscount, $roundOff, $finalInvoiceAmount, $netPayableAmount, $finalPaid,
+                $totalCombinedDiscount, $roundOff, $finalInvoiceAmount, $netPayableAmount, $invoicePaid,
                 $finalBalance, $pickupfrom, $vehicleno, $drivername, $driverphone,
                 $curDate, $fullRemarks, $login
             );
@@ -1523,7 +1651,9 @@ try {
                 'invoice_amount'      => $finalInvoiceAmount,
                 'special_discount'    => $specialDiscount,
                 'payable_amount'      => $netPayableAmount,
-                'paid_amount'         => $finalPaid,
+                'paid_amount'         => $invoicePaid,
+                'advance_used'        => $advanceUsed,
+                'advance_refs'        => $advanceRefs,
                 'balance_amount'      => $finalBalance,
                 'pending_orders_paid' => $insertedPendingPayments,
                 'print_url'           => "../krf-orderandsales/modal/genrateInvoicePDF.php?invno=" . urlencode($invoiceno) . "&companyid=" . intval($company) . "&subcompanyid=" . intval($subcompany) . "&projectid=" . intval($project) . "&mode=I",
@@ -1956,6 +2086,26 @@ try {
             $krfconn->query("UPDATE krf_sales_order SET status = 'Cancelled' WHERE psono = '{$krfconn->real_escape_string($psono)}'");
         }
 
+        // 6b. Customer advance used on this sale goes back to the customer advance (user, 2026-12-13),
+        // only the rest is refunded / credited below.
+        $advanceBack = 0.0;
+        if ($psono !== '') {
+            $stAdv = $krfconn->prepare("SELECT IFNULL(SUM(advanceamount), 0) AS t FROM advance_payment_transactions
+                                        WHERE invoiceno = ? AND purposeofpayment = 'advanceapply' AND (tedit IS NULL OR tedit = '') FOR UPDATE");
+            $stAdv->bind_param('s', $psono);
+            $stAdv->execute();
+            $advanceBack = round(max(0.0, min($paidAmount, (float)($stAdv->get_result()->fetch_assoc()['t'] ?? 0))), 2);
+            $stAdv->close();
+            if ($advanceBack > 0) {
+                $ordAdv = ca_order($krfconn, $psono);
+                if (!$ordAdv) {
+                    throw new Exception("Order {$psono} not found to send the advance back.");
+                }
+                ca_insert_move($krfconn, $ordAdv, $advanceBack, false, ca_new_ref('RET'), "invoice {$invNo} cancelled", $login, (string)($_SESSION['loginname'] ?? $login));
+                $paidAmount = round($paidAmount - $advanceBack, 2);
+            }
+        }
+
         // 7. Finance: Credit Note OR Cash Refund
         $creditNoteNo = '';
         if ($paidAmount > 0) {
@@ -2039,6 +2189,9 @@ try {
         $krfconn->commit();
 
         $msg = "Invoice {$invNo} has been cancelled successfully. All plants have been restored to Open Sale stock for immediate resale!";
+        if ($advanceBack > 0) {
+            $msg .= " ₹" . number_format($advanceBack, 2) . " customer advance used on this sale is back in the customer advance.";
+        }
         if ($creditNoteNo) {
             $msg .= " Credit Note {$creditNoteNo} of ₹" . number_format($paidAmount, 2) . " has been credited to client ledger.";
         } elseif ($refundOption === 'cash_refund' && $paidAmount > 0) {

@@ -1664,8 +1664,12 @@ const OpenSalePOS = (function () {
     }
     pendingSelectedTotal = round(pendingSelectedTotal);
 
-    // Total Payable Amount = Current Sale Net + Selected Pending Orders Total
-    const totalPayable = round(currentSaleNet + pendingSelectedTotal);
+    // Customer advance used on this sale (never more than this sale)
+    const advanceUsed = Math.min(advanceUseTotal(), currentSaleNet);
+    state.advanceUsed = advanceUsed;
+
+    // Total Payable Amount = Current Sale Net - Advance Used + Selected Pending Orders Total
+    const totalPayable = round(currentSaleNet - advanceUsed + pendingSelectedTotal);
     state.totalPayable = totalPayable;
     state.currentSaleNet = currentSaleNet;
     state.pendingSelectedTotal = pendingSelectedTotal;
@@ -1752,6 +1756,19 @@ const OpenSalePOS = (function () {
       } else {
         elSpDiscRow.style.display = 'none';
       }
+    }
+
+    const elAdvRow = document.getElementById('billAdvanceUsedRow');
+    const elAdv = document.getElementById('billAdvanceUsed');
+    if (elAdvRow && elAdv) {
+      elAdvRow.style.display = advanceUsed > 0 ? 'flex' : 'none';
+      elAdv.textContent = `-₹${advanceUsed.toFixed(2)}`;
+    }
+    const advBadge = document.getElementById('advanceTotalBadge');
+    if (advBadge && state.advance && state.advance.data) {
+      advBadge.textContent = advanceUsed > 0
+        ? `Using ₹${advanceUsed.toFixed(2)} of ₹${(state.advance.data.total || 0).toFixed(2)}`
+        : `₹${(state.advance.data.total || 0).toFixed(2)} available`;
     }
 
     // Pending Orders Row in summary
@@ -2061,12 +2078,17 @@ const OpenSalePOS = (function () {
 
     // Load pending orders for this selected client
     loadClientPendingOrders(c.id);
+    // and the money the customer already paid that can be used on this sale
+    loadClientAdvance(c.id);
   }
 
   function clearSelectedClient() {
     state.selectedClient = null;
     state.pendingOrders = [];
     state.selectedPendingOrders = {};
+    state.advance = { data: null, use: {} };
+    const advSection = document.getElementById('advanceSection');
+    if (advSection) advSection.style.display = 'none';
     const badge = document.getElementById('clientSelectedBadge');
     const searchWrap = document.getElementById('clientSearchWrap');
     const input = document.getElementById('clientSearchInput');
@@ -2129,6 +2151,123 @@ const OpenSalePOS = (function () {
       .catch(() => {
         tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; padding:14px; color:#ef4444;"><i class="fa fa-triangle-exclamation"></i> Failed to retrieve pending orders.</td></tr>`;
       });
+  }
+
+  // -------------------------------------------------------------
+  // CUSTOMER ADVANCE / EXTRA PAYMENT OF OTHER ORDERS (2026-12-13)
+  // -------------------------------------------------------------
+  function loadClientAdvance(clientId) {
+    state.advance = { data: null, use: {} };
+    const section = document.getElementById('advanceSection');
+    if (section) section.style.display = 'none';
+    calculateBillSummary();
+    fetch(getApiEndpoint(`action=get_client_advance&clientid=${encodeURIComponent(clientId)}`))
+      .then(parseApiResponse)
+      .then(data => {
+        if (!state.selectedClient || String(state.selectedClient.id) !== String(clientId)) return;
+        if (data.status !== 'success') return;
+        state.advance.data = data;
+        renderAdvanceTable();
+      })
+      .catch(() => { /* no advance box when it cannot be loaded */ });
+  }
+
+  function advanceSources() {
+    const d = state.advance && state.advance.data;
+    if (!d) return [];
+    const list = [];
+    if (d.wallet > 0) list.push({ key: 'wallet', label: 'Customer advance', paid: null, billed: null, can: d.wallet });
+    (d.orders || []).forEach(o => list.push({ key: o.psono, label: o.psono, date: o.order_date, paid: o.paid, billed: o.billed, unbilled: o.unbilled, can: o.spare }));
+    return list;
+  }
+
+  function renderAdvanceTable() {
+    const section = document.getElementById('advanceSection');
+    const tbody = document.getElementById('advanceTableBody');
+    const badge = document.getElementById('advanceTotalBadge');
+    const note = document.getElementById('advanceNote');
+    const d = state.advance && state.advance.data;
+    if (!section || !tbody || !d) return;
+    const list = advanceSources();
+    if (!list.length) {
+      section.style.display = 'none';
+      calculateBillSummary();
+      return;
+    }
+    section.style.display = 'block';
+    if (badge) badge.textContent = `₹${(d.total || 0).toFixed(2)} available`;
+    tbody.innerHTML = list.map(s => {
+      const v = state.advance.use[s.key] || '';
+      return `
+        <tr>
+          <td><div style="font-weight:700; color:#1e293b; font-size:0.83rem; ${s.key === 'wallet' ? '' : "font-family:'JetBrains Mono',monospace;"}">${escapeHtml(s.label)}</div>
+            ${s.date ? `<div style="font-size:0.72rem; color:#64748b;">Order date ${escapeHtml(s.date)}</div>` : ''}</td>
+          <td style="text-align:right;">${s.paid === null ? '-' : s.paid.toFixed(2)}</td>
+          <td style="text-align:right;">${s.billed === null ? '-' : `${s.billed.toFixed(2)} / ${(s.unbilled || 0).toFixed(2)}`}</td>
+          <td style="text-align:right; font-weight:800; color:#15803d;">${s.can.toFixed(2)}</td>
+          <td style="text-align:right;"><input type="number" min="0" step="0.01" class="adv-input" id="adv_use_${escapeHtml(s.key)}" value="${v}"
+            oninput="OpenSalePOS.onAdvanceInput('${escapeHtml(s.key)}', this.value)" placeholder="0" /></td>
+        </tr>`;
+    }).join('');
+    if (note) {
+      note.innerHTML = d.wallet_unverified > 0
+        ? `₹${d.wallet_unverified.toFixed(2)} more customer advance is waiting for verification and cannot be used yet.`
+        : 'Order money that the order still needs for its plants is not shown.';
+    }
+    calculateBillSummary();
+  }
+
+  /** Amount typed for each source, each kept within what can be used. */
+  function onAdvanceInput(key, val) {
+    const s = advanceSources().find(x => x.key === key);
+    if (!s) return;
+    let amt = Math.max(0, parseFloat(val) || 0);
+    const input = document.getElementById(`adv_use_${key}`);
+    if (amt > s.can + 0.009) {
+      amt = s.can;
+      if (input) { input.value = s.can; input.classList.add('is-bad'); setTimeout(() => input.classList.remove('is-bad'), 900); }
+      showToast('warning', `Only ₹${s.can.toFixed(2)} can be used from ${s.label}.`);
+    }
+    if (amt > 0) state.advance.use[key] = round(amt); else delete state.advance.use[key];
+    calculateBillSummary();
+  }
+
+  /** Fills the sources in order (customer advance first) up to this sale's net amount. */
+  function useAllAdvance() {
+    if (!state.advance || !state.advance.data) return;
+    let left = state.currentSaleNet || 0;
+    state.advance.use = {};
+    advanceSources().forEach(s => {
+      const take = round(Math.min(s.can, left));
+      if (take > 0) { state.advance.use[s.key] = take; left = round(left - take); }
+      const input = document.getElementById(`adv_use_${s.key}`);
+      if (input) input.value = take > 0 ? take : '';
+    });
+    if (state.isCustomPaid !== undefined) {
+      state.isCustomPaid = false;
+      const paidInput = document.getElementById('cartPaidAmount');
+      if (paidInput) paidInput.dataset.touched = 'false';
+    }
+    calculateBillSummary();
+  }
+
+  function clearAdvance() {
+    if (!state.advance) return;
+    state.advance.use = {};
+    document.querySelectorAll('.adv-input').forEach(i => { i.value = ''; });
+    calculateBillSummary();
+  }
+
+  function advanceUseTotal() {
+    if (!state.advance || !state.advance.use) return 0;
+    return round(Object.values(state.advance.use).reduce((a, b) => a + (parseFloat(b) || 0), 0));
+  }
+
+  /** advance_use for the server: [{source: 'wallet' | 'order', psono, amount}] */
+  function advanceUsePayload() {
+    if (!state.advance || !state.advance.use) return [];
+    return Object.entries(state.advance.use).filter(([, a]) => a > 0)
+      .map(([k, a]) => k === 'wallet' ? { source: 'wallet', amount: a } : { source: 'order', psono: k, amount: a });
   }
 
   function renderPendingOrdersTable(orders) {
@@ -3123,10 +3262,19 @@ const OpenSalePOS = (function () {
     // Selected pending orders
     const selectedPending = Object.values(state.selectedPendingOrders).filter(p => (parseFloat(p.pay_amount) || 0) > 0);
     const totalPendingPayment = selectedPending.reduce((sum, p) => sum + (parseFloat(p.pay_amount) || 0), 0);
-    const totalPayableAll = round(netPayable + totalPendingPayment);
+    // Customer advance used on this sale (2026-12-13)
+    const advanceTyped = advanceUseTotal();
+    if (advanceTyped > netPayable + 0.009) {
+      showToast('error', `Advance to use (₹${advanceTyped.toFixed(2)}) is more than this sale (₹${netPayable.toFixed(2)}). Please reduce it.`);
+      return;
+    }
+    const advanceUsed = advanceTyped;
+    const advanceList = advanceUsePayload();
+    const netAfterAdvance = round(netPayable - advanceUsed);
+    const totalPayableAll = round(netAfterAdvance + totalPendingPayment);
 
     // Calculate portion of payment for current sale vs pending orders
-    const currentSalePaid = Math.max(0, Math.min(netPayable, round(paidAmt - totalPendingPayment)));
+    const currentSalePaid = Math.max(0, Math.min(netAfterAdvance, round(paidAmt - totalPendingPayment)));
 
     // Determine primary open sale location
     const openSaleLoc = state.branch || (state.cart.length > 0 ? state.cart[0].open_sale_location : 'Karjee');
@@ -3153,7 +3301,7 @@ const OpenSalePOS = (function () {
           paymentSplits.push({ id: r.id, mode: r.mode, amount: amt, utr: utr });
         }
       }
-      if (paymentSplits.length === 0) {
+      if (paymentSplits.length === 0 && totalPayableAll > 0) {
         showToast('error', 'Please enter payment amount for at least one active payment split.');
         return;
       }
@@ -3188,6 +3336,14 @@ const OpenSalePOS = (function () {
         ` : ''}
         <p><strong>Grand Total (Current Sale):</strong> ₹${grandTotal.toFixed(2)}</p>
         ${specialDiscount > 0 ? `<p style="color:#ea580c;"><strong>Special Discount:</strong> -₹${specialDiscount.toFixed(2)}</p><p><strong>Current Sale Net:</strong> ₹${netPayable.toFixed(2)}</p>` : ''}
+        ${advanceUsed > 0 ? `
+          <div style="background:#f0fdf4; border:1.5px solid #bbf7d0; border-radius:6px; padding:8px 10px; margin-top:8px;">
+            <div style="color:#15803d; font-weight:700;"><i class="fa fa-piggy-bank"></i> Customer Advance Used: -₹${advanceUsed.toFixed(2)}</div>
+            <ul style="margin:4px 0 0 18px; padding:0; font-size:0.8rem; color:#166534;">
+              ${advanceList.map(a => `<li>${a.source === 'wallet' ? 'Customer advance' : `Extra on order <strong>${escapeHtml(a.psono)}</strong>`}: ₹${a.amount.toFixed(2)}</li>`).join('')}
+            </ul>
+          </div>
+        ` : ''}
         ${selectedPending.length > 0 ? `
           <div style="background:#f0fdf4; border:1.5px solid #bbf7d0; border-radius:6px; padding:8px 10px; margin-top:8px;">
             <div style="color:#15803d; font-weight:700;"><i class="fa fa-list-check"></i> Pending Orders Included (${selectedPending.length}):</div>
@@ -3249,7 +3405,8 @@ const OpenSalePOS = (function () {
           drivername: drivername,
           driverphone: driverphone,
           items: state.cart,
-          pending_orders_payments: selectedPending
+          pending_orders_payments: selectedPending,
+          advance_use: advanceList
         });
       }
     });
@@ -3276,6 +3433,7 @@ const OpenSalePOS = (function () {
     formData.append('box_rate', payload.box_rate || 100);
     formData.append('box_total', payload.box_total || 0);
     formData.append('pending_orders_payments', JSON.stringify(payload.pending_orders_payments || []));
+    formData.append('advance_use', JSON.stringify(payload.advance_use || []));
     formData.append('payment_mode', payload.payment_mode);
     formData.append('is_multi_payment', state.isMultiMode ? '1' : '0');
     formData.append('payment_splits', JSON.stringify(payload.payment_splits || []));
@@ -3435,6 +3593,9 @@ const OpenSalePOS = (function () {
     state.isCustomPaid = false;
     state.pendingOrders = [];
     state.selectedPendingOrders = {};
+    state.advance = { data: null, use: {} };
+    const advSec = document.getElementById('advanceSection');
+    if (advSec) advSec.style.display = 'none';
     state.isMultiMode = false;
     state.activePaymentModes = ['Cash'];
     state.paymentMode = 'Cash';
@@ -3670,6 +3831,9 @@ const OpenSalePOS = (function () {
     openDispatchedInvoicePdf: openDispatchedInvoicePdf,
     openDispatchedGatepassPdf: openDispatchedGatepassPdf,
     onTogglePendingOrder: onTogglePendingOrder,
+    onAdvanceInput: onAdvanceInput,
+    useAllAdvance: useAllAdvance,
+    clearAdvance: clearAdvance,
     onPendingPayAmountInput: onPendingPayAmountInput,
     onToggleAllPendingOrders: onToggleAllPendingOrders,
     autoCalculateBoxes: autoCalculateBoxes,

@@ -75,7 +75,18 @@ function phBedSql(string $col, string $bedNo): string {
  * grafted, removed ...) is locked. Ready to Sale trays whose stock row is already
  * reserved / loaded / dispatched are locked too.
  * ===================================================================== */
-const PH_CHANGEABLE = ['Polyhouse', 'Ready for Grafting', 'Readytosale'];
+const PH_CHANGEABLE = ['Polyhouse', 'Ready for Grafting', 'Readytosale'];   // trays standing in the bed
+/* All tray statuses can be chosen (user, 2026-12-14: "all status of polyhouse plant details"). Code => label. */
+const PH_STATUS_LABELS = [
+    'Polyhouse' => 'Polyhouse', 'Ready for Grafting' => 'Ready for Grafting', 'Readytosale' => 'Ready to Sale',
+    'Tray Dead' => 'Tray Dead', 'Removed' => 'Removed', 'Remove After Over Age' => 'Remove After Over Age',
+    'Empty After Shifting' => 'Empty After Shifting', 'Empty After Grafting' => 'Empty After Grafting',
+    'Move for Grafting' => 'Move for Grafting', 'Move for Opensale' => 'Move for Opensale', 'OpenSale' => 'Open Sale',
+    'Allocated' => 'Allocated', 'Loaded' => 'Loaded', 'Internal Dispatch' => 'Internal Dispatch', 'Final Dispatch' => 'Final Dispatch',
+    'Grafted' => 'Grafted', 'Healing' => 'Healing', 'Hardening' => 'Hardening', 'Clip Stick Removal' => 'Clip Stick Removal',
+];
+/* Dispatch statuses: tray is on a trip / invoice, so it is never changed back from here. */
+const PH_DISPATCH_STATUSES = ['Allocated', 'Loaded', 'Internal Dispatch', 'Final Dispatch'];
 
 /** Status the tray really is in, for this tool. Polyhouse + growth_stage ReadyToSale is counted as Ready to Sale by the report. */
 function phTrayCurStatus(array $r): string {
@@ -84,24 +95,50 @@ function phTrayCurStatus(array $r): string {
     if ($st === 'readytosale') return 'Readytosale';
     if ($st === 'readyforgrafting') return 'Ready for Grafting';
     if ($st === 'polyhouse') return ($gs === 'readytosale') ? 'Readytosale' : 'Polyhouse';
-    return trim((string)($r['status'] ?? ''));
+    $raw = trim((string)($r['status'] ?? ''));
+    foreach (array_keys(PH_STATUS_LABELS) as $code) {
+        if (strcasecmp(str_replace(' ', '', $code), str_replace(' ', '', $raw)) === 0) return $code;
+    }
+    return $raw;
 }
 
-/** Why a tray cannot be changed ('' = it can). */
-function phTrayLockReason(array $r, bool $rtsBusy): string {
+/** Why a tray cannot be changed ('' = it can). $linked = record that still uses the tray (phTrayLinkedIds). */
+function phTrayLockReason(array $r, bool $rtsBusy, string $linked = ''): string {
     if (trim((string)($r['tedit'] ?? '')) !== '') return 'Old / edited record';
     $cur = phTrayCurStatus($r);
-    if (!in_array($cur, PH_CHANGEABLE, true)) {
-        $s = $cur;
-        if (preg_match('/^Move for Grafting$/i', $s)) return 'Sent to grafting unit';
-        if (preg_match('/Opensale|OpenSale/i', $s)) return 'Sent to open sale';
-        if (preg_match('/Dispatch|Load/i', $s)) return 'Loaded / dispatched';
-        if (preg_match('/Graft|Healing|Hardening|Clip/i', $s)) return 'Already in grafting process';
-        if (preg_match('/Removed|Dead|Empty|Over Age/i', $s)) return 'Removed / empty tray';
-        return "Status '{$s}' cannot be changed here";
-    }
+    if (in_array($cur, PH_DISPATCH_STATUSES, true)) return 'Loaded / dispatched (trip or invoice made)';
+    if (!isset(PH_STATUS_LABELS[$cur])) return $cur === '' ? 'Tray has no status' : "Status '{$cur}' cannot be changed here";
+    if ($linked !== '') return $linked;
     if ($cur === 'Readytosale' && $rtsBusy) return 'Ready to Sale stock already reserved / loaded for dispatch';
     return '';
+}
+
+/**
+ * Trays that left the bed through a module screen and still have its record (id => reason).
+ * Changing them here would leave that record wrong (demand shows loaded, centre stock, grafting work),
+ * so they stay locked. Trays set by hand or by old screens have no such record and can change.
+ */
+function phTrayLinkedIds(mysqli $db, array $plantIds): array {
+    $plantIds = array_values(array_filter(array_map('intval', $plantIds)));
+    if (!$plantIds) return [];
+    $in = implode(',', $plantIds);
+    $out = [];
+    $checks = [
+        "SELECT polyhouseplantid, CONCAT('Sent on grafting demand ', MAX(demand_no)) FROM krf_graft_demand_loading WHERE polyhouseplantid IN ({$in}) AND (tedit IS NULL OR tedit = '') GROUP BY polyhouseplantid",
+        "SELECT polyhouseplantid, CONCAT('Sent on open sale demand ', MAX(demand_no)) FROM krf_opensale_demand_loading WHERE polyhouseplantid IN ({$in}) GROUP BY polyhouseplantid",
+        "SELECT polyhouseplantid, 'In open sale centre stock' FROM krf_opensale_stocks WHERE polyhouseplantid IN ({$in}) AND (tedit IS NULL OR tedit = '') GROUP BY polyhouseplantid",
+        "SELECT polyhouseplantid, 'Grafting work recorded on this tray' FROM krf_graft_done_tray WHERE polyhouseplantid IN ({$in}) GROUP BY polyhouseplantid",
+        "SELECT polyhouseplantid, 'Grafted tray sent to polyhouse' FROM krf_graft_poly_send_tray WHERE polyhouseplantid IN ({$in}) GROUP BY polyhouseplantid",
+        "SELECT polyhouseplantid, 'Grafting stage move recorded' FROM krf_graft_stage_move_tray WHERE polyhouseplantid IN ({$in}) GROUP BY polyhouseplantid",
+    ];
+    foreach ($checks as $sql) {
+        $res = $db->query($sql);
+        while ($res && ($row = $res->fetch_row())) {
+            $id = (int)$row[0];
+            if (!isset($out[$id])) $out[$id] = $row[1];
+        }
+    }
+    return $out;
 }
 
 /** Tray ids whose open Ready to Sale stock row is already used by dispatch (reserved, planned, loaded, issued, dispatched). */
@@ -3453,6 +3490,8 @@ if ($action === 'getstatusbreakdowndetails') {
     while ($r0 = $res->fetch_assoc()) $allRows[] = $r0;
     // Bulk status change (user, 2026-12-14): which trays can be ticked, and why the others cannot
     $rtsBusy = phRtsBusyIds($krfconn, array_map(function ($r) { return (int)$r['polyhouseplantid']; }, $allRows));
+    $linkedIds = phTrayLinkedIds($krfconn, array_map(function ($r) { return (int)$r['polyhouseplantid']; },
+        array_filter($allRows, function ($r) { return !in_array(phTrayCurStatus($r), PH_CHANGEABLE, true); })));
     foreach ($allRows as $row) {
         $qty = (int)($row['qtypertray'] ?? 209);
         $totalPlants += $qty;
@@ -3534,7 +3573,7 @@ if ($action === 'getstatusbreakdowndetails') {
             'bed_verifyat' => $row['bed_verifyat'] ?: '',
             'updated_at' => $row['updated_at'] ?: '',
             'cur_status' => phTrayCurStatus($row),
-            'lock_reason' => phTrayLockReason($row, isset($rtsBusy[(int)$row['polyhouseplantid']]))
+            'lock_reason' => phTrayLockReason($row, isset($rtsBusy[(int)$row['polyhouseplantid']]), $linkedIds[(int)$row['polyhouseplantid']] ?? '')
         ];
     }
 
@@ -3569,7 +3608,7 @@ if ($action === 'changetraystatus') {
     $projectid = (int)($_POST['projectid'] ?? 0);
     if ($projectid <= 0) $projectid = 17;
     $target = trim($_POST['target_status'] ?? '');
-    if (!in_array($target, PH_CHANGEABLE, true)) {
+    if (!isset(PH_STATUS_LABELS[$target])) {
         outJson(['status' => 'error', 'message' => 'Please choose the new status.']);
     }
     $reason = trim($_POST['reason'] ?? '');
@@ -3582,7 +3621,7 @@ if ($action === 'changetraystatus') {
     if (count($ids) > 3000) outJson(['status' => 'error', 'message' => 'Too many trays in one go (max 3000).']);
 
     $user = trim($_SESSION['loginname'] ?? $_POST['loginname'] ?? $_POST['loginid'] ?? 'System');
-    $label = ['Polyhouse' => 'Polyhouse', 'Ready for Grafting' => 'Ready for Grafting', 'Readytosale' => 'Ready to Sale'];
+    $label = PH_STATUS_LABELS;
     $idList = implode(',', $ids);
     $esc = function ($v) use ($krfconn) { return $krfconn->real_escape_string((string)$v); };
 
@@ -3597,13 +3636,14 @@ if ($action === 'changetraystatus') {
         while ($r = $res->fetch_assoc()) $rows[(int)$r['polyhouseplantid']] = $r;
 
         $busy = phRtsBusyIds($krfconn, array_keys($rows));
+        $linked = phTrayLinkedIds($krfconn, array_keys(array_filter($rows, function ($r) { return !in_array(phTrayCurStatus($r), PH_CHANGEABLE, true); })));
         $skipped = [];   // barcode => reason
         $todo = [];      // id => row (+cur, plants)
         foreach ($ids as $id) {
             if (!isset($rows[$id])) { $skipped['#' . $id] = 'Tray not found'; continue; }
             $r = $rows[$id];
             $code = $r['barcode'] ?: ('#' . $id);
-            $lock = phTrayLockReason($r, isset($busy[$id]));
+            $lock = phTrayLockReason($r, isset($busy[$id]), $linked[$id] ?? '');
             if ($lock !== '') { $skipped[$code] = $lock; continue; }
             $cur = phTrayCurStatus($r);
             if ($cur === $target) { $skipped[$code] = 'Already ' . $label[$target]; continue; }
@@ -3622,7 +3662,7 @@ if ($action === 'changetraystatus') {
         foreach ($todo as $r) {
             $isGraftTray = in_array($r['roottype'], ['Root', 'Scion'], true) && strcasecmp((string)($r['source_type'] ?? ''), 'Graft') !== 0;
             $leavesReady = ($r['cur'] === 'Ready for Grafting');
-            $leavesPool  = in_array($r['cur'], ['Polyhouse', 'Ready for Grafting'], true) && $target === 'Readytosale';
+            $leavesPool  = in_array($r['cur'], ['Polyhouse', 'Ready for Grafting'], true) && !in_array($target, ['Polyhouse', 'Ready for Grafting'], true);
             if ($isGraftTray && ($leavesReady || $leavesPool)) $gTouched[$r['stockorder_no']] = true;
         }
         $gNeed = []; $gHave = [];
@@ -3685,8 +3725,9 @@ if ($action === 'changetraystatus') {
             $gk = $gKey($r);
             if (isset($gNeed[$gk], $gHave[$gk])) {
                 $have = $gHave[$gk];
-                if ($r['cur'] === 'Ready for Grafting') $have['ready'] -= $r['gplants'];
-                if ($target === 'Readytosale') $have['all'] -= $r['gplants'];
+                $inPool = in_array($r['cur'], ['Polyhouse', 'Ready for Grafting'], true);
+                if ($r['cur'] === 'Ready for Grafting' && $target !== 'Ready for Grafting') $have['ready'] -= $r['gplants'];
+                if ($inPool && !in_array($target, ['Polyhouse', 'Ready for Grafting'], true)) $have['all'] -= $r['gplants'];
                 if ($have['ready'] < (int)$gNeed[$gk]['need_ready'] || $have['all'] < (int)$gNeed[$gk]['need_all']) {
                     $skipped[$code] = 'Allocated to grafting demand ' . $gNeed[$gk]['dnos'] . ' (not loaded yet)';
                     continue;
@@ -3719,13 +3760,19 @@ if ($action === 'changetraystatus') {
             $line = "[Status Change] {$label[$from]} -> {$label[$target]} by {$user} on {$now} | {$n} tray(s) [Note: {$reason}]";
             $lineEsc = $esc($line);
             $in = implode(',', $fids);
+            $tEsc = $esc($target);
             if ($target === 'Readytosale') {
-                $set = "status = 'Readytosale', growth_stage = 'ReadyToSale'";
-            } else {
-                $tEsc = $esc($target);
+                // in the bed: workingstatus 'Polyhouse' like the other Ready to Sale trays
+                $set = "status = 'Readytosale', growth_stage = 'ReadyToSale', workingstatus = 'Polyhouse'";
+            } elseif (in_array($target, PH_CHANGEABLE, true)) {
                 $set = "status = '{$tEsc}',
                         growth_stage = IF(growth_stage = 'ReadyToSale', NULL, growth_stage),
-                        workingstatus = IF(workingstatus IN ('Readytosale', 'ReadyToSale'), 'Polyhouse', workingstatus)";
+                        workingstatus = 'Polyhouse'";
+            } else {
+                // out of the bed: status and workingstatus both carry the new status (as the module screens do)
+                $set = "status = '{$tEsc}',
+                        growth_stage = IF(growth_stage = 'ReadyToSale', NULL, growth_stage),
+                        workingstatus = '{$tEsc}'";
             }
             $sql = "UPDATE krf_polyhouse_plant_details SET {$set},
                         move_at = CURDATE(),

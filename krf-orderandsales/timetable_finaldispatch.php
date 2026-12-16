@@ -7174,9 +7174,9 @@ $(document).ready(function() {
         let target = getActiveModalTargetOrderQty();
         let totalAll = 0;
         Object.values(currentBatchAllocations).forEach(q => totalAll += parseInt(q || 0));
-        if (target > 0 && totalAll > target && !canUserMarkDispatch()) {
-            Swal.fire({ toast: true, position: 'top-end', icon: 'warning', showConfirmButton: false, timer: 4000,
-                title: `More than order qty (${target.toLocaleString()}). Only admin can save this.` });
+        if (target > 0 && totalAll > target) {
+            Swal.fire({ toast: true, position: 'top-end', icon: 'info', showConfirmButton: false, timer: 4000,
+                title: `More than order qty (${target.toLocaleString()}). You will be asked to confirm on save.` });
         }
     }
     $(document).on("input change", ".bed-tray-input", function() {
@@ -9078,16 +9078,7 @@ $(document).ready(function() {
 
         if (order_qty > 0 && totalAllocatedQty > order_qty) {
             let over = totalAllocatedQty - order_qty;
-            // Only admin can allocate more plants than the order qty
-            if (!canUserMarkDispatch()) {
-                Swal.fire({
-                    icon: "warning",
-                    title: "More Than Order Qty",
-                    html: `Total allocated (<b>${totalAllocatedQty.toLocaleString()}</b> plants) is more than the order qty (<b>${order_qty.toLocaleString()}</b> plants) by <b>+${over.toLocaleString()}</b>.<br><br>Only admin can allocate more than the order qty. Please reduce the trays / qty.`,
-                    confirmButtonColor: "#f59e0b"
-                });
-                return;
-            }
+            // Any dispatch user can allocate more than the order qty, after confirming below (2026-12-14: no longer admin only)
             allocWarnings.push(`Total allocated quantity (<b>${totalAllocatedQty.toLocaleString()}</b> plants) exceeds target order quantity (<b>${order_qty.toLocaleString()}</b> plants) by <b>+${over.toLocaleString()}</b> plants.`);
         } else if (order_qty > 0 && totalAllocatedQty < order_qty) {
             let short = order_qty - totalAllocatedQty;

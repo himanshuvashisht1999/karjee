@@ -4359,12 +4359,11 @@ if ($action == "GetActiveFinalDispatchDates") {
         $totalRequestedAlloc = $intAllocQty;
     }
 
-    // Only admin (login role 0-2) can allocate more than the order qty, after confirming on screen
-    $allocIsAdmin = isset($_SESSION['loginroleid']) && $_SESSION['loginroleid'] !== '' && intval($_SESSION['loginroleid']) < 3;
-    if ((!$allowOverride || !$allocIsAdmin) && $origOrderQty > 0 && $totalRequestedAlloc > $origOrderQty) {
+    // Any dispatch user can allocate more than the order qty, after confirming on screen (2026-12-14: no longer admin only)
+    if (!$allowOverride && $origOrderQty > 0 && $totalRequestedAlloc > $origOrderQty) {
         echo json_encode([
             "status" => "error",
-            "message" => "Total allocated quantity ({$totalRequestedAlloc} plants) cannot exceed the sales order quantity ({$origOrderQty} plants)." . ($allocIsAdmin ? " Please adjust batch allocations." : " Only admin can allocate more than the order qty.")
+            "message" => "Total allocated quantity ({$totalRequestedAlloc} plants) is more than the sales order quantity ({$origOrderQty} plants). Please confirm the new quantity on screen and save again."
         ]);
         exit;
     }

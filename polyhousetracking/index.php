@@ -2277,7 +2277,7 @@ include('../header.php');
               <i class="fa fa-check mr-1"></i>Change Status
             </button>
           </div>
-          <div class="small text-muted mt-1" id="statusChangeHint">Only trays still in the bed (Polyhouse, Ready for Grafting, Ready to Sale) can be changed. Greyed trays are already used and are locked.</div>
+          <div class="small text-muted mt-1" id="statusChangeHint">Any status can be chosen. Greyed trays are locked: loaded / dispatched trays, and trays still used by a grafting demand, open sale or grafting record (the reason shows under the box).</div>
           <div class="small mt-1" id="statusChangeResult" style="display:none;"></div>
         </div>
 
@@ -4813,7 +4813,16 @@ $(function(){
   let currentIsMovementStatus = false;
   // Bulk status change (user, 2026-12-14): admin ticks trays and moves them between these three statuses
   const canChangeTrayStatus = (loginroleid < 4);   // Change Status only for login role id below 4 (user, 2026-12-14)
-  const changeStatusLabels = { 'Polyhouse': 'Polyhouse', 'Ready for Grafting': 'Ready for Grafting', 'Readytosale': 'Ready to Sale' };
+  // All tray statuses (user, 2026-12-14). Same codes as PH_STATUS_LABELS in modal/view.php.
+  const changeStatusGroups = [
+    ['In the bed', { 'Polyhouse': 'Polyhouse', 'Ready for Grafting': 'Ready for Grafting', 'Readytosale': 'Ready to Sale' }],
+    ['Removed / empty', { 'Tray Dead': 'Tray Dead', 'Removed': 'Removed', 'Remove After Over Age': 'Remove After Over Age', 'Empty After Shifting': 'Empty After Shifting', 'Empty After Grafting': 'Empty After Grafting' }],
+    ['Sent out (status only)', { 'Move for Grafting': 'Move for Grafting', 'Move for Opensale': 'Move for Opensale', 'OpenSale': 'Open Sale', 'Allocated': 'Allocated', 'Loaded': 'Loaded', 'Internal Dispatch': 'Internal Dispatch', 'Final Dispatch': 'Final Dispatch' }],
+    ['Grafting stages (status only)', { 'Grafted': 'Grafted', 'Healing': 'Healing', 'Hardening': 'Hardening', 'Clip Stick Removal': 'Clip Stick Removal' }]
+  ];
+  const changeStatusLabels = Object.assign({}, ...changeStatusGroups.map(g => g[1]));
+  const changeStatusOnly = new Set(Object.keys(changeStatusGroups[2][1]).concat(Object.keys(changeStatusGroups[3][1])));
+  const changeStatusDispatch = new Set(['Allocated', 'Loaded', 'Internal Dispatch', 'Final Dispatch']);   // never changed back from here
   let currentStatusChangeable = false;
   let statusSelIds = new Set();
   let lastStatusModalArgs = null;
@@ -4823,6 +4832,9 @@ $(function(){
     if (/^(Ready to Sale|ReadytoSale)$/i.test(k)) return 'Readytosale';
     if (/^Polyhouse$/i.test(k)) return 'Polyhouse';
     if (/^Ready for Grafting$/i.test(k)) return 'Ready for Grafting';
+    const norm = s => String(s).replace(/\s+/g, '').toLowerCase();
+    const hit = Object.keys(changeStatusLabels).find(c => norm(c) === norm(k) || norm(changeStatusLabels[c]) === norm(k));
+    if (hit && !changeStatusDispatch.has(hit)) return hit;
     return '';
   }
   function statusColCount() { return (currentIsMovementStatus ? 9 : 6) + (currentStatusChangeable ? 1 : 0); }
@@ -4844,7 +4856,11 @@ $(function(){
     $('#statusChangeQty').val('').css('border-color', '');
     if (currentStatusChangeable) {
       let opts = '<option value="">New status...</option>';
-      Object.keys(changeStatusLabels).forEach(c => { if (c !== curCode) opts += `<option value="${esc(c)}">${esc(changeStatusLabels[c])}</option>`; });
+      changeStatusGroups.forEach(([grp, map]) => {
+        const items = Object.keys(map).filter(c => c !== curCode);
+        if (!items.length) return;
+        opts += `<optgroup label="${esc(grp)}">` + items.map(c => `<option value="${esc(c)}">${esc(map[c])}</option>`).join('') + '</optgroup>';
+      });
       $('#statusChangeTarget').html(opts);
       $('#statusChangeBar').show();
     } else {
@@ -5092,7 +5108,10 @@ $(function(){
     Swal.fire({
       icon: 'question',
       title: 'Change Tray Status?',
-      html: `Change <b>${ids.length} tray(s)</b> to <b>${esc(changeStatusLabels[target])}</b>?`,
+      html: `Change <b>${ids.length} tray(s)</b> to <b>${esc(changeStatusLabels[target])}</b>?` +
+        (changeStatusOnly.has(target)
+          ? `<div class="mt-2 small" style="color:#b45309;">Only the tray status changes. No grafting demand, open sale or dispatch record is made, and the tray cannot be brought back from ${changeStatusDispatch.has(target) ? 'a dispatch status' : 'this status'} if a module later uses it.</div>`
+          : ''),
       showCancelButton: true,
       confirmButtonColor: '#4f46e5',
       cancelButtonColor: '#64748b',

@@ -149,6 +149,16 @@ const OpenSalePOS = (function () {
   function bindEvents() {
     // Open Sale Center Dropdown Filter
     const oscSel = document.getElementById('openSaleCenterDropdown');
+    // Radio buttons set the (hidden) select and fire its change event
+    const oscRadios = document.getElementById('openSaleCenterRadios');
+    if (oscRadios && oscSel) {
+      oscRadios.addEventListener('change', function (e) {
+        if (e.target && e.target.name === 'openSaleCenterRadio') {
+          oscSel.value = e.target.value;
+          oscSel.dispatchEvent(new Event('change'));
+        }
+      });
+    }
     if (oscSel) {
       oscSel.addEventListener('change', function () {
         state.branch = this.value || '';
@@ -525,6 +535,20 @@ const OpenSalePOS = (function () {
       sel.innerHTML = opts;
       if (curVal) sel.value = curVal;
     }
+    renderOpenSaleCenterRadios();
+  }
+
+  // Build the centre radio buttons from the hidden select's options
+  function renderOpenSaleCenterRadios() {
+    const sel = document.getElementById('openSaleCenterDropdown');
+    const box = document.getElementById('openSaleCenterRadios');
+    if (!sel || !box) return;
+    let html = '';
+    Array.from(sel.options).forEach(o => {
+      if (!o.value) return;
+      html += `<label class="osc-radio"><input type="radio" name="openSaleCenterRadio" value="${escapeHtml(o.value)}" ${o.value === sel.value ? 'checked' : ''}><span>${escapeHtml(o.textContent.trim())}</span></label>`;
+    });
+    box.innerHTML = html || '<span style="font-size:0.82rem; color:#64748b;">No open sale center found</span>';
   }
 
   function populateProductSelectors() {
@@ -866,6 +890,9 @@ const OpenSalePOS = (function () {
       return;
     }
 
+    // Product picked: clear the search text and close the product list (client, 2026-12-16)
+    clearAndCloseProductSearch();
+
     const loc = grp.location || state.branch || 'Open Sale Center';
     const cartKey = `prod_${grp.productId}_${loc}`;
     const existing = state.cart.find(c => c.cartKey === cartKey || (c.productid == grp.productId && c.open_sale_location === loc));
@@ -903,7 +930,15 @@ const OpenSalePOS = (function () {
       playBeep(true);
       showToast('success', `Added "${grp.productName}" to cart. Please enter quantity (Max: ${grp.totalPlants}).`);
 
-      focusCartRow(cartKey);
+      // Cursor goes back to the search box for the next product (client, 2026-12-16)
+      setTimeout(() => {
+        const scanInput = document.getElementById('scanBarcodeInput');
+        if (scanInput) {
+          state.skipSuggestOnFocus = true; // focus only, keep the list closed
+          scanInput.focus({ preventScroll: true });
+          state.skipSuggestOnFocus = false;
+        }
+      }, 60);
       refreshCurrentSuggestions();
     });
   }
@@ -1034,6 +1069,14 @@ const OpenSalePOS = (function () {
     if (suggestBox) suggestBox.style.display = 'none';
   }
 
+  function clearAndCloseProductSearch() {
+    const scanInput = document.getElementById('scanBarcodeInput');
+    if (scanInput) scanInput.value = '';
+    state.searchQuery = '';
+    state.lastSuggestQuery = '';
+    closeSuggestBox();
+  }
+
   // Refresh current suggestion box if open
   function refreshCurrentSuggestions() {
     const suggestBox = document.getElementById('scanSuggestResults');
@@ -1110,10 +1153,31 @@ const OpenSalePOS = (function () {
     scanInput.addEventListener('keydown', function (e) {
       const isVisible = suggestBox.style.display === 'block';
 
+      // Up / Down arrow keys move through the product list (client, 2026-12-16)
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!isVisible) {
+          filterAndRenderSuggestions(this.value.trim());
+          return;
+        }
+        const cards = suggestBox.querySelectorAll('.suggest-product-card');
+        if (!cards.length) return;
+        e.preventDefault();
+        if (selectedSuggestIndex < 0 || selectedSuggestIndex >= cards.length) selectedSuggestIndex = 0;
+        else if (e.key === 'ArrowDown') selectedSuggestIndex = Math.min(cards.length - 1, selectedSuggestIndex + 1);
+        else selectedSuggestIndex = Math.max(0, selectedSuggestIndex - 1);
+        updateActiveSuggestion(cards);
+        return;
+      }
+
       if (e.key === 'Enter') {
         e.preventDefault();
         const val = this.value.trim();
-        if (!val) return;
+        if (!val) {
+          // Empty search: Enter adds the product highlighted with the arrow keys
+          const card = isVisible ? suggestBox.querySelector(".suggest-product-card.active") : null;
+          if (card && card.getAttribute("data-group-key")) addProductGroupToCart(card.getAttribute("data-group-key"));
+          return;
+        }
 
         // 1. Check if val matches an exact tray barcode in stock
         const sourceTrays = getFilteredStockTrays();
@@ -1124,7 +1188,12 @@ const OpenSalePOS = (function () {
           return;
         }
 
-        // 2. If suggestions are open, add first available product group
+        // 2. If suggestions are open, add the highlighted product (arrow keys), else the first available one
+        const activeCard = isVisible ? suggestBox.querySelector('.suggest-product-card.active') : null;
+        if (activeCard && activeCard.getAttribute('data-group-key')) {
+          addProductGroupToCart(activeCard.getAttribute('data-group-key'));
+          return;
+        }
         if (isVisible && state.lastProductGroups) {
           const groups = Object.values(state.lastProductGroups);
           const firstWithPending = groups.find(g => g.pendingPlants > 0);
@@ -1147,7 +1216,13 @@ const OpenSalePOS = (function () {
     });
 
     scanInput.addEventListener('focus', function () {
+      if (state.skipSuggestOnFocus) return;
       filterAndRenderSuggestions(this.value.trim());
+    });
+
+    // Clicking the box when it already has the cursor opens the list again
+    scanInput.addEventListener('click', function () {
+      if (suggestBox.style.display === 'none') filterAndRenderSuggestions(this.value.trim());
     });
 
     document.addEventListener('click', function (e) {

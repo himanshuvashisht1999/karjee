@@ -2042,6 +2042,7 @@ function createDispatchInvoicePDF($conn, $authconn, $krfconn, $params, $mode = '
 
     // Build flattened render items list: includes only selected items, plus extra non-shifting row (rate=0)
     $renderItems = [];
+    $boxChargeItems = [];
     $totalProductQty = 0;
     $totalProductAmount = 0;
     $totalProductDiscount = 0;
@@ -2067,12 +2068,19 @@ function createDispatchInvoicePDF($conn, $authconn, $krfconn, $params, $mode = '
         $rawDelDate = trim($it['deliverydate'] ?? $it['expecteddeliverydate'] ?? $invoiceDateFormatted);
         $delDateStr = (!empty($rawDelDate) && strtotime($rawDelDate)) ? date('d-M-Y', strtotime($rawDelDate)) : $invoiceDateFormatted;
 
+        $pId = strval($it['product_id'] ?? '');
+        $isBoxPacking = !empty($it['is_box_packing']) || ($pId === 'BOX_PACKING') || stripos($pName, 'Box Packing') !== false;
+
+        // Box Charge (Open Sale booking line) is not a product: it is shown in the
+        // Charges section with the Freight Charge, not in the items table (client, 2026-12-16).
+        if ($isBoxPacking) {
+            $boxChargeItems[] = ['boxes' => $pQty, 'rate' => $pRate, 'amount' => $pAmt];
+            continue;
+        }
+
         $totalProductQty += $pQty;
         $totalProductAmount += $pAmt;
         $totalProductDiscount += $pDisc;
-
-        $pId = strval($it['product_id'] ?? '');
-        $isBoxPacking = !empty($it['is_box_packing']) || ($pId === 'BOX_PACKING') || stripos($pName, 'Box Packing') !== false;
 
         // Main Billable Item Row
         $renderItems[] = [
@@ -2603,7 +2611,7 @@ function createDispatchInvoicePDF($conn, $authconn, $krfconn, $params, $mode = '
     $hasRealFreightDiscount = !empty($appliedDiscountRule) && ($freightDiscountAmt > 0 || $freightDiscountPct > 0 || $freightFreeDist > 0 || !empty($params['freight_rule']) || !empty($params['freight_discount_plan']));
 
     // Section Header Row: Freight Details and Transport Type (no discount text in this top row!)
-    $freightHeaderTitle = ' Freight Details  |  Transport Type: ' . $transportType;
+    $freightHeaderTitle = (!empty($boxChargeItems) ? ' Charges (Freight & Box)' : ' Freight Details') . '  |  Transport Type: ' . $transportType;
     $pdf->Cell(186, 5.5, $freightHeaderTitle, 1, 1, 'L', 1);
 
     $pdf->SetFont('freesans', '', 8);
@@ -2727,6 +2735,18 @@ function createDispatchInvoicePDF($conn, $authconn, $krfconn, $params, $mode = '
             $pdf->SetFillColor(255, 255, 255);
             $pdf->SetFont('freesans', '', 8);
         }
+    }
+
+    // Box Charge row(s) in the Charges section, right after the Freight Charge
+    foreach ($boxChargeItems as $bc) {
+        $bcText = 'Box Charge: ' . number_format($bc['boxes']) . ' Box' . ($bc['boxes'] == 1 ? '' : 'es')
+            . ' @ Rs ' . number_format($bc['rate'], 2) . '/box';
+        $totalFreightRendered += $bc['amount'];
+        $pdf->SetFont('freesans', '', 8);
+        $pdf->MultiCell(158, 5.5, $bcText, 1, 'L', 0, 0);
+        $pdf->SetFont('freesans', 'B', 8);
+        $pdf->MultiCell(28, 5.5, number_format($bc['amount'], 2), 1, 'C', 0, 1);
+        $pdf->SetFont('freesans', '', 8);
     }
 
     // --- TOTALS & BANK DETAILS ---

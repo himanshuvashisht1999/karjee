@@ -170,14 +170,23 @@ if (isset($krfconn) && $krfconn) {
       <div class="osb-card-body">
 
         <!-- Toolbar: Open Sale Center Selector + Search Product / Scan Tray Barcode -->
-        <div class="product-selection-toolbar" style="display:flex; gap:1rem; margin-bottom:0.6rem; flex-wrap:wrap; align-items:flex-end;">
+        <div class="product-selection-toolbar" style="display:flex; flex-direction:column; gap:0.75rem; margin-bottom:0.6rem;">
           
           <!-- 1. Select Open Sale Center Dropdown -->
-          <div style="flex:1; max-width:380px; min-width:260px;">
-            <label class="form-label-osb" style="display:flex; align-items:center; gap:5px; margin-bottom:5px;">
+          <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+            <label class="form-label-osb" style="display:flex; align-items:center; gap:5px; margin:0; white-space:nowrap;">
               <i class="fa fa-store" style="color:var(--primary);"></i> Select Open Sale Center:
             </label>
-            <select id="openSaleCenterDropdown" class="product-select-dropdown" style="width:100%; padding:0.65rem 0.85rem; border:1px solid var(--slate-300); border-radius:8px; font-size:0.88rem; font-weight:600; color:var(--slate-800); background:#fff; outline:none; cursor:pointer;">
+            <!-- Radio buttons (client, 2026-12-16); the hidden select below keeps the centre value for the script -->
+            <div id="openSaleCenterRadios" class="osc-radio-group">
+              <?php foreach ($openSaleCenters as $osc): ?>
+                <label class="osc-radio">
+                  <input type="radio" name="openSaleCenterRadio" value="<?= htmlspecialchars($osc['polyhousename']) ?>">
+                  <span><?= htmlspecialchars($osc['polyhousename']) ?></span>
+                </label>
+              <?php endforeach; ?>
+            </div>
+            <select id="openSaleCenterDropdown" style="display:none;">
               <option value="">-- Select Open Sale Center --</option>
               <?php foreach ($openSaleCenters as $osc): ?>
                 <option value="<?= htmlspecialchars($osc['polyhousename']) ?>" data-polyhouseid="<?= htmlspecialchars($osc['polyhouseid']) ?>" data-locationid="<?= htmlspecialchars($osc['locationid']) ?>">
@@ -188,7 +197,7 @@ if (isset($krfconn) && $krfconn) {
           </div>
 
           <!-- 2. Search Product Name or Scan Tray QR / Barcode -->
-          <div style="flex:2; min-width:320px;">
+          <div style="width:100%;">
             <label class="form-label-osb" style="display:flex; align-items:center; gap:5px; margin-bottom:5px;">
               <i class="fa fa-search" style="color:var(--primary);"></i> Search Product / Scan Tray Barcode:
             </label>

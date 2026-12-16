@@ -272,6 +272,9 @@ function createProvisionalOrderPDF($conn, $authconn, $krfconn, $companyid, $subc
     }
     file_put_contents($logFile, date('Y-m-d H:i:s') . " - Order found. Client: " . ($order['clientname'] ?? 'Unknown') . "\n", FILE_APPEND);
 
+    // Name of the person who created the order (was never set, so "Created By" printed blank)
+    $created_by = resolvePdfCreatedByName($authconn, $krfconn, [], $order, '', $psono);
+
     $rawItems = getProvisionalSalesOrderItems($krfconn, $psono);
     $items = [];
     foreach ($rawItems as $it) {

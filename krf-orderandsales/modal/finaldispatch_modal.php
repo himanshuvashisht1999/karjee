@@ -1655,6 +1655,7 @@ if ($action == "GetActiveFinalDispatchDates") {
 
     // 5. Batch Dispatched Plants from sales_invoice_items (Commercial Dispatch Invoices)
     $dispatchedBySoiId = [];
+    $loadingBySoiId = [];
     $dispatchedByPsonoProduct = [];
     $dispatchedBySonoProduct = [];
 
@@ -1692,7 +1693,8 @@ if ($action == "GetActiveFinalDispatchDates") {
                 psono,
                 sono,
                 productid,
-                SUM(quantity) AS total_dispatched_qty
+                SUM(quantity) AS total_dispatched_qty,
+                SUM(CASE WHEN LOWER(IFNULL(status, '')) IN ('readytoload', 'readytodispatch', 'loaded') THEN quantity ELSE 0 END) AS loading_qty
             FROM sales_invoice_items
             WHERE (" . implode(' OR ', $whereClauses) . ")
               AND productid != 'BOX_PACKING'
@@ -1715,6 +1717,8 @@ if ($action == "GetActiveFinalDispatchDates") {
 
                 if ($origId > 0) {
                     $dispatchedBySoiId[$origId] = ($dispatchedBySoiId[$origId] ?? 0) + $qty;
+                    // invoice lines still waiting for Crop Loading (not yet dispatched)
+                    $loadingBySoiId[$origId] = ($loadingBySoiId[$origId] ?? 0) + intval($siiRow['loading_qty'] ?? 0);
                 }
                 if (!empty($pso) && !empty($prod)) {
                     $k = $pso . '___' . $prod;
@@ -2008,6 +2012,7 @@ if ($action == "GetActiveFinalDispatchDates") {
             $siDispatchedQty = $dispatchedBySonoProduct[$sono . '___' . $prodId];
         }
         $item['dispatched_plant_qty'] = $siDispatchedQty;
+        $item['loading_invoice_qty'] = ($soiId > 0) ? intval($loadingBySoiId[$soiId] ?? 0) : 0;
         $item['polyhouse_names'] = $pInfo['polyhouse_names'] ?? 'N/A';
 
         // Categorize Status based on Workflow:
@@ -2214,9 +2219,57 @@ if ($action == "GetActiveFinalDispatchDates") {
         $totalSoDispQty = $dispatchedQty;
         $totalSoPendingQty = $pendingBalance;
 
+        // 2026-12-16 (KF-PS-00947): a line with earlier dispatches AND a new invoice still waiting for Crop Loading
+        // was shown only as "Partially Dispatched" + "Pending Allocation" — the new invoice never reached Ready to Loading.
+        // Give the loading part its own Ready to Loading row (real soi_id, so its buttons work as before);
+        // the dispatched row then carries only the really dispatched plants.
+        // Only when the line itself is not marked dispatched and an earlier invoice really was dispatched
+        // (old lines whose invoice status was never moved on stay as they are).
+        $loadingQty = min(intval($item['loading_invoice_qty'] ?? 0), $dispatchedQty);
+        $lineStatusLc = strtolower(trim($item['item_status'] ?? ''));
+        if (!$isCancelled && $loadingQty > 0 && ($dispatchedQty - $loadingQty) > 0
+            && !in_array($lineStatusLc, ['dispatched', 'fulldispatch', 'final dispatch', 'delivered', 'completed'], true)
+            && !empty($item['is_physically_dispatched'])
+            && in_array($item['dispatch_status_code'] ?? '', ['partial_dispatched', 'dispatched'], true)) {
+            $soiReal = $item['soi_id'];
+            $loadItem = $item;
+            $loadItem['row_id'] = $soiReal . '_loading';
+            $loadItem['real_soi_id'] = $soiReal;
+            $loadItem['original_total_order_qty'] = $orderQty;
+            $loadItem['fulfilled_qty'] = $loadingQty;
+            $loadItem['pending_balance_qty'] = $pendingBalance;
+            $loadItem['has_partial_pending'] = $pendingBalance > 0 ? 1 : 0;
+            $loadItem['allocated_qty'] = $loadingQty;
+            $loadItem['dispatched_plant_qty'] = $loadingQty;
+            $loadItem['remaining_uninvoiced_alloc_qty'] = 0;
+            $loadItem['is_physically_dispatched'] = 0;
+            $loadItem['has_prepared_invoice'] = 1;
+            $loadItem['balance_reserved_qty'] = 0;
+            $loadItem['total_so_order_qty'] = $totalSoOrderQty;
+            $loadItem['total_so_allocated_qty'] = $loadingQty;
+            $loadItem['total_so_dispatched_qty'] = $dispatchedQty - $loadingQty;
+            $loadItem['total_so_pending_qty'] = $totalSoPendingQty;
+            $loadItem['dispatch_status_code'] = 'readytoload';
+            $loadItem['dispatch_status_label'] = 'Ready to Loading';
+            $expandedData[] = $loadItem;
+
+            $dispatchedQty -= $loadingQty;
+            $item['dispatched_plant_qty'] = $dispatchedQty;
+            $fulfilledQty = $dispatchedQty;
+            $totalSoDispQty = $dispatchedQty;
+            $loadingSplitDone = true;
+        } else {
+            $loadingSplitDone = false;
+        }
+
         if (!$isCancelled && $fulfilledQty > 0 && $pendingBalance > 0) {
             // 1. Fulfilled Tranche (shows in Final Dispatched / Allocated / ReadyToLoad)
             $fulfilledItem = $item;
+            if ($loadingSplitDone) {
+                // the Ready to Loading row above keeps the real soi_id
+                $fulfilledItem['soi_id'] = $item['soi_id'] . '_dispatched';
+                $fulfilledItem['real_soi_id'] = $item['soi_id'];
+            }
             $fulfilledItem['row_id'] = $item['soi_id'] . '_fulfilled';
             $fulfilledItem['original_total_order_qty'] = $orderQty;
             $fulfilledItem['fulfilled_qty'] = $fulfilledQty;
@@ -2264,6 +2317,12 @@ if ($action == "GetActiveFinalDispatchDates") {
             $expandedData[] = $pendingItem;
         } else {
             $item['row_id'] = strval($item['soi_id']);
+            if ($loadingSplitDone) {
+                // the Ready to Loading row above keeps the real soi_id
+                $item['real_soi_id'] = $item['soi_id'];
+                $item['soi_id'] = $item['soi_id'] . '_dispatched';
+                $item['row_id'] = $item['soi_id'];
+            }
             $item['original_total_order_qty'] = $orderQty;
             $item['fulfilled_qty'] = $fulfilledQty;
             $item['pending_balance_qty'] = max(0, $pendingBalance);

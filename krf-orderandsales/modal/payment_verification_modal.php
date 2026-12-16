@@ -84,6 +84,34 @@ if (file_exists('../functions/pdf_generation_functions.php')) {
 error_reporting(0);
 ini_set('display_errors', '0');
 
+/**
+ * Revert / Reject guard for customer advance money (krf_customer_ledger).
+ *  - advance moves (advanceapply / advancetransfer) are pairs: changing one side loses money -> never here.
+ *  - a verified customer advance receipt that is already used on orders cannot be taken back.
+ * Returns an error message, or '' when the change is allowed.
+ */
+function pvAdvanceGuard(mysqli $db, int $sno): string
+{
+    $q = $db->query("SELECT companyid, subcompanyid, projectid, clientid, purposeofpayment, verification, advanceamount
+                     FROM advance_payment_transactions WHERE sno = {$sno} AND (tedit IS NULL OR tedit = '') LIMIT 1");
+    $r = $q ? $q->fetch_assoc() : null;
+    if (!$r) return '';
+    $purpose = (string)$r['purposeofpayment'];
+    if (in_array($purpose, ['advanceapply', 'advancetransfer'], true)) {
+        return 'This is money moved from customer advance / another order, not new money. It cannot be reverted or rejected here. Cancel the move on the bill screen instead.';
+    }
+    if ($purpose === 'customeradvance' && strtolower(trim((string)$r['verification'])) === 'verified') {
+        require_once dirname(__DIR__, 2) . '/krf_customer_ledger/functions/customer_advance_functions.php';
+        $amt = round((float)$r['advanceamount'], 2);
+        $w = ca_wallet($db, (int)$r['companyid'], (int)$r['subcompanyid'], (int)$r['projectid'], (string)$r['clientid']);
+        if ($w['free'] + 0.009 < $amt) {
+            return 'This customer advance (Rs. ' . number_format($amt, 2) . ') is already used on orders. Customer advance free now: Rs. '
+                . number_format($w['free'], 2) . '. Send the money back from the order (or cancel that use) first.';
+        }
+    }
+    return '';
+}
+
 $action = $_GET['action'] ?? $_POST['action'] ?? '';
 
 if ($action == "get_filter_data") {
@@ -155,7 +183,7 @@ if ($action == "get_utr_details") {
     }
 
     $utrEsc = $krfconn->real_escape_string($utrnumber);
-    $where = "apt.utrnumber = '{$utrEsc}' AND (apt.tedit IS NULL OR apt.tedit = '')";
+    $where = "apt.utrnumber = '{$utrEsc}' AND (apt.tedit IS NULL OR apt.tedit = '') AND IFNULL(apt.purposeofpayment, '') NOT IN ('advanceapply', 'advancetransfer')";
     $rejectionCols = getRejectionColumnsClause($krfconn);
 
     $query = "
@@ -308,7 +336,9 @@ if ($action == "fetch_payments") {
         }
     }
 
-    $whereConditions = ["(apt.tedit IS NULL OR apt.tedit = '')"];
+    // Advance moves (customer advance -> order, order -> order) are not new money: not shown here and not counted.
+    // The order's "Already Paid" (adv_sum below) still includes them.
+    $whereConditions = ["(apt.tedit IS NULL OR apt.tedit = '')", "IFNULL(apt.purposeofpayment, '') NOT IN ('advanceapply', 'advancetransfer')"];
 
     if (!empty($projectid)) {
         $pIdEsc = $krfconn->real_escape_string($projectid);
@@ -476,6 +506,7 @@ if ($action == "fetch_payments") {
             SELECT utrnumber, COUNT(*) AS utr_entry_count
             FROM advance_payment_transactions
             WHERE NULLIF(TRIM(utrnumber), '') IS NOT NULL AND (tedit IS NULL OR tedit = '')
+              AND IFNULL(purposeofpayment, '') NOT IN ('advanceapply', 'advancetransfer')
             GROUP BY utrnumber
         ) utr_map ON utr_map.utrnumber = apt.utrnumber
         WHERE {$whereClause}
@@ -994,6 +1025,10 @@ if ($action == "unverify_payment") {
     if ($sno <= 0) {
         sendJsonResponse(['status' => 'error', 'message' => 'Invalid payment record ID.']);
     }
+    $guardMsg = pvAdvanceGuard($krfconn, $sno);
+    if ($guardMsg !== '') {
+        sendJsonResponse(['status' => 'error', 'message' => $guardMsg]);
+    }
 
     $hasCols = (getRejectionColumnsClause($krfconn) !== "NULL AS rejection_remark, NULL AS rejectedby, NULL AS rejectedat,");
     $unverifySql = $hasCols 
@@ -1095,6 +1130,10 @@ if ($action == "reject_payment") {
 
     if (empty($rejection_remark)) {
         sendJsonResponse(['status' => 'error', 'message' => 'Rejection remark is required. Please provide a reason for rejecting this payment.']);
+    }
+    $guardMsg = pvAdvanceGuard($krfconn, $sno);
+    if ($guardMsg !== '') {
+        sendJsonResponse(['status' => 'error', 'message' => $guardMsg]);
     }
 
     getRejectionColumnsClause($krfconn);
@@ -1494,7 +1533,7 @@ if ($action == "export_payments") {
     $verification_status = trim($_GET['verification_status'] ?? $_POST['verification_status'] ?? 'all');
     $search = trim($_GET['search'] ?? $_POST['search'] ?? '');
 
-    $whereConditions = ["(apt.tedit IS NULL OR apt.tedit = '')"];
+    $whereConditions = ["(apt.tedit IS NULL OR apt.tedit = '')", "IFNULL(apt.purposeofpayment, '') NOT IN ('advanceapply', 'advancetransfer')"];   // advance moves: not new money
 
     if (!empty($projectid)) {
         $pIdEsc = $krfconn->real_escape_string($projectid);

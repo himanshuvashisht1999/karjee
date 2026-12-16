@@ -1728,8 +1728,16 @@ if ($curUnvCount > 0) {
         const safeOrderNo = escapeJsString(p.invoiceno || '');
         const safeClientName = escapeJsString(p.clientname || '');
         const safeAmount = parseFloat(p.advanceamount || 0);
+        const isAdvanceMove = ['advanceapply', 'advancetransfer'].includes(p.purposeofpayment || '');
 
-        if (isVerified) {
+        if (isAdvanceMove) {
+          // money moved from customer advance / another order: no new money, cancel only on the bill screen
+          actionButtonsHtml = `
+            <div class="text-muted small text-right text-end" style="font-size: 0.76rem;">
+              <i class="fa fa-exchange-alt mr-1 me-1"></i> Advance moved (not new money).<br>Cancel it on the bill screen.
+            </div>
+          `;
+        } else if (isVerified) {
           actionButtonsHtml = `
             <div class="d-flex align-items-center gap-1.5 flex-wrap justify-content-end">
               <button type="button" class="btn btn-action-edit btn-sm shadow-2xs" onclick="openPaymentModal(${p.sno}, false)" title="Edit Payment Receipt Details">
